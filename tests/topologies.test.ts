@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { tryTopology, type TplPart } from '../src/agents/topologies.ts';
+import { readLocalPart } from '../src/lib/partlib/local-lib.ts';
+
+/** 用真实本地库器件构造 PlacedPart（缺件则跳过） */
+// 器件类别：真实池里有，测试里硬编码（模板必须靠它区分电阻/电容）
+const CAT: Record<string, string> = {
+  C9900012741: 'ldo',
+  C9900014224: 'capacitor',
+  C9900012828: 'capacitor',
+  C2286: 'led',
+  C22962: 'resistor',
+  C25803: 'resistor',
+  C25804: 'resistor',
+};
+
+function mk(refdes: string, lcsc: string, functionId = ''): TplPart | null {
+  const part = readLocalPart(lcsc);
+  return part ? { refdes, lcsc, part, functionId, category: CAT[lcsc] } : null;
+}
+
+function need(...items: Array<TplPart | null>): TplPart[] {
+  const out = items.filter((x): x is TplPart => x !== null);
+  return out;
+}
+
+test('拓扑模板：LDO 稳压（真实器件 C9900012741 + 两个电容）', () => {
+  const ldo = mk('U1', 'C9900012741', 'f-ldo');
+  const cin = mk('C1', 'C9900014224', 'f-in-cap');
+  const cout = mk('C2', 'C9900012828', 'f-out-cap');
+  if (!ldo || !cin || !cout) {
+    console.log('  （本地库缺件，跳过）');
+    return;
+  }
+  const hit = tryTopology([ldo, cin, cout]);
+  assert.ok(hit, '应命中 LDO 模板');
+  assert.equal(hit!.topology, 'ldo');
+
+  const byName = new Map(hit!.nets.map((n) => [n.name, n.pins]));
+  const vin = byName.get('VIN') ?? [];
+  const vout = byName.get('VOUT') ?? [];
+  const gnd = byName.get('GND') ?? [];
+
+  // 输入：U1 的 VIN 脚 + 输入电容一脚
+  assert.ok(vin.some((x) => x.startsWith('U1.')), `VIN 应含 U1：${vin.join(',')}`);
+  assert.ok(vin.some((x) => x.startsWith('C1.')), `VIN 应含输入电容 C1：${vin.join(',')}`);
+  // 输出：U1 的输出脚 + 输出电容一脚
+  assert.ok(vout.some((x) => x.startsWith('U1.')), `VOUT 应含 U1：${vout.join(',')}`);
+  assert.ok(vout.some((x) => x.startsWith('C2.')), `VOUT 应含输出电容 C2：${vout.join(',')}`);
+  // 地：三个器件都有
+  assert.ok(gnd.some((x) => x.startsWith('U1.')), 'GND 应含 U1');
+  assert.ok(gnd.some((x) => x.startsWith('C1.')), 'GND 应含 C1');
+  assert.ok(gnd.some((x) => x.startsWith('C2.')), 'GND 应含 C2');
+  // EN/CE 应并进 VIN，而不是单独成网
+  const enNet = hit!.nets.find((n) => /EN|CE/i.test(n.name));
+  assert.equal(enNet, undefined, 'EN 不该单独成网，应并进 VIN');
+});
+
+test('拓扑模板：LED 限流（真实器件 C2286 + C22962）', () => {
+  const led = mk('D1', 'C2286', 'f-led');
+  const res = mk('R1', 'C22962', 'f-r-limit');
+  if (!led || !res) {
+    console.log('  （本地库缺件，跳过）');
+    return;
+  }
+  const hit = tryTopology([led, res]);
+  assert.ok(hit, '应命中 LED 限流模板');
+  assert.equal(hit!.topology, 'led-limit');
+  const byName = new Map(hit!.nets.map((n) => [n.name, n.pins]));
+  const mid = byName.get('LED_A') ?? [];
+  assert.equal(mid.length, 2, `LED_A 应有 2 脚：${mid.join(',')}`);
+  assert.ok(mid.some((x) => x.startsWith('R1.')), 'LED_A 应含电阻一端');
+  assert.ok(mid.some((x) => x.startsWith('D1.')), 'LED_A 应含 LED 阳极');
+});
+
+test('拓扑模板：电阻分压（两个真实电阻）', () => {
+  const r1 = mk('R1', 'C25803', 'f-rdiv');
+  const r2 = mk('R2', 'C25804', 'f-rdiv2');
+  if (!r1 || !r2) {
+    console.log('  （本地库缺件，跳过）');
+    return;
+  }
+  const hit = tryTopology([r1, r2]);
+  assert.ok(hit, '应命中分压模板');
+  assert.equal(hit!.topology, 'divider');
+  const mid = hit!.nets.find((n) => n.name === 'DIV_MID');
+  assert.ok(mid, '应有 DIV_MID 网络');
+  assert.equal(mid!.pins.length, 2, `中点应两端相接：${mid!.pins.join(',')}`);
+});
+
+test('拓扑模板：不认识的组合返回 null（交给 LLM）', () => {
+  const cap = mk('C1', 'C9900014224');
+  const res = mk('R1', 'C22962');
+  if (!cap || !res) return;
+  // 一个电容 + 一个电阻：不是任何已知拓扑
+  assert.equal(tryTopology([cap, res]), null);
+});
+
+test('拓扑模板：空输入返回 null', () => {
+  assert.equal(tryTopology([]), null);
+});

@@ -184,8 +184,17 @@ export function generatePcb(
   const cellHMm = cellH * 0.0254 + gapMm;
   const rows = Math.ceil(comps.length / cols);
 
-  const boardW = opts.widthMm ?? Math.max(cellWMm * cols + gapMm * 2, 20);
-  const boardH = opts.heightMm ?? Math.max(cellHMm * rows + gapMm * 2, 20);
+  // 板框尺寸：Spec 指定的尺寸与实际摆放所需**取较大值**。
+  //
+  // 之前直接用 opts.widthMm，实测 5 个器件（13 焊盘）塞进 15×15mm 板框，
+  // 4 个焊盘越界 → DRC_BOARD_EDGE error。板框装不下器件不是"设计约束"，是排版失败。
+  // 所以这里保证板框至少能容纳全部器件，并在 notes 里说明尺寸被放大。
+  const fitW = cellWMm * cols + gapMm * 2;
+  const fitH = cellHMm * rows + gapMm * 2;
+  const wantW = opts.widthMm ?? 0;
+  const wantH = opts.heightMm ?? 0;
+  const boardW = Math.max(wantW, fitW, 20);
+  const boardH = Math.max(wantH, fitH, 20);
 
   const placed: PlacedComponent[] = [];
   const pcbPads: PadPlacement[] = [];

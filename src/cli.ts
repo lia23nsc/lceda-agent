@@ -23,6 +23,7 @@ import { wishToSpec } from './agents/wisher.ts';
 import { resolveProvider } from './agents/key-source.ts';
 import { planParts } from './agents/architect.ts';
 import { planWiring, type PlacedPart } from './agents/wirer.ts';
+import { tryTopology } from './agents/topologies.ts';
 import { supplementPassives } from './agents/supplement.ts';
 import type { LocalPart } from './lib/partlib/local-lib.ts';
 import { loadPool } from './lib/partlib/part-pool.ts';
@@ -539,9 +540,27 @@ async function buildCmd(request: string, dir: string): Promise<void> {
   }
 
   let wiringFailed = false;
-  const wire = await planWiring(resolved.provider, wish.spec, placed, {
-    onAttempt: (n, issues) => console.log(`      第 ${n} 次 → ${issues} 个问题`),
-  });
+  // **先用确定性拓扑模板**：LDO 稳压 / LED 限流 / 电阻分压这几类的接法本来就是固定的，
+  // 没必要让 LLM 每次重新发明（它也是本流程最不稳定的一环）。
+  // 模板只在能完全确定连接时命中，命中就用它的结果，未命中才走 LLM。
+  const tplParts = placed.map((p) => ({
+    refdes: p.refdes,
+    lcsc: p.lcsc,
+    part: p.part,
+    functionId: p.functionId,
+    category: pool.find((x) => x.lcsc.toUpperCase() === p.lcsc.toUpperCase())?.category,
+  }));
+  const tpl = tryTopology(tplParts);
+  let wire: Awaited<ReturnType<typeof planWiring>>;
+  if (tpl) {
+    console.log(`      ✔ 命中确定性拓扑模板：${tpl.topology}`);
+    console.log(`         ${tpl.note}`);
+    wire = { ok: true, plan: { nets: tpl.nets, concerns: [] }, attempts: 0 };
+  } else {
+    wire = await planWiring(resolved.provider, wish.spec, placed, {
+      onAttempt: (n, issues) => console.log(`      第 ${n} 次 → ${issues} 个问题`),
+    });
+  }
   if (!wire.ok) {
     console.log(`      ✘ 连线规划失败：${wire.error}`);
     for (const i of wire.issues.slice(0, 5)) console.log(`         ${i}`);
