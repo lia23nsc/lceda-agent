@@ -1,0 +1,363 @@
+/**
+ * 从编辑器实时提取审查所需的数据结构。
+ *
+ * 为什么需要这一层：现有检查器（ERC/DRC/DFM）是为 B 路径（解析 eprj3 文本）写的，
+ * 而 A 路径的数据活在编辑器内存里。这里把编辑器的图元读出来，组装成检查器认识的形状：
+ *  · 原理图 → `Netlist`（给 `runErc`）
+ *  · PCB   → `PcbGeometry`（给 `runDrcOnGeometry` / `contextFromGeometry`）
+ *
+ * 单位注意：
+ *  · 原理图坐标是 0.01 inch（`Netlist` 也用它，不用换算）
+ *  · PCB 是 **mil**（`PcbGeometry` 用它，不用换算）
+ * 两者刚好一致，所以这里不做任何缩放 —— 之前混用单位出过 10 倍错误。
+ */
+
+import type { Netlist, Net, PinRef } from '../kernel/netlist/index.ts';
+import type { PcbGeometry, GeomPad, GeomLine, GeomBoard } from '../kernel/checker/geometry.ts';
+import { invoke, locateCli } from './cli.ts';
+import type { LcedaContext } from './workflow.ts';
+
+function cliPath(): string {
+  const found = locateCli();
+  if (!found.path) throw new Error(found.error ?? '找不到嘉立创EDA CLI');
+  return found.path;
+}
+
+/** 确保指定文档已打开且就绪（不等待会静默拿到空数据） */
+async function activate(ctx: LcedaContext, uuid: string): Promise<boolean> {
+  const r = await invoke<boolean>(ctx.sessionId, `
+    await eda.dmt_EditorControl.openDocument(${JSON.stringify(uuid)});
+    return await eda.dmt_EditorControl.waitForDocumentReady(${JSON.stringify(uuid)}, 20000);
+  `, { cliPath: ctx.cliPath ?? cliPath(), timeoutMs: 60_000 }).catch(() => null);
+  return r?.value === true;
+}
+
+/**
+ * 从原理图页读网表。
+ *
+ * **网络归属以 `intent`（eda_wiring 声明过的）为准**，图上导线只用来核对"是否真的画出来"。
+ * 原因（实测）：编辑器会把共线的多段合并成一条 polyline —— 7 段线合并成 1 条 18 点闭合线，
+ * `wire.net` 只保留第一条的值。靠 `wire.net` 反推网络会把不同网络串成一个，
+ * 进而误报 `ERC_POWER_SHORT`（把整排引脚都算进 GND）。
+ *
+ * 没有 intent 时退回图论法：只按导线**端点**吸附引脚，并对每条线单独命名避免误并。
+ */
+export async function extractNetlist(
+  ctx: LcedaContext,
+  intent?: { nets: Array<{ name: string; pins: string[] }> },
+): Promise<Netlist> {
+  const cli = ctx.cliPath ?? cliPath();
+  await activate(ctx, ctx.pageUuid);
+
+  const raw = await invoke<{
+    ok: boolean;
+    components: Array<{ id: string; designator: string; x: number; y: number; name: string }>;
+    pins: Array<{ compId: string; number: string; name: string; x: number; y: number }>;
+    wires: Array<{ net: string; line: number[] }>;
+    labels: Array<{ net: string; x: number; y: number }>;
+    sheets: number;
+  }>(ctx.sessionId, `
+    const comps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+    const out = { ok: true, components: [], pins: [], wires: [], labels: [], sheets: 1 };
+
+    for (const c of comps) {
+      const des = c.designator || '';
+      if (!des) continue;   // 网络标签/电源符号没有位号，跳过
+      out.components.push({ id: String(c.primitiveId), designator: des, x: Number(c.x), y: Number(c.y), name: String(c.name || '') });
+      let pins = [];
+      try { pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(c.primitiveId) || []; } catch (e) {}
+      for (const p of pins) {
+        out.pins.push({
+          compId: String(c.primitiveId),
+          number: String(p.pinNumber ?? ''),
+          name: String(p.pinName ?? ''),
+          x: Number(p.x), y: Number(p.y),
+        });
+      }
+    }
+
+    const wires = (await eda.sch_PrimitiveWire.getAll().catch(() => [])) || [];
+    for (const w of wires) {
+      out.wires.push({ net: String(w.net || ''), line: (w.line || []).map(Number) });
+    }
+
+    const schs = await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => []);
+    const mine = (schs || []).find(s => s.uuid === ${JSON.stringify(ctx.schematicUuid ?? '')});
+    out.sheets = mine && mine.page ? mine.page.length : 1;
+    return out;
+  `, { cliPath: cli, timeoutMs: 120_000 });
+
+  const v = raw.value;
+  if (!raw.ok || !v?.ok) throw new Error('读取原理图失败');
+
+  // 1) 导线端点集合（用于核对"声明的连接是否真的画出来"）
+  const endpoints: Array<[number, number]> = [];
+  for (const w of v.wires) {
+    const line = w.line ?? [];
+    if (line.length < 4) continue;
+    endpoints.push([Number(line[0]), Number(line[1])]);
+    endpoints.push([Number(line[line.length - 2]), Number(line[line.length - 1])]);
+  }
+  const covered = (p: { x: number; y: number }): boolean =>
+    endpoints.some(([x, y]) => Math.abs(p.x - x) < 0.6 && Math.abs(p.y - y) < 0.6);
+
+  // 引脚查找表
+  const pinByRef = new Map<string, (typeof v.pins)[number]>();
+  for (const p of v.pins) {
+    const comp = v.components.find((c) => c.id === p.compId);
+    if (!comp) continue;
+    pinByRef.set(`${comp.designator}.${p.number}`, p);
+  }
+
+  // ---------- 路线 A：有 intent 时以声明为准 ----------
+  if (intent && intent.nets.length > 0) {
+    const nets: Net[] = [];
+    const warnings: string[] = [];
+    const usedPins = new Set<string>();
+
+    for (const declared of intent.nets) {
+      const net: Net = { name: declared.name, nameSource: 'label', pins: [] };
+      for (const ref of declared.pins ?? []) {
+        const p = pinByRef.get(ref);
+        if (!p) {
+          warnings.push(`声明的 ${ref} 在图上找不到（位号或引脚号不对）`);
+          continue;
+        }
+        const pr = toPinRef(p, v.components);
+        net.pins.push(pr);
+        usedPins.add(ref);
+        if (!covered(p)) {
+          warnings.push(`网络 ${declared.name} 的引脚 ${ref} 没有被任何导线连上`);
+        }
+      }
+      if (net.pins.length > 0) nets.push(net);
+    }
+
+    // 图上存在但没被任何声明覆盖的引脚 = 悬空
+    const allPins: PinRef[] = [];
+    for (const [ref, p] of pinByRef) {
+      const pr = toPinRef(p, v.components);
+      allPins.push(pr);
+      if (!usedPins.has(ref) && covered(p)) {
+        warnings.push(`引脚 ${ref} 有导线但不在任何声明的网络里`);
+      }
+    }
+
+    for (const n of nets) {
+      if (n.pins.length <= 1) warnings.push(`网络 ${n.name} 只有 ${n.pins.length} 个引脚`);
+    }
+
+    return {
+      nets,
+      allPins,
+      warnings,
+      stats: {
+        sheets: v.sheets ?? 1,
+        components: v.components.length,
+        wires: v.wires.length,
+        segments: v.wires.length,
+        labels: v.labels?.length ?? 0,
+      },
+    };
+  }
+
+  // ---------- 路线 B：没有声明时按导线端点推断 ----------
+  const netOfPin = new Map<string, string>();
+  const autoNets: Net[] = [];
+  const byNet = new Map<string, Net>();
+  const pinKey = (compId: string, num: string): string => `${compId}.${num}`;
+
+  for (const w of v.wires) {
+    const line = w.line ?? [];
+    if (line.length < 4) continue;
+    const ends: Array<[number, number]> = [
+      [Number(line[0]), Number(line[1])],
+      [Number(line[line.length - 2]), Number(line[line.length - 1])],
+    ];
+    const hitPins = v.pins.filter((p) =>
+      ends.some(([x, y]) => Math.abs(p.x - x) < 0.6 && Math.abs(p.y - y) < 0.6),
+    );
+    if (hitPins.length === 0) continue;
+
+    const name = w.net || '';
+    if (name) {
+      for (const p of hitPins) {
+        if (!netOfPin.has(pinKey(p.compId, p.number))) netOfPin.set(pinKey(p.compId, p.number), name);
+      }
+    } else {
+      const synth = `AUTO_${autoNets.length + 1}`;
+      const net: Net = { name: synth, nameSource: 'auto', pins: [] };
+      for (const p of hitPins) {
+        if (netOfPin.has(pinKey(p.compId, p.number))) continue;
+        netOfPin.set(pinKey(p.compId, p.number), synth);
+        net.pins.push(toPinRef(p, v.components));
+      }
+      if (net.pins.length > 0) autoNets.push(net);
+    }
+  }
+
+  // 2) 汇总成 Net[]
+  const allPins: PinRef[] = [];
+  for (const p of v.pins) {
+    const ref = toPinRef(p, v.components);
+    allPins.push(ref);
+    const netName = netOfPin.get(pinKey(p.compId, p.number));
+    if (!netName) continue;
+    let net = byNet.get(netName);
+    if (!net) {
+      net = { name: netName, nameSource: 'label', pins: [] };
+      byNet.set(netName, net);
+    }
+    net.pins.push(ref);
+  }
+
+  const nets = [...byNet.values(), ...autoNets];
+  const warnings: string[] = [];
+  for (const n of nets) {
+    if (n.pins.length <= 1) warnings.push(`网络 ${n.name} 只有 ${n.pins.length} 个引脚`);
+  }
+
+  return {
+    nets,
+    allPins,
+    warnings,
+    stats: {
+      sheets: v.sheets ?? 1,
+      components: v.components.length,
+      wires: v.wires.length,
+      segments: v.wires.length,
+      labels: v.labels?.length ?? 0,
+    },
+  };
+}
+
+function toPinRef(
+  p: { compId: string; number: string; name: string; x: number; y: number },
+  comps: Array<{ id: string; designator: string }>,
+): PinRef {
+  const comp = comps.find((c) => c.id === p.compId);
+  return {
+    refdes: comp?.designator ?? '?',
+    pinNumber: p.number,
+    pinName: p.name,
+    pinType: '',
+    at: { x: p.x, y: p.y },
+    componentId: p.compId,
+  };
+}
+
+/**
+ * 从 PCB 读几何（焊盘 / 走线 / 板框）。
+ *
+ * 板框取自**板框层（layer 11）**上的线；闭合判定靠首尾点距离。
+ * 没有板框时返回 `board: null` —— DRC 会因此跳过板边检查，这一点必须如实上报。
+ */
+export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Promise<{
+  geometry: PcbGeometry;
+  layerCount: number;
+  outlineSegments: number;
+}> {
+  const cli = ctx.cliPath ?? cliPath();
+  await activate(ctx, pcbUuid);
+
+  const raw = await invoke<{
+    ok: boolean;
+    pads: GeomPad[];
+    lines: GeomLine[];
+    outline: Array<{ x1: number; y1: number; x2: number; y2: number }>;
+    layerCount: number;
+  }>(ctx.sessionId, `
+    const pads = [];
+    // 焊盘：优先走元件（带位号与网络）
+    const comps = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+    for (const c of comps) {
+      let ps = [];
+      try { ps = await eda.pcb_PrimitivePad.getAllByPrimitiveId?.(c.primitiveId) || []; } catch (e) {}
+      if (ps.length === 0 && Array.isArray(c.pads)) ps = c.pads;
+      const des = String(c.designator || '');
+      for (const p of ps) {
+        const padNum = String(p.number ?? p.padNumber ?? '');
+        pads.push({
+          // 约定 REFDES.PADNUM —— DRC 靠它跳过同封装内部间距
+          num: des ? des + '.' + padNum : padNum,
+          netName: String(p.net ?? ''),
+          layerId: Number(p.layer ?? p.layerId ?? 1),
+          x: Number(p.x), y: Number(p.y),
+          w: Number(p.width ?? p.w ?? 0),
+          h: Number(p.height ?? p.h ?? 0),
+          shape: String(p.shape ?? 'RECT').toUpperCase().includes('ELLIPSE') ? 'ELLIPSE' : 'RECT',
+        });
+      }
+    }
+
+    const lines = [];
+    const outline = [];
+    try {
+      const ls = (await eda.pcb_PrimitiveLine.getAll()) || [];
+      for (const l of ls) {
+        const layerId = Number(l.layer ?? 0);
+        if (layerId === 11) {
+          outline.push({ x1: Number(l.x1 ?? l.startX ?? 0), y1: Number(l.y1 ?? l.startY ?? 0),
+                         x2: Number(l.x2 ?? l.endX ?? 0), y2: Number(l.y2 ?? l.endY ?? 0) });
+        } else {
+          lines.push({ layerId, netName: String(l.net ?? ''), width: Number(l.lineWidth ?? l.width ?? 0),
+                       x1: Number(l.x1 ?? 0), y1: Number(l.y1 ?? 0), x2: Number(l.x2 ?? 0), y2: Number(l.y2 ?? 0) });
+        }
+      }
+    } catch (e) {}
+
+    // 板框也可能画在 Polyline 上
+    try {
+      const pls = (await eda.pcb_PrimitivePolyline.getAll()) || [];
+      for (const p of pls) {
+        if (Number(p.layer ?? 0) !== 11) continue;
+        const line = p.line || [];
+        for (let i = 0; i + 3 < line.length; i += 2) {
+          outline.push({ x1: Number(line[i]), y1: Number(line[i+1]), x2: Number(line[i+2]), y2: Number(line[i+3]) });
+        }
+      }
+    } catch (e) {}
+
+    return { ok: true, pads, lines, outline, layerCount: 2 };
+  `, { cliPath: cli, timeoutMs: 120_000 });
+
+  const v = raw.value;
+  if (!raw.ok || !v?.ok) throw new Error('读取 PCB 失败');
+
+  const board = buildBoard(v.outline ?? []);
+  return {
+    geometry: {
+      pads: v.pads ?? [],
+      lines: v.lines ?? [],
+      board,
+      layerCount: v.layerCount ?? 2,
+    },
+    layerCount: v.layerCount ?? 2,
+    outlineSegments: (v.outline ?? []).length,
+  };
+}
+
+/** 把板框线段串成闭合路径并算 bbox */
+function buildBoard(segments: Array<{ x1: number; y1: number; x2: number; y2: number }>): GeomBoard | null {
+  if (segments.length === 0) return null;
+
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const s of segments) {
+    xs.push(s.x1, s.x2);
+    ys.push(s.y1, s.y2);
+  }
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+
+  // 首尾相接的简单串联（编辑器画的板框通常是有序的）
+  const path: Array<{ x: number; y: number }> = [{ x: segments[0]!.x1, y: segments[0]!.y1 }];
+  for (const s of segments) path.push({ x: s.x2, y: s.y2 });
+
+  return {
+    path,
+    bbox: { minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY },
+  };
+}

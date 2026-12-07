@@ -20,6 +20,10 @@ export type LcedaContext = {
   schematicName: string;
   pageName: string;
   cliPath?: string;
+  /** 图页文档 uuid；有它才能 openDocument + waitForDocumentReady（避免静默失败） */
+  pageUuid?: string;
+  /** 原理图文档 uuid；用于 Board 关联与 PCB 同步 */
+  schematicUuid?: string;
 };
 
 export type PinGeometry = {
@@ -425,7 +429,7 @@ export async function drawWire(
  */
 export async function listWires(
   ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
-): Promise<Array<{ id: string; net: string }>> {
+): Promise<Array<{ id: string; net: string; points: Array<{ x: number; y: number }> }>> {
   const code = `
     const ws = await eda.sch_PrimitiveWire.getAll();
     return (ws || []).map(w => {
@@ -433,7 +437,11 @@ export async function listWires(
         : (typeof w.getState_Net === 'function' ? String(w.getState_Net() || '') : '');
       const id = (typeof w.primitiveId === 'string' && w.primitiveId) ? w.primitiveId
         : (typeof w.getState_PrimitiveId === 'function' ? String(w.getState_PrimitiveId() || '') : String(w.primitiveId || ''));
-      return { id, net };
+      // line 是扁平数组 [x1,y1,x2,y2,...]；端点用于判断引脚是否真的被连上
+      const line = Array.isArray(w.line) ? w.line : [];
+      const points = [];
+      for (let i = 0; i + 1 < line.length; i += 2) points.push({ x: Number(line[i]), y: Number(line[i + 1]) });
+      return { id, net, points };
     });
   `;
   return run(ctx, code);

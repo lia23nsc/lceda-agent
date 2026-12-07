@@ -44,6 +44,8 @@ function cliPath(): string {
 
 export type RemoveResult = {
   removedComponents: string[];
+  /** 每个位号实际删除了几个（位号可能重名） */
+  removedCounts?: Record<string, number>;
   removedWires: number;
   notFound: string[];
   remaining: { components: number; wires: number };
@@ -89,6 +91,7 @@ export async function edaRemove(
       remainingComponents?: number;
       remainingWires?: number;
       freedNets?: string[];
+      removedCounts?: Record<string, number>;
     }>(st.sessionId, `
       // 1) 激活原理图页并等就绪
       const pageUuid = ${JSON.stringify(st.pageUuid ?? '')};
@@ -101,12 +104,16 @@ export async function edaRemove(
       const comps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
 
       // 2) 定位目标器件
+      // 注意：位号可能重名（重复放置会产生多个 U1），必须收集**全部**同名器件，
+      // 只删第一个会让用户以为删干净了、实际留了一堆。
       const hits = [];
       const notFound = [];
+      const counts = {};
       for (const d of want) {
-        const c = comps.find(x => (x.designator || '') === d);
-        if (c) hits.push({ d, id: c.primitiveId, x: c.x, y: c.y });
-        else notFound.push(d);
+        const matches = comps.filter(x => (x.designator || '') === d);
+        if (matches.length === 0) { notFound.push(d); continue; }
+        counts[d] = matches.length;
+        for (const c of matches) hits.push({ d, id: c.primitiveId, x: c.x, y: c.y });
       }
       if (hits.length === 0) return { ok: false, reason: '没有找到任何指定位号的器件', notFound };
 
@@ -146,9 +153,11 @@ export async function edaRemove(
 
       // 5) 删器件
       let removed = [];
+      let removedCounts = {};
       try {
         await eda.sch_PrimitiveComponent.delete(hits.map(h => h.id));
         removed = hits.map(h => h.d);
+        removedCounts = counts;
       } catch (e) {
         return { ok: false, reason: '删除器件失败：' + String(e && e.message ? e.message : e).slice(0, 180) };
       }
@@ -158,7 +167,7 @@ export async function edaRemove(
       const wires2 = (await eda.sch_PrimitiveWire.getAll().catch(() => [])) || [];
 
       return {
-        ok: true, removed, notFound, removedWires,
+        ok: true, removed, notFound, removedWires, removedCounts,
         remainingComponents: comps2.filter(c => (c.designator || '').length > 0).length,
         remainingWires: wires2.length,
         freedNets: Array.from(freedNets),
@@ -194,7 +203,8 @@ export async function edaRemove(
     return {
       ok: true,
       data: {
-        removedComponents: v.removed ?? [],
+        removedComponents: [...new Set(v.removed ?? [])],
+        removedCounts: v.removedCounts ?? {},
         removedWires: v.removedWires ?? 0,
         notFound: v.notFound ?? [],
         remaining: {

@@ -1,0 +1,288 @@
+/**
+ * 设计审查：原理图 ERC + PCB DRC + 可制造性 DFM，一次调用全部跑完。
+ *
+ * 设计意图：审查必须**内建在 agent 的流程里**，而不是让模型自己判断"看起来对不对"。
+ * 模型很容易声称"保留了原有连接"而实际早就断了（实测发生过），
+ * 所以把判定权交给确定性检查器，模型只负责按结论修改。
+ *
+ * 三个来源各自解决一类错误：
+ *  · **ERC**（`runErc`）：悬空引脚、单引脚网络、输出对输出、电源短路——原理图层的电气错误
+ *  · **DRC**（`runDrcOnGeometry`）：焊盘间距、走线间距、线宽、板边距——PCB 层的几何错误
+ *  · **DFM**（`runDfm`）：嘉立创工艺能力（板厚/线宽/孔距/层数）——能不能真的造出来
+ *
+ * 数据来源是编辑器实时状态（`extract.ts`），所以审查结果反映的是"现在图上是啥"，
+ * 而不是"模型以为画了啥"。
+ */
+
+import type { ToolContext, ToolResult } from '../agent/types.ts';
+import type { Diagnostic } from '../lib/eprj3/validate.ts';
+import { runErc, ercSummary } from '../kernel/checker/erc.ts';
+import { runDrcOnGeometry, DEFAULT_DRC, type DrcRules } from '../kernel/checker/drc.ts';
+import { runDfm, loadDfmTable, contextFromGeometry } from '../kernel/checker/dfm.ts';
+import { extractNetlist, extractPcbGeometry } from '../lceda/extract.ts';
+import { invoke, locateCli } from '../lceda/cli.ts';
+import type { LcedaContext } from '../lceda/workflow.ts';
+
+type EdaState = {
+  sessionId?: string;
+  projectId?: string;
+  schematicName?: string;
+  pageName?: string;
+  pageUuid?: string;
+  schematicUuid?: string;
+  boardName?: string;
+};
+
+function edaState(ctx: ToolContext): EdaState {
+  const d = (ctx.session.state.design as { eda?: EdaState } | null) ?? {};
+  return d.eda ?? {};
+}
+
+function toCtx(st: EdaState): LcedaContext | null {
+  if (!st.sessionId || !st.projectId || !st.schematicName || !st.pageName) return null;
+  return {
+    sessionId: st.sessionId,
+    projectId: st.projectId,
+    schematicName: st.schematicName,
+    pageName: st.pageName,
+    ...(st.pageUuid ? { pageUuid: st.pageUuid } : {}),
+    ...(st.schematicUuid ? { schematicUuid: st.schematicUuid } : {}),
+  };
+}
+
+/** 有阻塞问题的诊断 */
+function blocking(diags: Diagnostic[]): Diagnostic[] {
+  return diags.filter((d) => d.severity === 'error');
+}
+
+export type ReviewScope = 'sch' | 'pcb' | 'all';
+
+export type ReviewResult = {
+  scope: ReviewScope;
+  verdict: 'pass' | 'warn' | 'fail';
+  schematic?: {
+    components: number;
+    nets: number;
+    pins: number;
+    erc: { errors: number; warnings: number; issues: Array<{ code: string; severity: string; message: string; fixHint?: string }> };
+    singlePinNets: string[];
+  };
+  pcb?: {
+    pads: number;
+    traces: number;
+    hasOutline: boolean;
+    outlineSegments: number;
+    drc: { errors: number; warnings: number; issues: Array<{ code: string; severity: string; message: string; fixHint?: string }> };
+    /** 板框缺失时 DRC 的板边检查会被跳过——必须如实说明 */
+    skipped: string[];
+  };
+  dfm?: {
+    checked: string[];
+    skipped: string[];
+    issues: Array<{ code: string; severity: string; message: string }>;
+  };
+  /** 必须修的问题，按严重度排序；空数组表示可以往下走 */
+  mustFix: Array<{ area: 'sch' | 'pcb' | 'dfm'; code: string; message: string; fixHint?: string }>;
+  /**
+   * 模型修不了的问题（缺 API、缺外部数据）。
+   * 和 `mustFix` 分开，是因为把它们混在一起会让模型徒劳地重画整张图——
+   * 实测发生过：板框画不了，模型以为"重画能解决"，删掉全部器件重来，把好图毁掉。
+   */
+  blocked: Array<{ area: 'sch' | 'pcb' | 'dfm'; code: string; message: string; reason: string }>;
+  notes: string[];
+};
+
+/**
+ * 跑设计审查。
+ *
+ * @param input.scope 'sch' 只查原理图 / 'pcb' 只查 PCB / 'all' 两者+DFM（默认）
+ */
+export async function edaReview(
+  input: { scope?: ReviewScope },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const st = edaState(ctx);
+    const c = toCtx(st);
+    if (!c) {
+      return {
+        ok: false,
+        error: { code: 'NO_CONTEXT', message: '还没有工程上下文，先调用 eda_project' },
+      };
+    }
+    const scope: ReviewScope = input.scope ?? 'all';
+    const mustFix: ReviewResult['mustFix'] = [];
+    const blocked: ReviewResult['blocked'] = [];
+    const notes: string[] = [];
+    const result: ReviewResult = { scope, verdict: 'pass', mustFix, blocked, notes };
+
+    // ---------- 原理图 ----------
+    if (scope === 'sch' || scope === 'all') {
+      // 网络归属优先用 eda_wiring 的声明（图上 wire.net 会被编辑器合并污染）
+      const intent = (ctx.session.state.design as { eda?: { intent?: { nets: Array<{ name: string; pins: string[] }> } } } | null)
+        ?.eda?.intent;
+      const netlist = await extractNetlist(c, intent);
+      const ercDiags = runErc(netlist);
+      const summary = ercSummary(ercDiags, netlist);
+      const errs = blocking(ercDiags);
+
+      const singlePin = netlist.nets.filter((n) => n.pins.length <= 1).map((n) => n.name);
+
+      result.schematic = {
+        components: netlist.stats.components,
+        nets: netlist.nets.length,
+        pins: netlist.allPins.length,
+        erc: {
+          errors: errs.length,
+          warnings: ercDiags.filter((d) => d.severity === 'warning').length,
+          issues: ercDiags.slice(0, 20).map((d) => ({
+            code: d.code,
+            severity: d.severity,
+            message: d.message,
+            ...(d.fixHint ? { fixHint: d.fixHint } : {}),
+          })),
+        },
+        singlePinNets: singlePin.slice(0, 10),
+      };
+
+      if (netlist.stats.components === 0) {
+        notes.push('原理图是空的（没有位号的器件）');
+      }
+      for (const d of errs.slice(0, 10)) {
+        mustFix.push({
+          area: 'sch',
+          code: d.code,
+          message: d.message,
+          ...(d.fixHint ? { fixHint: d.fixHint } : {}),
+        });
+      }
+      // ERC 没报但确实断路的网络也拦下来
+      for (const name of singlePin.slice(0, 10)) {
+        if (!errs.some((e) => e.message.includes(name))) {
+          mustFix.push({
+            area: 'sch',
+            code: 'SCH_SINGLE_PIN_NET',
+            message: `网络 ${name} 只有 1 个引脚，电路是断的`,
+            fixHint: '用 eda_wiring 把这个网络的全部引脚都连上',
+          });
+        }
+      }
+      void summary;
+    }
+
+    // ---------- PCB ----------
+    if (scope === 'pcb' || scope === 'all') {
+      // 找 PCB
+      const cli = locateCli();
+      if (!cli.path) throw new Error(cli.error ?? '找不到 CLI');
+      const found = await invoke<{ pcbUuid?: string; outlineSegments?: number }>(c.sessionId, `
+        const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+        const board = (boards || []).find(b => b.pcb) || null;
+        return { pcbUuid: board && board.pcb ? board.pcb.uuid : undefined };
+      `, { cliPath: cli.path, timeoutMs: 40_000 });
+
+      const pcbUuid = found.value?.pcbUuid;
+      if (!pcbUuid) {
+        notes.push('工程里没有 PCB 文档，跳过 PCB 与 DFM 检查');
+      } else {
+        const ex = await extractPcbGeometry(c, pcbUuid);
+        const rules: Partial<DrcRules> = {};
+        const drc = runDrcOnGeometry(ex.geometry, rules);
+        const drcErrs = blocking(drc.diagnostics);
+
+        const skipped: string[] = [];
+        if (!ex.geometry.board) skipped.push('板边间距（没有板框）');
+        if (ex.geometry.lines.length === 0) skipped.push('走线间距与线宽（还没有布线）');
+        if (ex.geometry.pads.length === 0) skipped.push('焊盘间距（PCB 上没有焊盘）');
+
+        result.pcb = {
+          pads: ex.geometry.pads.length,
+          traces: ex.geometry.lines.length,
+          hasOutline: ex.geometry.board !== null,
+          outlineSegments: ex.outlineSegments,
+          drc: {
+            errors: drcErrs.length,
+            warnings: drc.diagnostics.filter((d) => d.severity === 'warning').length,
+            issues: drc.diagnostics.slice(0, 20).map((d) => ({
+              code: d.code,
+              severity: d.severity,
+              message: d.message,
+              ...(d.fixHint ? { fixHint: d.fixHint } : {}),
+            })),
+          },
+          skipped,
+        };
+
+        for (const d of drcErrs.slice(0, 10)) {
+          mustFix.push({
+            area: 'pcb',
+            code: d.code,
+            message: d.message,
+            ...(d.fixHint ? { fixHint: d.fixHint } : {}),
+          });
+        }
+
+        if (!ex.geometry.board) {
+          blocked.push({
+            area: 'pcb',
+            code: 'PCB_NO_OUTLINE',
+            message: 'PCB 没有板框，Gerber 缺外形层，无法下单',
+            reason: '当前客户端版本板框 API 不可用（createPolygon 返回 undefined、Polyline.create 抛内部错误）。' +
+              '这是环境限制，重画原理图不会有帮助——请如实告知用户需要在编辑器里手动画板框。',
+          });
+        }
+
+        // ---------- DFM ----------
+        if (scope === 'all') {
+          const table = loadDfmTable('cn');
+          if (!table) {
+            notes.push('没有加载到嘉立创 DFM 规则表（rules/ 目录缺失），跳过工艺检查');
+          } else {
+            const dfmCtx = contextFromGeometry(ex.geometry);
+            const dfm = runDfm(dfmCtx, table);
+            result.dfm = {
+              checked: dfm.checked,
+              skipped: dfm.skipped,
+              issues: dfm.diagnostics.slice(0, 20).map((d) => ({
+                code: d.code,
+                severity: d.severity,
+                message: d.message,
+              })),
+            };
+            for (const d of blocking(dfm.diagnostics).slice(0, 10)) {
+              mustFix.push({ area: 'dfm', code: d.code, message: d.message });
+            }
+          }
+        }
+      }
+    }
+
+    // ---------- 结论 ----------
+    result.verdict = mustFix.length > 0 ? 'fail' : blocked.length > 0 || notes.length > 0 ? 'warn' : 'pass';
+
+    // 默认 DRC 阈值一并回报，方便判断"是不是规则太松"
+    if (scope !== 'sch') {
+      notes.push(
+        `DRC 阈值：间距 ${DEFAULT_DRC.minClearanceMm}mm / 边距 ${DEFAULT_DRC.minEdgeClearanceMm}mm / 线宽 ${DEFAULT_DRC.minTraceWidthMm}mm`,
+      );
+    }
+
+    return {
+      ok: true,
+      data: {
+        ...result,
+        hint:
+          mustFix.length > 0
+            ? `有 ${mustFix.length} 项必须修：按 mustFix 逐条改，改完再跑 eda_review`
+            : blocked.length > 0
+              ? `可修项已清零；有 ${blocked.length} 项环境限制（blocked）修不了，如实告知用户，不要重画`
+              : '审查通过，可以继续下一步',
+      } satisfies ReviewResult & { hint: string },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: { code: 'REVIEW_FAILED', message: (err as Error).message },
+    };
+  }
+}

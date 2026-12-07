@@ -53,8 +53,21 @@ function ownerOf(num: string): string {
 }
 
 export function runDrc(text: string, rules: Partial<DrcRules> = {}): { diagnostics: Diagnostic[]; geometry: PcbGeometry } {
+  return runDrcOnGeometry(extractGeometry(text), rules);
+}
+
+/**
+ * 直接对几何模型跑 DRC。
+ *
+ * 拆出这个入口的原因：A 路径（编辑器 CLI）拿不到 eprj3 文本，
+ * 但能从 `pcb_Primitive*` 实时读出焊盘/走线/板框，组装成同样的 `PcbGeometry`。
+ * 检查逻辑本来就只在几何上做，所以复用而不重写。
+ */
+export function runDrcOnGeometry(geom: PcbGeometry, rules: Partial<DrcRules> = {}): {
+  diagnostics: Diagnostic[];
+  geometry: PcbGeometry;
+} {
   const r = { ...DEFAULT_DRC, ...rules };
-  const geom = extractGeometry(text);
   const out: Diagnostic[] = [];
 
   const clr = r.minClearanceMm / 0.0254; // mm → mil

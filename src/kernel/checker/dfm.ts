@@ -12,6 +12,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Diagnostic } from '../../lib/eprj3/validate.ts';
 import { extractGeometry, mil2mm } from './geometry.ts';
+import type { PcbGeometry } from './geometry.ts';
 
 export type DfmRule = {
   id: string;
@@ -126,7 +127,13 @@ function d(code: string, sev: Diagnostic['severity'], msg: string, evidence?: Re
 
 /** 从 PCB 文本推导 DFM 上下文 */
 export function contextFromPcb(text: string): DfmContext {
-  const g = extractGeometry(text);
+  return contextFromGeometry(extractGeometry(text));
+}
+
+/**
+ * 从几何直接推导 DFM 上下文（A 路径用：编辑器能读几何但没有 eprj3 文本）。
+ */
+export function contextFromGeometry(g: PcbGeometry): DfmContext {
   const lines = g.lines.filter((l) => l.width > 0);
   return {
     ...(g.board ? { boardWMm: mil2mm(g.board.bbox.w), boardHMm: mil2mm(g.board.bbox.h) } : {}),

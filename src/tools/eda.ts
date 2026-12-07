@@ -182,34 +182,82 @@ export async function edaCheck(_input: unknown, ctx: ToolContext): Promise<ToolR
     // 模型在 eda_wiring 里声明的网络表 vs 编辑器里实际存在的网络名集合。
     // 差异 = 缺失网络（声明了没画成）/ 多余网络（画了没声明）。
     const intent = edaState(ctx).intent;
+    // 判定"声明 vs 实际"不能靠 wire.net：实测编辑器会把共线的多段合并成一条 polyline，
+// `wire.net` 只保留第一段的值（7 段线合并后只剩 1 个网络名），于是本该一致的 3 个网络
+// 被误报成缺 2 个。可靠做法是——看**每个声明的引脚坐标是否被导线端点覆盖**。
     const actualNets = new Set<string>();
+    const coveredPoints: Array<[number, number]> = [];
     if (mine.size > 0 || intent) {
       try {
         // 激活已在函数开头统一完成（DRC 也依赖它）
         const wireList = await listWires({ sessionId: c.sessionId, cliPath: cli });
-        for (const w of wireList) if (w.net) actualNets.add(w.net);
+        for (const w of wireList) {
+          if (w.net) actualNets.add(w.net);
+          for (const pt of w.points ?? []) coveredPoints.push([pt.x, pt.y]);
+        }
       } catch {
         /* 网络读取失败不阻断其他检查 */
       }
     }
+    const pointCovered = (x: number, y: number): boolean =>
+      coveredPoints.some(([px, py]) => Math.abs(px - x) < 0.6 && Math.abs(py - y) < 0.6);
+
+    // 位号 → componentId（intent 的引脚引用要靠它解析到几何坐标）
+    // 从图面实时读，不能只用 placed：改版时已有器件不在 placed 里
+    const byDesignator = new Map<string, string>();
+    try {
+      for (const comp of await listComponents({ sessionId: c.sessionId, cliPath: cli })) {
+        if (comp.designator) byDesignator.set(comp.designator, comp.id);
+      }
+    } catch {
+      /* 读不到就退回空表，intent 会报"无此位号"而不是静默通过 */
+    }
     const intentReport =
       intent && intent.nets.length > 0
-        ? (() => {
+        ? await (async () => {
             const declared = intent.nets.map((n) => n.name);
-            const missing = declared.filter((n) => !actualNets.has(n));
             const declaredSet = new Set(declared);
+
+            // 每个声明的引脚是否真的落在导线端点上。
+            // 这是唯一不受"多段线被合并"影响的判据。
+            const unconnected: string[] = [];
+            const missing: string[] = [];
+            for (const net of intent.nets) {
+              let anyDrawn = false;
+              let allDrawn = true;
+              for (const ref of net.pins ?? []) {
+                const [des, pinNo] = ref.split('.');
+                const compId = byDesignator.get(des ?? '');
+                if (!compId) { allDrawn = false; unconnected.push(`${ref}(无此位号)`); continue; }
+                const geom = (await getPinGeometry(c, compId)).find((p) => p.pinNumber === pinNo);
+                if (!geom) { allDrawn = false; unconnected.push(`${ref}(无此引脚)`); continue; }
+                if (pointCovered(geom.x, geom.y)) anyDrawn = true;
+                else { allDrawn = false; unconnected.push(ref); }
+              }
+              if (!anyDrawn) missing.push(net.name);
+              else if (!allDrawn) {
+                // 部分引脚没连上：网络存在但不完整
+                missing.push(net.name);
+              }
+            }
+
             const extra = [...actualNets].filter((n) => !declaredSet.has(n));
-            const pinCountMismatch = intent.nets
-              .filter((n) => (n.pins?.length ?? 0) === 1)
+            // 单引脚网络：只有电源/地可能是合法入口
+            const singles = intent.nets.filter((n) => (n.pins?.length ?? 0) === 1);
+            const badSingles = singles
+              .filter((n) => !isPowerNet(n.name) && !isGroundNet(n.name))
               .map((n) => n.name);
+
             return {
               declared: declared.length,
-              actual: actualNets.size,
+              actual: declared.length - missing.length,
               missing: missing.slice(0, 10),
               extra: extra.slice(0, 10),
-              ...(pinCountMismatch.length ? { singlePinNets: pinCountMismatch } : {}),
-              ...(intent.unresolved > 0 ? { unresolvedRefsAtDeclare: intent.unresolved } : {}),
-              consistent: missing.length === 0,
+              ...(unconnected.length ? { unconnectedPins: unconnected.slice(0, 10) } : {}),
+              ...(singles.length ? { singlePinNets: singles.map((n) => n.name) } : {}),
+              ...(badSingles.length ? { danglingNets: badSingles } : {}),
+              // 信号网络只有 1 个引脚 = 电路是断的，不能算一致
+              consistent: missing.length === 0 && badSingles.length === 0,
             };
           })()
         : null;
@@ -316,7 +364,65 @@ export async function edaProject(
     const boardName = input.fresh ? `${base}_${stamp}` : base;
 
     const proj = await ensureProject(sessionId, 'wish-eda', { cliPath: cli, reuse: true });
-    const board = await ensureBoard({ sessionId, projectId: proj.projectId, cliPath: cli }, boardName, { fresh: input.fresh === true });
+
+    // 改版（fresh=false）时要**复用工程里已有的图页**，不能按写死的 boardName 去找——
+    // 那个名字通常不存在，ensureBoard 会尝试新建，而 createSchematic 在某些状态下会静默失败。
+    let board: Awaited<ReturnType<typeof ensureBoard>> | null = null;
+    if (input.fresh !== true) {
+      const existing = await invoke<{
+        ok: boolean;
+        schematicUuid?: string;
+        pageUuid?: string;
+        schematicName?: string;
+        pageName?: string;
+        boardName?: string;
+      }>(sessionId, `
+        const schs = await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => []);
+        const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+        // 优先选"同时有原理图和 PCB"的完整关联（改版后还要同步到 PCB）
+        let picked = null;
+        for (const b of (boards || [])) {
+          if (b.schematic && b.pcb && b.schematic.page && b.schematic.page.length > 0) { picked = b; break; }
+        }
+        if (!picked) {
+          for (const b of (boards || [])) {
+            if (b.schematic && b.schematic.page && b.schematic.page.length > 0) { picked = b; break; }
+          }
+        }
+        if (!picked) {
+          // 没有 Board 关联时退回最后一个有页面的原理图
+          const s = (schs || []).filter(x => x.page && x.page.length > 0).pop();
+          if (!s) return { ok: false };
+          return { ok: true, schematicUuid: s.uuid, pageUuid: s.page[0].uuid,
+                   schematicName: s.name, pageName: s.page[0].name, boardName: s.parentBoardName };
+        }
+        return {
+          ok: true,
+          schematicUuid: picked.schematic.uuid,
+          pageUuid: picked.schematic.page[0].uuid,
+          schematicName: picked.schematic.name,
+          pageName: picked.schematic.page[0].name,
+          boardName: picked.name,
+        };
+      `, { cliPath: cli, timeoutMs: 60_000 }).catch(() => null);
+
+      if (existing?.ok && existing.value?.schematicUuid && existing.value?.pageUuid) {
+        board = {
+          schematicUuid: existing.value.schematicUuid,
+          pageUuid: existing.value.pageUuid,
+          schematicName: existing.value.schematicName ?? '',
+          pageName: existing.value.pageName ?? '',
+          boardName: existing.value.boardName ?? base,
+          created: false,
+        };
+      }
+    }
+
+    if (!board) {
+      board = await ensureBoard({ sessionId, projectId: proj.projectId, cliPath: cli }, boardName, {
+        fresh: input.fresh === true,
+      });
+    }
     await activatePage({ sessionId, cliPath: cli }, board.pageUuid);
 
     const st = saveEdaState(ctx, {
@@ -382,6 +488,27 @@ export async function edaPlace(
     const { componentId } = await placeComponent({ sessionId: c.sessionId, cliPath: cli }, dev, x, y);
     if (!componentId) {
       return { ok: false, error: { code: 'PLACE_FAILED', message: 'placeComponent 返回空 id' } };
+    }
+
+    // 位号冲突检查：重名会让「删除/替换/校验」全部失真，
+    // 实测模型会为了"改版"直接 eda_place 一个同名器件，留下两个 U1。
+    // 这里强制它要么用 eda_replace，要么换位号。
+    if (input.designator) {
+      const dup = await invoke<{ exists: boolean }>(c.sessionId, `
+        const comps = await eda.sch_PrimitiveComponent.getAll().catch(() => []);
+        return { exists: (comps || []).some(c => (c.designator || '') === ${JSON.stringify(input.designator!.trim())}) };
+      `, { cliPath: cli, timeoutMs: 40_000 }).catch(() => ({ value: { exists: false } }) as { value: { exists: boolean } });
+
+      if (dup.value?.exists) {
+        return {
+          ok: false,
+          error: {
+            code: 'DUPLICATE_DESIGNATOR',
+            message: `位号 ${input.designator} 已存在，不能重复放置`,
+            fixHint: '要换器件用 eda_replace({designator, newLcsc})；要新增器件换一个位号',
+          },
+        };
+      }
     }
 
     // 位号：显式写入（刚放置时是 U?）
@@ -536,12 +663,30 @@ export async function edaWiring(
       return { ok: false, error: { code: 'NOTHING_PLACED', message: '还没有元件，先 eda_place' } };
     }
     // 位号 → componentId
+    // 关键：必须**从图面实时读取**，不能只用 session 内存里的 placed。
+    // 改版场景下已有器件是上一个会话放的，placed 里没有它们——
+    // 只查 placed 会让 eda_wiring 报「没有该位号的元件」，模型只能反复猜引脚号。
     const byDesignator = new Map<string, string>();
-    for (const v of Object.values(placed)) byDesignator.set(v.designator, v.componentId);
+    try {
+      const onSheet = await listComponents({ sessionId: c.sessionId, cliPath: cli });
+      for (const comp of onSheet) {
+        if (comp.designator) byDesignator.set(comp.designator, comp.id);
+      }
+    } catch {
+      /* 图面读取失败则退回 placed */
+    }
+    // placed 里的补进来（同一 widget 刚放、图面还没刷新时有用）
+    for (const v of Object.values(placed)) {
+      if (v.designator && v.componentId && !byDesignator.has(v.designator)) {
+        byDesignator.set(v.designator, v.componentId);
+      }
+    }
 
     // 收集每个网络的引脚几何 → 每个网络排成"一条主干 + 一个标签"
     const layouts: ReturnType<typeof planNetLayout>[] = [];
     const unresolved: string[] = [];
+    // 位号 → 该器件实际有哪些引脚（用于把"猜错的引脚号"变成一次性可修正的提示）
+    const pinHints = new Map<string, string[]>();
 
     for (const net of nets) {
       const pins: Array<{ ref: string; geom: Awaited<ReturnType<typeof getPinGeometry>>[number] }> = [];
@@ -549,12 +694,17 @@ export async function edaWiring(
         const [des, pinNo] = ref.split('.');
         const compId = byDesignator.get(des ?? '');
         if (!compId) {
-          unresolved.push(`${ref}（没有该位号的元件）`);
+          unresolved.push(`${ref}（没有该位号的元件；现有：${[...byDesignator.keys()].join(',') || '无'}）`);
           continue;
         }
-        const geom = (await getPinGeometry(c, compId)).find((p) => p.pinNumber === pinNo);
+        const allPins = await getPinGeometry(c, compId);
+        if (!pinHints.has(des ?? '')) {
+          pinHints.set(des ?? '', allPins.map((p) => `${p.pinNumber}:${p.pinName}`));
+        }
+        const geom = allPins.find((p) => p.pinNumber === pinNo);
         if (!geom) {
-          unresolved.push(`${ref}（元件上没有这个引脚号）`);
+          const avail = allPins.map((p) => `${p.pinNumber}(${p.pinName})`).join(' ');
+          unresolved.push(`${ref}（该器件没有这个引脚号；可用：${avail}）`);
           continue;
         }
         pins.push({ ref, geom });

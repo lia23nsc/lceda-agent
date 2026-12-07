@@ -21,6 +21,7 @@ import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, ed
 import { edaFab } from './eda-fab.ts';
 import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
 import { edaRemove, edaReplace } from './eda-change.ts';
+import { edaReview } from './eda-review.ts';
 import { parseRecords } from '../lib/eprj3/record.ts';
 import { emitComponent, emitSymbol, emitWire, type SymbolDef } from '../kernel/emitter/sch.ts';
 import { emitWiring, absolutePin } from '../kernel/emitter/wiring.ts';
@@ -830,6 +831,22 @@ export function createRegistry(): ToolRegistry {
     implemented: true,
     handler: async (i: { designator: string; newLcsc: string }, ctx: ToolContext) =>
       edaReplace(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_review',
+    title: '设计审查（ERC/DRC/DFM）',
+    description:
+      '一次跑完三类确定性审查：原理图 ERC（悬空引脚/单引脚网络/电气冲突）、PCB DRC（间距/线宽/板边）、嘉立创 DFM（工艺能力）。返回 mustFix 清单，为空才算通过。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['sch', 'pcb', 'all'], description: '审查范围，默认 all' },
+      },
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { scope?: 'sch' | 'pcb' | 'all' }, ctx: ToolContext) => edaReview(i, ctx),
   });
 
   reg.register({

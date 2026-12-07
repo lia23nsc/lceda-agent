@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(10) | **审查集成进 agent**：新增 `eda_review`（工具总数 **26**），一次跑完 ERC + PCB DRC + 嘉立创 DFM，返回 `mustFix`（模型能修的）与 `blocked`（环境限制，修不了）两分类。为让审查能吃 A 路径数据，把 `runDrc` 拆出 `runDrcOnGeometry`、`contextFromPcb` 拆出 `contextFromGeometry`，并新增 `src/lceda/extract.ts` 从编辑器实时提取网表与 PCB 几何。**修了三个误报/漏报**：① 焊盘编号需按 `REFDES.PADNUM` 约定拼装，否则 DRC 把同封装相邻焊盘当间距违规（10 个假错误）；② 编辑器会把共线多段合并成一条 polyline，`wire.net` 只留第一条 → 改用 `eda_wiring` 的 intent 作为网络定义；③ 板框缺失归入 `blocked` 而非 `mustFix`——之前混在一起导致模型以为"重画能解决"，删掉好图重来。 |
 | 2026-12-07(9) | **增量改版打通**：新增 `src/tools/eda-change.ts` 与 2 个工具（`eda_remove` / `eda_replace`），工具总数 25。实测：删除器件**连带清理其引脚所在导线**（7 段→2 段，释放 NET_A/NET_B）；替换器件**保留位号与坐标**（U1 从 PT5108 5 脚换成 10uF 2 脚）。顺带修 `getPinGeometry` 健壮性：它依赖**完整 projectId**，传截断值会静默返回空数组，导致误判「器件没有引脚定义」（`DEVICE_NO_PINS`）——已加图元 API 二级回退（不需要 projectId）。 |
 | 2026-12-07(8) | **PCB 环节打通一半**：新增 `src/tools/eda-pcb.ts` 与 3 个工具（`eda_pcb_sync` / `eda_pcb_layout` / `eda_pcb_status`），工具总数 23。实测 **原理图→PCB 同步可用**（`importChanges` 导入后 PCB 出现 U1 + 5 个焊盘）、`autoLayout` 可调用。**发现关键规则**：所有 PCB/SCH API 前必须 `openDocument` + `waitForDocumentReady`，否则静默失败（官方明确警告）——之前用 `setTimeout` 硬等是错的。**板框仍不可用**：`pcb_MathPolygon.createPolygon` 各种入参都返回 undefined，`pcb_PrimitivePolyline/Line.create` 抛内部错误，故 Gerber 缺外形层。 |
 | 2026-12-07(7) | **提交纪律成文**：把「较大功能改动必须提交」写进第〇节，给出判断标准表（必提/可并）、提交时机（可验证通过后立即提）、信息格式（type + 要点）。同时修 `sync.ts` 拦截逻辑 bug：之前把**删除**操作也拦了，导致两个临时脚本删了却没提交——现在只拦新增（A），删除（D）放行。 |
@@ -65,10 +66,10 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 二、当前状态（一句话）
 
-**A 路径主干全通，只剩板框**：
-一句话需求 → 模型搜器件/放置/连线/自查 → 工程落盘 → 官方校验 → 同步 PCB → 导出 Gerber/BOM/坐标；
-需求变更可**增量改版**（删器件连带清线、替换器件保留位号坐标）。
-**唯一缺口**：板框 API 不可用，Gerber 缺外形层，还不能真正下单。
+**A 路径主干全通，审查已内建，只剩板框**：
+一句话需求 → 搜器件/放置/连线 → **ERC+DRC+DFM 审查** → 工程落盘 → 官方校验 → 同步 PCB → 导出 Gerber/BOM/坐标；
+需求变更可增量改版（删器件连带清线、替换保留位号坐标）。
+**唯一 blocked**：板框 API 不可用，Gerber 缺外形层，还不能真正下单。
 代码已入 GitHub 私有仓库，闭源开发中。
 
 ---
@@ -142,6 +143,7 @@ node src/cli.ts agent "做一个3.3V稳压电路：LDO 5V→3.3V，输入输出�
 | `eda_pcb_status()` | PCB 状态：元件/焊盘/板框/飞线 |
 | `eda_remove(designators, cleanWires?)` | **删除器件**：连带清理其引脚所在导线，释放网络 |
 | `eda_replace(designator, newLcsc)` | **替换器件**：删旧放新，保留位号与坐标 |
+| `eda_review(scope?)` | **设计审查**：ERC（电气）+ DRC（几何）+ DFM（工艺），返回 mustFix / blocked |
 
 **干净输出实证**（`projects/agent-v2`，P2 页）：
 
@@ -307,6 +309,10 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | `eda_wiring` 报 `WIRING_NO_SEGMENTS` 但引脚解析正常 | `drawWire` 用 Source API，同样依赖完整 projectId；截断值会让画线全部失败 | session 里的 `projectId` 必须存**完整 64 位 uuid**，不要 slice |
 | 删器件后留下悬空线 | `sch_PrimitiveComponent.delete` **不会**连带删导线 | `eda_remove` 默认先按引脚坐标匹配删导线再删器件 |
 | `sch_PrimitiveWire` 没有 `remove` 方法 | 方法名是 `delete` | 用 `sch_PrimitiveWire.delete(ids)` |
+| DRC 报同封装相邻焊盘间距 0.000mm（10 个假错误） | `ownerOf` 靠焊盘 num 的 `REFDES.PADNUM` 约定判同元件；A 路径只给引脚号就判不出，全当违规 | 提取焊盘时拼成 `designator + "." + padNum` |
+| 网表把 7 个引脚全灌进一个网络，误报 `ERC_POWER_SHORT` | 编辑器把共线多段**合并成一条 polyline**（7 段 → 1 条 18 点），`wire.net` 只保留第一条；且拿导线**所有中间点**匹配引脚时，主干会穿过整排引脚 | 网络归属改用 `eda_wiring` 的 intent；无 intent 时只按**端点**吸附 |
+| 模型为"解决"板框问题删掉整张图重画 | 板框归在 `mustFix` 里，模型以为重画能修 | `eda_review` 分出 `blocked`（环境限制），hint 明说「不要重画」 |
+| 模型猜引脚号反复失败浪费步数 | `unresolved` 只说"没有这个引脚号"，不告诉它有哪些 | 现在返回可用引脚列表：`U2.1（该器件没有这个引脚号；可用：1(VIN) 2(VSS)…）` |
 | BOM 文件名变成 `bom.xlsx.xlsx` | `getBomFile` 的 fileName **会自动加扩展名**，传 `bom.xlsx` 就重复了 | 传不带扩展名的 `bom` |
 | Gerber 没有 `.zip` 后缀但打不开 | `getGerberFile` 返回的 `file.name` 就是传入的 name（不带扩展名），内容是 ZIP | 落盘前补 `.zip`（见 `eda-fab.ts`） |
 | PnP 的 csv 读出来乱码 | `getPickAndPlaceFile(...,'csv')` 实际是 **UTF-16LE + TAB 分隔**（`fffe` BOM 魔数） | 按魔数判定编码，不要当 UTF-8 解析 |
@@ -390,11 +396,12 @@ node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning�
 
 ## 九、下一步（优先级顺序）
 
-1. **板框**（唯一阻塞下单的缺口）：`createPolygon` 与 `Polyline/Line.create` 在 4.1.126 + HALF_OFFLINE 下都失败。
-   下一步试：切回 ONLINE 模式验证是否模式限制，或升级客户端。
-2. **DRC 明细**：`sch_SourceDrc` 是 alpha 未实装，只有 boolean。
-3. **仿真 / 指标复验**：`wish_verify` 的 metrics 层仍 skip。
-4. **板框打通后**：PCB 自动布线（`autoRouting`，900s 硬上限）+ 真实下单验证。
+1. **板框**（唯一阻塞下单）：4.1.126 + HALF_OFFLINE 下 `createPolygon` 与 `Polyline/Line.create` 都失败。
+   试：切回 ONLINE 模式验证是否模式限制，或升级客户端。
+2. **PCB 自动布线**：`autoRouting` 可调用（内部 900s 硬上限），需多器件场景验证。
+3. **DRC 明细**：`sch_SourceDrc` 是 alpha 未实装，只有 boolean。
+4. **仿真 / 指标复验**：`wish_verify` 的 metrics 层仍 skip。
+5. **多器件真实案例**：目前最大只跑过 3 器件，需要更大电路验证布线质量。
 
 ---
 

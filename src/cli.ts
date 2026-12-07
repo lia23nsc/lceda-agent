@@ -775,7 +775,7 @@ async function aBuildCmd(request: string, rest: string[]): Promise<void> {
 /** A 路径 Agent：模型自己编排工具，在编辑器里把电路做出来 */
 async function agentCmd(goal: string, dir: string, rest: string[]): Promise<void> {
   if (!goal.trim()) {
-    console.error('用法: wish agent "<目标>" [dir] [--max-steps 30] [--resume]');
+    console.error('用法: wish agent "<目标>" [dir] [--max-steps 40] [--resume]');
     process.exitCode = 2;
     return;
   }
@@ -820,7 +820,7 @@ async function agentCmd(goal: string, dir: string, rest: string[]): Promise<void
   console.log(`▶ 工程: ${dir}`);
   console.log(`▶ 需求: ${goal}\n`);
 
-  const maxSteps = Number(flagVal('max-steps') ?? 30);
+  const maxSteps = Number(flagVal('max-steps') ?? 40);
   const result = await runEdaAgent(resolved.provider, session, effectiveGoal, {
     maxSteps,
     onStep: (i, tool, ok, ms, input) => {
