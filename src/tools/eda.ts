@@ -24,6 +24,7 @@ import {
   layoutSilkscreen,
   listComponents,
   listWires,
+  clearPage,
   type LcedaContext,
 } from '../lceda/workflow.ts';
 import { planNetLayout, auditLayout, isPowerNet, isGroundNet } from '../lceda/schematic-layout.ts';
@@ -425,6 +426,16 @@ export async function edaProject(
     }
     await activatePage({ sessionId, cliPath: cli }, board.pageUuid);
 
+    // fresh 的真正保证：拿到**干净画布**。
+    // createSchematic 会静默失败，导致图页一路堆叠、每次都落在有内容的页上
+    // （实测同一页攒到 14 个元件、跑一次只放 3 个也清不掉）。
+    // 所以这里主动清空目标页——这是 fresh 唯一可靠的实现方式。
+    let cleared: { components: number; wires: number } | null = null;
+    if (input.fresh === true) {
+      const res = await clearPage({ sessionId, cliPath: cli, pageUuid: board.pageUuid });
+      cleared = { components: res.components, wires: res.wires };
+    }
+
     const st = saveEdaState(ctx, {
       sessionId,
       projectId: proj.projectId,
@@ -447,7 +458,11 @@ export async function edaProject(
         created: board.created,
         reused: proj.reused,
         isolated: input.fresh === true,
-        hint: '上下文已就绪，可以开始 eda_search 找器件',
+        ...(cleared ? { cleared } : {}),
+        hint:
+          input.fresh === true
+            ? `画布已清空（清掉 ${cleared?.components ?? 0} 个元件、${cleared?.wires ?? 0} 条导线），可以开始 eda_search 找器件`
+            : '上下文已就绪，可以开始 eda_search 找器件',
       },
     };
   } catch (err) {

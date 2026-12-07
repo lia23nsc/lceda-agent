@@ -343,6 +343,44 @@ export async function placeComponent(
 }
 
 /**
+ * 清空当前图页的所有图元（元件 + 导线）。
+ *
+ * 为什么需要：`createSchematic` 在某些客户端状态会**静默返回 null**，
+ * 但 `createSchematicPage` 仍然成功——结果是原理图被复用、图页一路堆到 P10，
+ * 每次"新建画布"其实都落在同一个有内容的页上，元件越叠越多（实测 P10 攒了 14 个）。
+ * 所以 `fresh` 的语义改成"保证拿到干净画布"：新建失败就直接清空当前页。
+ *
+ * 只清当前页，不碰其他页（其他页可能是用户的项目内容）。
+ */
+export async function clearPage(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath' | 'pageUuid'>,
+): Promise<{ components: number; wires: number; ok: boolean }> {
+  const code = `
+    const pageUuid = ${JSON.stringify(ctx.pageUuid ?? '')};
+    if (pageUuid) {
+      await eda.dmt_EditorControl.openDocument(pageUuid);
+      await eda.dmt_EditorControl.waitForDocumentReady(pageUuid, 20000);
+    }
+    const comps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+    const wires = (await eda.sch_PrimitiveWire.getAll().catch(() => [])) || [];
+
+    if (wires.length > 0) {
+      try { await eda.sch_PrimitiveWire.delete(wires.map(w => w.primitiveId)); } catch (e) {}
+    }
+    if (comps.length > 0) {
+      try { await eda.sch_PrimitiveComponent.delete(comps.map(c => c.primitiveId)); } catch (e) {}
+    }
+    await new Promise(r => setTimeout(r, 600));
+
+    const leftC = ((await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || []).length;
+    const leftW = ((await eda.sch_PrimitiveWire.getAll().catch(() => [])) || []).length;
+    return { components: comps.length, wires: wires.length, ok: leftC === 0 && leftW === 0 };
+  `;
+  const r = await run<{ components: number; wires: number; ok: boolean }>(ctx, code);
+  return r ?? { components: 0, wires: 0, ok: false };
+}
+
+/**
  * 读引脚几何（含 side / length / bodyBBox）。
  *
  * 实测坑：`sch_SourcePin.getGeometry` 依赖**完整且正确**的 `projectId`
