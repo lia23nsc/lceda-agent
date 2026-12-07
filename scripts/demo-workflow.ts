@@ -1,5 +1,5 @@
 /**
- * A 路径端到端 demo：挑一个已就绪的 session（没有就新建），
+ * A 路径端到端 demo（底层 workflow 函数演示）：挑一个已就绪的 session（没有就新建），
  * 建板 → 搜器件 → 放元件 → 读引脚 → 画线 → 回读验证。
  */
 import { listSessions, openProject, invoke, type CliEnvelope } from '../src/lceda/cli.ts';

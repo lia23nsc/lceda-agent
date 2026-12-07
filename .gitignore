@@ -29,3 +29,6 @@ Thumbs.db
 *.local
 # ---- 第三方资产：vendor 已含同一份，排除重复副本 ----
 research/easyeda-format-skill/
+
+# ---- 一次性临时脚本（勿入库）----
+scripts/_*

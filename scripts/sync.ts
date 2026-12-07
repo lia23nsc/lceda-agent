@@ -81,6 +81,19 @@ function main(): void {
     console.log('\n没有需要提交的改动。');
   } else {
     git(['add', '-A']);
+
+    // 暂存之后、提交之前剔除临时脚本（`scripts/_xxx` 这类一次性文件）
+    const tempPattern = /^scripts\/_/;
+    const staged = git(['diff', '--cached', '--name-only'])
+      .split('\n')
+      .map((x) => x.trim())
+      .filter((x) => x && tempPattern.test(x));
+    if (staged.length > 0 && !process.argv.includes('--force-temp')) {
+      console.log('\n⚠ 检测到临时脚本，已从暂存区剔除（加 --force-temp 可强制提交）：');
+      for (const f of staged) console.log('   ', f);
+      tryGit(['reset', '-q', 'HEAD', '--', ...staged]);
+    }
+
     const commit = tryGit(['commit', '-m', message]);
     if (!commit.ok) {
       console.error(`\n✘ 提交失败：${commit.out.slice(0, 300)}`);
