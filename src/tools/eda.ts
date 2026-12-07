@@ -105,6 +105,26 @@ async function pickSession(): Promise<string> {
   return opened.sessionId;
 }
 
+/**
+ * 校验工程里存的 sessionId 是否还活着；不活就重新挑一个。
+ *
+ * **为什么必须校验**：模式切换（HALF_OFFLINE ↔ ONLINE 登录/登出）会让所有旧 session 失效，
+ * 但 `session.json` 里还留着旧 id。直接用的话，agent 第一步 `eda_project` 就报
+ * 「session 'xxx' does not exist」，然后连续 3 次失败中止——实测踩过。
+ */
+async function resolveSessionId(stored?: string): Promise<string> {
+  if (stored) {
+    const cli = cliPath();
+    const probe = await invoke<string>(stored, 'return await eda.dmt_Project.getReadyState();', {
+      cliPath: cli,
+      timeoutMs: 20_000,
+    }).catch(() => null);
+    // 能通（哪怕是 notLoaded）就说明 session 存在，可以继续用
+    if (probe?.ok) return stored;
+  }
+  return pickSession();
+}
+
 function toCtx(st: EdaState): LcedaContext {
   if (!st.sessionId || !st.projectId || !st.schematicName || !st.pageName) {
     throw new Error('还没有工程上下文，先调用 eda_project');
@@ -302,7 +322,7 @@ export async function edaSearch(
       return { ok: false, error: { code: 'INVALID_KEYWORD', message: 'keyword 不能为空' } };
     }
     const cli = cliPath();
-    const sessionId = edaState(ctx).sessionId ?? (await pickSession());
+    const sessionId = await resolveSessionId(edaState(ctx).sessionId);
     const { searchDevice } = await import('../lceda/workflow.ts');
 
     // 冷启动容错：session 刚建立时库列表要 ~2s 才初始化完（实测报
@@ -356,7 +376,7 @@ export async function edaProject(
 ): Promise<ToolResult> {
   try {
     const cli = cliPath();
-    const sessionId = edaState(ctx).sessionId ?? (await pickSession());
+    const sessionId = await resolveSessionId(edaState(ctx).sessionId);
 
     // fresh=true 时用唯一板名，避免和之前测试的图面混在一起
     // （实测：复用同名板会把历史元件全部叠加，导出的 PNG 一片混乱）
