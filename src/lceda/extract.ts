@@ -335,14 +335,36 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
       }
     } catch (e) {}
 
-    // 板框也可能画在 Polyline 上
+    // 板框也可能画在 Polyline 上（板框层 11 只允许 Polyline）
+    // 注意字段名：polyline 的路径在 polygon 字段里（不是 line / path），
+    // 且它不是数组而是 IPCB_Polygon 对象，要用 getSource() 取出坐标。
+    // 之前按 p.line 读，永远拿不到 → 板框画了也报 outlineSegments=0。
     try {
       const pls = (await eda.pcb_PrimitivePolyline.getAll()) || [];
-      for (const p of pls) {
+      for (let pi = 0; pi < pls.length; pi++) {
+        const p = pls[pi];
         if (Number(p.layer ?? 0) !== 11) continue;
-        const line = p.line || [];
-        for (let i = 0; i + 3 < line.length; i += 2) {
-          outline.push({ x1: Number(line[i]), y1: Number(line[i+1]), x2: Number(line[i+2]), y2: Number(line[i+3]) });
+
+        let src = [];
+        try {
+          if (p.polygon && typeof p.polygon.getSource === 'function') {
+            src = p.polygon.getSource() || [];
+          } else if (Array.isArray(p.polygon)) {
+            src = p.polygon;
+          } else if (Array.isArray(p.line)) {
+            src = p.line;
+          }
+        } catch (e) { src = []; }
+
+        // getSource 返回 [x0, y0, 'L', x1, y1, x2, y2, ...]，中间夹着分段标记字符串。
+        // 只取数字，按顺序两两成点，再连成线段。
+        const nums = [];
+        for (let i = 0; i < src.length; i++) {
+          const v = src[i];
+          if (typeof v === 'number' && isFinite(v)) nums.push(v);
+        }
+        for (let i = 0; i + 3 < nums.length; i += 2) {
+          outline.push({ x1: nums[i], y1: nums[i + 1], x2: nums[i + 2], y2: nums[i + 3] });
         }
       }
     } catch (e) {}

@@ -22,6 +22,7 @@ import { runDfm, loadDfmTable, contextFromGeometry } from '../kernel/checker/dfm
 import { extractNetlist, extractPcbGeometry } from '../lceda/extract.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
 import type { LcedaContext } from '../lceda/workflow.ts';
+import { PCB_PICK_JS, PCB_PICK_RETURN_JS } from '../lceda/pcb-resolve.ts';
 
 type EdaState = {
   sessionId?: string;
@@ -175,11 +176,13 @@ export async function edaReview(
       // 找 PCB
       const cli = locateCli();
       if (!cli.path) throw new Error(cli.error ?? '找不到 CLI');
+      // 必须和其他工具用**同一套选板规则**：工程里常有多个 PCB1，
+      // 有的没有关联原理图。审查选错板就会出现「板框画了但读不到」
+      // 和「autoRouting 在没有板框的板上布不通」。
       const found = await invoke<{ pcbUuid?: string; outlineSegments?: number }>(c.sessionId, `
-        const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
-        const board = (boards || []).find(b => b.pcb) || null;
-        return { pcbUuid: board && board.pcb ? board.pcb.uuid : undefined };
-      `, { cliPath: cli.path, timeoutMs: 40_000 });
+        ${PCB_PICK_JS}
+        ${PCB_PICK_RETURN_JS}
+      `, { cliPath: cli.path, timeoutMs: 90_000 });
 
       const pcbUuid = found.value?.pcbUuid;
       if (!pcbUuid) {
