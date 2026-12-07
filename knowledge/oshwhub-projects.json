@@ -1,0 +1,241 @@
+{
+  "source": "https://oshwhub.com/",
+  "fetchedAt": "2026-12-04T17:58:21.468Z",
+  "note": "仅含公开元数据（名称/简介/统计/关键词）；不含原理图、PCB、BOM——那些需登录与项目授权。器件以嘉立创官方库为准。",
+  "projectCount": 10,
+  "projects": [
+    {
+      "uuid": "2f7ea2a196b4447b893cfa4e63efbbf8",
+      "name": "立创.泰山派4M（RK3588）开发板",
+      "introduction": "全开源边缘计算盒子RK3588，支持四屏异显（HDMI/DP/MIPI/eDP）,丰富接口（HDMI RX输入，千兆以太网*2、HDMI TX输出*2、USB*4、CSI*4、PCIE3.0*4等）",
+      "path": "li-chuang-kai-fa-ban/project_milnigbx",
+      "license": "CC BY-NC-SA 4.0",
+      "author": "立创开发板",
+      "counts": {
+        "views": 6592,
+        "star": 72,
+        "like": 58,
+        "fork": 0
+      },
+      "comments": 32,
+      "tags": [
+        "RK3588",
+        "MIPI",
+        "HDMI",
+        "以太网",
+        "开发板"
+      ],
+      "createdAt": "2026-12-02T07:11:58.000Z"
+    },
+    {
+      "uuid": "e39c4f035ef94771aa2a47ca5fe9ddb2",
+      "name": "天空星-FOC无刷电机学习板",
+      "introduction": "使用天空星核心板做的FOC驱动底板，器件焊接简单",
+      "path": "course-examples/project_mfsixrxc",
+      "license": "GPL 3.0",
+      "author": "EDA课程案例团队",
+      "counts": {
+        "views": 3987,
+        "star": 51,
+        "like": 19,
+        "fork": 0
+      },
+      "comments": 11,
+      "tags": [
+        "电机",
+        "无刷",
+        "FOC",
+        "驱动",
+        "核心板"
+      ],
+      "createdAt": "2026-11-26T01:36:01.000Z"
+    },
+    {
+      "uuid": "3323c623775d473bbcedced0eed24c08",
+      "name": "分体式感应门铃-基于ChirpIoT+ESP32+CW32",
+      "introduction": "传统分体式感应门铃采用超外差技术，但超外差只能单向通信，不能满足双向需求。并且传统门铃无法让自行上传录音文件。本门铃采用ChirpIoT实现一对多双向通讯。ESP32S3，Wifi在网页中自定义录音",
+      "path": "motozilog/project_ryfkuctv",
+      "license": "CC BY-NC-SA 4.0",
+      "author": "motozilog",
+      "counts": {
+        "views": 1102,
+        "star": 12,
+        "like": 8,
+        "fork": 0
+      },
+      "comments": 0,
+      "tags": [
+        "ESP32",
+        "WiFi",
+        "WIFI"
+      ],
+      "createdAt": "2026-09-23T07:11:16.658Z"
+    },
+    {
+      "uuid": "e799aa0783304a99aa288695cfbc055f",
+      "name": "【All-in-One】RK3566 飞牛NAS+软路由",
+      "introduction": "一板集齐双千兆网口、四路SATA与板载硬盘供电，化繁为简。飞牛管存储、iStoreOS担路由、AI Agent做管家，从底层硬件到日常体验一气呵成，长期实测稳定在线。",
+      "path": "xun865335462/project_fczgfsko",
+      "license": "GPL 3.0",
+      "author": "xun865335462",
+      "counts": {
+        "views": 3707,
+        "star": 71,
+        "like": 44,
+        "fork": 0
+      },
+      "comments": 44,
+      "tags": [
+        "RK3566"
+      ],
+      "createdAt": "2026-07-20T08:01:06.545Z"
+    },
+    {
+      "uuid": "f1b85cbe959144c0b22752f2dac88146",
+      "name": "CyberDuck 低成本桌面级多模态具身智能开发平台",
+      "introduction": "MicroDuck关节升级版，主动轮腿形态提升运动性能，低噪音、高爆发。泰山派主控算力外设充足自带音频功放，结构兼容更高算力主控，配备摄像头激光灯环TOF，40pin排针很强拓展，专为开发者二开。",
+      "path": "birdd/project_fysadgha",
+      "license": "MIT License",
+      "author": "birdd",
+      "counts": {
+        "views": 2816,
+        "star": 16,
+        "like": 10,
+        "fork": 0
+      },
+      "comments": 5,
+      "tags": [
+        "音频",
+        "功放",
+        "摄像头"
+      ],
+      "createdAt": "2026-11-27T07:18:21.456Z"
+    },
+    {
+      "uuid": "e735ab7af0034b8e9e6ddd3ab570a2f5",
+      "name": "我把一棵圣诞树装进了明信片里",
+      "introduction": "基于CH592与WS2812的PCB圣诞树，支持触摸&蓝牙遥控&音频律动，还可通过小程序控制灯效。",
+      "path": "heyh/project_evmxcjdw",
+      "license": "CERN-OHL-P-2.0",
+      "author": "何电工",
+      "counts": {
+        "views": 884,
+        "star": 15,
+        "like": 19,
+        "fork": 0
+      },
+      "comments": 2,
+      "tags": [
+        "蓝牙",
+        "触摸",
+        "音频"
+      ],
+      "createdAt": "2026-10-27T13:48:11.521Z"
+    },
+    {
+      "uuid": "f7b84b3cd8f1419e918632f52cf7e7f9",
+      "name": "便携式百瓦级直流负载仪 v1.0",
+      "introduction": "本项目为开源消费级智能电子负载，采用AT32主控与MOS闭环架构，支持多模式放电与主动散热。全套硬件工程、BOM、固件及上位机源码全开源，极易复刻，快来打造你的桌面电源测试助手！",
+      "path": "mr.cxx/project_uaigiill",
+      "license": "GPL 3.0",
+      "author": "睡教教主-华",
+      "counts": {
+        "views": 1200,
+        "star": 36,
+        "like": 28,
+        "fork": 0
+      },
+      "comments": 14,
+      "tags": [
+        "电源"
+      ],
+      "createdAt": "2026-11-17T07:21:18.924Z"
+    },
+    {
+      "uuid": "aaa61a227f154966ab34b4cdfd81d058",
+      "name": "多功能桌面电源-PD快充&可调电源",
+      "introduction": "桌面多功能电源：AC 220V 直供，2C2A 快充加 1 路 1-28V/5A 可调输出，限流可设，屏幕、编码器、网页三种操作，固件源码全开。",
+      "path": "grweizzz/project_okdadsdh",
+      "license": "CC BY-NC 4.0",
+      "author": "thefool",
+      "counts": {
+        "views": 7396,
+        "star": 65,
+        "like": 35,
+        "fork": 0
+      },
+      "comments": 9,
+      "tags": [
+        "PD",
+        "电源",
+        "屏幕"
+      ],
+      "createdAt": "2026-09-14T07:56:48.917Z"
+    },
+    {
+      "uuid": "3751333327704e17880ba06fc50abdaf",
+      "name": "XT60功率计：90V/75A，24bit，触控彩屏，WiFi",
+      "introduction": "一款基于 ESP32-S3 与 ADS131M02 24 位同步采样 ADC 的串入式直流功率计：90V/75A 量程，1.83寸电容触控彩屏，实时波形显示，WiFi网页控制台，电能容量积分",
+      "path": "zeruns/xt60-power-meter-esp32",
+      "license": "CC BY-NC-SA 4.0",
+      "author": "zeruns",
+      "counts": {
+        "views": 6444,
+        "star": 65,
+        "like": 23,
+        "fork": 0
+      },
+      "comments": 7,
+      "tags": [
+        "ESP32",
+        "WiFi",
+        "WIFI"
+      ],
+      "createdAt": "2026-03-02T14:15:40.417Z"
+    },
+    {
+      "uuid": "de5e9d3aa88d45e498350f9b90c717a3",
+      "name": "口袋电磁炉",
+      "introduction": "这是一款可以装进口袋里的迷你电磁炉，支持Type-C和XT30直流双模供电，分别支持最高140W和450W的加热功率。具备保温、喝水提醒等功能，非常适合露营、宿舍、办工桌面加热保温饮品等场景。",
+      "path": "rt_tech/project_enezbrgc",
+      "license": "CC-BY-SA-4.0",
+      "author": "饺子电子工作室",
+      "counts": {
+        "views": 7280,
+        "star": 103,
+        "like": 40,
+        "fork": 0
+      },
+      "comments": 15,
+      "tags": [
+        "Type-C"
+      ],
+      "createdAt": "2026-04-17T19:06:45.745Z"
+    }
+  ],
+  "keywordFrequency": {
+    "ESP32": 2,
+    "WiFi": 2,
+    "WIFI": 2,
+    "音频": 2,
+    "电源": 2,
+    "RK3588": 1,
+    "MIPI": 1,
+    "HDMI": 1,
+    "以太网": 1,
+    "开发板": 1,
+    "电机": 1,
+    "无刷": 1,
+    "FOC": 1,
+    "驱动": 1,
+    "核心板": 1,
+    "RK3566": 1,
+    "功放": 1,
+    "摄像头": 1,
+    "蓝牙": 1,
+    "触摸": 1,
+    "PD": 1,
+    "屏幕": 1,
+    "Type-C": 1
+  }
+}

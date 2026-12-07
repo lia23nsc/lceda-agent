@@ -1,0 +1,123 @@
+/**
+ * 本机模型凭据解析。
+ *
+ * 优先用显式环境变量；没有则从本机 DSH 凭据库里找可用的 OpenAI 兼容 key。
+ * **只读不写，不打印密钥内容**——所有日志只输出来源名称与指纹前缀。
+ *
+ * 支持的来源（按优先级）：
+ *  1. DEEPSEEK_API_KEY                      → api.deepseek.com
+ *  2. WISH_OPENAI_KEY + WISH_OPENAI_BASE_URL + WISH_MODEL（任意兼容端点）
+ *  3. 本机 ~/.dsh/.credentials.yaml 的 refs 里可映射的 key（如通义千问兼容模式）
+ */
+
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { DeepSeekProvider } from './deepseek.ts';
+import type { LlmProvider } from '../agent/types.ts';
+
+export type ProviderResolution = {
+  provider: LlmProvider;
+  /** 来源描述，用于日志（不含密钥） */
+  source: string;
+  model: string;
+  baseUrl: string;
+};
+
+/** 本机可用的 OpenAI 兼容预设 */
+export const PRESETS: Record<string, { baseUrl: string; model: string; label: string }> = {
+  deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', label: 'DeepSeek' },
+  qwen: {
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    label: '通义千问（兼容模式）',
+  },
+};
+
+const CRED_PATH = join(homedir(), '.dsh', '.credentials.yaml');
+
+/** 从本机凭据库读 refs（只提取形如 KEY_NAME: sk-xxx 的行） */
+export function loadLocalRefs(): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!existsSync(CRED_PATH)) return out;
+  try {
+    const text = readFileSync(CRED_PATH, 'utf-8');
+    for (const m of text.matchAll(/^\s{2}([A-Z][A-Z0-9_]*):\s*(sk-\S+)\s*$/gm)) {
+      out[m[1]!] = m[2]!;
+    }
+  } catch {
+    // 读不到就当没有
+  }
+  return out;
+}
+
+/** 密钥指纹：只用于日志辨识，不可逆推 */
+function fingerprint(key: string): string {
+  return `${key.slice(0, 5)}…${key.slice(-4)}`;
+}
+
+function makeProvider(apiKey: string, baseUrl: string, model: string): LlmProvider {
+  return new DeepSeekProvider({ apiKey, baseUrl, model });
+}
+
+/**
+ * 解析一个可用的 provider。
+ * 找不到就抛出**可操作**的错误（告诉用户三种配置方式），不静默降级。
+ */
+export function resolveProvider(): ProviderResolution {
+  // 1. 显式 DeepSeek
+  const dk = process.env.DEEPSEEK_API_KEY;
+  if (dk && dk.trim()) {
+    const p = PRESETS.deepseek!;
+    return {
+      provider: makeProvider(dk.trim(), p.baseUrl, process.env.DEEPSEEK_MODEL ?? p.model),
+      source: `env DEEPSEEK_API_KEY (${fingerprint(dk.trim())})`,
+      model: process.env.DEEPSEEK_MODEL ?? p.model,
+      baseUrl: p.baseUrl,
+    };
+  }
+
+  // 2. 任意 OpenAI 兼容端点
+  const gk = process.env.WISH_OPENAI_KEY;
+  const gb = process.env.WISH_OPENAI_BASE_URL;
+  if (gk && gb) {
+    const model = process.env.WISH_MODEL ?? 'qwen-plus';
+    return {
+      provider: makeProvider(gk.trim(), gb.replace(/\/$/, ''), model),
+      source: `env WISH_OPENAI_KEY (${fingerprint(gk.trim())})`,
+      model,
+      baseUrl: gb,
+    };
+  }
+
+  // 3. 本机凭据库
+  const refs = loadLocalRefs();
+  const qwen = refs.QWEN_TOKEN_PLAN_CN_API_KEY;
+  if (qwen) {
+    const p = PRESETS.qwen!;
+    return {
+      provider: makeProvider(qwen, p.baseUrl, process.env.WISH_MODEL ?? p.model),
+      source: `本机凭据 QWEN_TOKEN_PLAN_CN_API_KEY (${fingerprint(qwen)})`,
+      model: process.env.WISH_MODEL ?? p.model,
+      baseUrl: p.baseUrl,
+    };
+  }
+
+  throw new Error(
+    '找不到可用的模型凭据。三种方式任选：\n' +
+      '  1) export DEEPSEEK_API_KEY=sk-...\n' +
+      '  2) export WISH_OPENAI_KEY=sk-... && export WISH_OPENAI_BASE_URL=https://…/v1\n' +
+      '  3) 在本机 ~/.dsh/.credentials.yaml 的 refs 里配置 QWEN_TOKEN_PLAN_CN_API_KEY',
+  );
+}
+
+/** 有可用 provider 则返回，否则 null（供不需要模型的路径判断） */
+export function tryResolveProvider(): ProviderResolution | null {
+  try {
+    return resolveProvider();
+  } catch {
+    return null;
+  }
+}
+
+export { CRED_PATH };

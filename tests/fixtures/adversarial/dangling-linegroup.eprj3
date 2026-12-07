@@ -1,0 +1,4 @@
+{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","client":"1f0f511a4641034c","uuid":"0b0e6bfb6db44780","updateTime":1700000000000,"version":"1700000000000"}|
+{"type":"META","id":"META","ticket":2}||{"schematic":"1444403ebdc6150b","title":"Page 1","source":"","zIndex":0}|
+{"type":"CANVAS","id":"CANVAS","ticket":3}||{"originX":0,"originY":0}|
+{"type":"LINE","id":"88833e87dd213153","ticket":4}||{"lineGroup":"ffffffffffffffff","startX":0,"startY":0,"endX":100,"endY":0,"strokeColor":null,"strokeStyle":null,"fillColor":null,"strokeWidth":null,"fillStyle":null}|

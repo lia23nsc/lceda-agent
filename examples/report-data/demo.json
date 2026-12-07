@@ -1,0 +1,193 @@
+{
+  "meta": {
+    "generator": "wish 0.1.0",
+    "generatedAt": "2026-12-05T01:30:00+08:00",
+    "seed": 42,
+    "reproduce": "wish gen --spec spec.json --seed 42 --out ."
+  },
+  "project": {
+    "id": "demo-ambient-lamp",
+    "name": "USB-C 桌面氛围灯",
+    "rev": 3,
+    "status": "review",
+    "board": { "wMm": 40, "hMm": 30, "layers": 2, "thicknessMm": 1.6 },
+    "counts": { "components": 18, "nets": 24, "blocks": 5 }
+  },
+  "spec": {
+    "version": "0.1.0-draft",
+    "id": "demo-ambient-lamp",
+    "name": "USB-C 桌面氛围灯",
+    "summary": "USB-C 供电的小型桌面氛围灯，触摸调光，RGB 全彩，成本优先。",
+    "functions": [
+      { "id": "f-power", "name": "USB-C 5V 受电与保护", "blockKind": "usb", "required": true },
+      { "id": "f-ldo", "name": "5V 转 3.3V", "blockKind": "power_ldo", "required": true },
+      { "id": "f-mcu", "name": "主控", "blockKind": "mcu", "required": true },
+      { "id": "f-rgb", "name": "RGB 指示与照明", "blockKind": "led_indicator", "required": true },
+      { "id": "f-touch", "name": "触摸按键", "blockKind": "button", "required": false }
+    ],
+    "metrics": [
+      { "id": "m-vin", "name": "input_voltage", "value": 5, "unit": "V", "tolerance": { "min": 4.75, "max": 5.25 }, "priority": "must" },
+      { "id": "m-standby", "name": "standby_power", "value": 0.5, "unit": "W", "tolerance": { "max": 0.5 }, "priority": "should" },
+      { "id": "m-brightness", "name": "luminous_flux", "value": 100, "unit": "lm", "tolerance": { "pct": 20 }, "priority": "should", "assumed": true, "basis": "按 3 颗 5050 RGB 各 20mA 估算" },
+      { "id": "m-board", "name": "board_size", "value": 40, "unit": "mm", "tolerance": { "max": 40 }, "priority": "must" },
+      { "id": "m-cost", "name": "bom_cost", "value": 15, "unit": "CNY", "tolerance": { "max": 15 }, "priority": "must" }
+    ],
+    "process": { "layers": 2, "thicknessMm": 1.6, "copperOz": 1, "finish": "HASL_LEAD_FREE", "assembly": true },
+    "cost": { "targetCny": 15, "quantity": 100, "allowOverBudget": false },
+    "structure": { "boardMax": { "w": 40, "h": 30 }, "mountingHoles": { "count": 4, "diameterMm": 2.2 }, "maxHeightMm": 6, "connectorsOnEdge": true },
+    "assumptions": [
+      "亮度按 3 颗 5050 RGB 各 20mA 估算（约 30-40lm/颗），未按具体型号标定",
+      "USB-C 仅作受电，不实现 PD 协商"
+    ],
+    "openQuestions": ["外壳材质与出光方式未定", "是否需要记忆上次亮度"]
+  },
+  "select": [
+    {
+      "slot": "mcu",
+      "label": "主控",
+      "requirement": { "flashKb": "≥64", "tempMinC": -20, "budgetCny": 8, "io": "≥20" },
+      "chosen": "C8734",
+      "tiers": {
+        "省钱": { "lcsc": "C21440", "mpn": "STM32F030F4P6", "package": "TSSOP-20", "partClass": "Extended", "unitPrice": 1.12, "stock": 0, "margin": 0.12, "supplyRisk": 0.82, "areaMm2": 26, "powerMw": 18, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        "均衡": { "lcsc": "C8734", "mpn": "STM32F103C8T6", "package": "LQFP-48", "partClass": "Extended", "unitPrice": 2.3981, "stock": 10693, "margin": 0.38, "supplyRisk": 0.12, "areaMm2": 49, "powerMw": 42, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        "性能": { "lcsc": "C52929", "mpn": "STM32F103CBT6", "package": "LQFP-48", "partClass": "Extended", "unitPrice": 5.6, "stock": 2410, "margin": 0.71, "supplyRisk": 0.18, "areaMm2": 49, "powerMw": 44, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } }
+      },
+      "frontier": [
+        { "lcsc": "C21440", "mpn": "STM32F030F4P6", "package": "TSSOP-20", "partClass": "Extended", "unitPrice": 1.12, "stock": 0, "margin": 0.12, "supplyRisk": 0.82, "areaMm2": 26, "powerMw": 18, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        { "lcsc": "C8734", "mpn": "STM32F103C8T6", "package": "LQFP-48", "partClass": "Extended", "unitPrice": 2.3981, "stock": 10693, "margin": 0.38, "supplyRisk": 0.12, "areaMm2": 49, "powerMw": 42, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        { "lcsc": "C52929", "mpn": "STM32F103CBT6", "package": "LQFP-48", "partClass": "Extended", "unitPrice": 5.6, "stock": 2410, "margin": 0.71, "supplyRisk": 0.18, "areaMm2": 49, "powerMw": 44, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } }
+      ],
+      "rejected": [
+        { "lcsc": "C555", "stage": "hard", "rule": "TEMP_RANGE", "detail": "工作温度 0..70°C，不覆盖 -20°C 下限" },
+        { "lcsc": "C777", "stage": "compat", "rule": "LEVEL_INCOMPATIBLE", "detail": "IO 为 5V TTL，与 3.3V CMOS 触摸芯片无维裕量（VOH 2.4V vs VIH 2.0V 仅 0.4V 余量，低于 10%）" },
+        { "lcsc": "C999", "stage": "hard", "rule": "STOCK_INSUFFICIENT", "detail": "库存 0，MOQ 250，交期 > 8 周" },
+        { "lcsc": "C1122", "stage": "dominated", "rule": "PARETO_DOMINATED", "detail": "比 C8734 贵 ¥0.6、裕量低 5%、库存更少" }
+      ],
+      "tradeoff": "比省钱档贵 ¥1.28，换来 Flash 翻倍、温度下限 -40°C、库存从 0 变 10693",
+      "note": "若把预算提到 ¥10，前沿上 C52929 可提供 71% 裕量"
+    },
+    {
+      "slot": "ldo",
+      "label": "5V→3.3V 稳压",
+      "requirement": { "vin": "5V", "vout": "3.3V", "ioutMa": "≥150", "budgetCny": 1.2 },
+      "chosen": "C12345",
+      "tiers": {
+        "省钱": { "lcsc": "C16532", "mpn": "AMS1117-3.3", "package": "SOT-223", "partClass": "Basic", "unitPrice": 0.28, "stock": 88210, "margin": 0.15, "supplyRisk": 0.05, "areaMm2": 42, "powerMw": 500, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        "均衡": { "lcsc": "C12345", "mpn": "ME6211C33M5G", "package": "SOT-23-5", "partClass": "Basic", "unitPrice": 0.42, "stock": 45210, "margin": 0.44, "supplyRisk": 0.08, "areaMm2": 9, "powerMw": 180, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        "性能": { "lcsc": "C77420", "mpn": "TLV75533PDBV", "package": "SOT-23-5", "partClass": "Extended", "unitPrice": 1.05, "stock": 12040, "margin": 0.68, "supplyRisk": 0.15, "areaMm2": 9, "powerMw": 150, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } }
+      },
+      "frontier": [
+        { "lcsc": "C16532", "mpn": "AMS1117-3.3", "package": "SOT-223", "partClass": "Basic", "unitPrice": 0.28, "stock": 88210, "margin": 0.15, "supplyRisk": 0.05, "areaMm2": 42, "powerMw": 500, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        { "lcsc": "C12345", "mpn": "ME6211C33M5G", "package": "SOT-23-5", "partClass": "Basic", "unitPrice": 0.42, "stock": 45210, "margin": 0.44, "supplyRisk": 0.08, "areaMm2": 9, "powerMw": 180, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        { "lcsc": "C77420", "mpn": "TLV75533PDBV", "package": "SOT-23-5", "partClass": "Extended", "unitPrice": 1.05, "stock": 12040, "margin": 0.68, "supplyRisk": 0.15, "areaMm2": 9, "powerMw": 150, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } }
+      ],
+      "rejected": [
+        { "lcsc": "C9331", "stage": "hard", "rule": "DROPOUT_TOO_HIGH", "detail": "最小压差 1.3V，5V 输入下无法稳定输出 3.3V@150mA" },
+        { "lcsc": "C4411", "stage": "hard", "rule": "PACKAGE_HEIGHT", "detail": "SOT-89 高度 1.6mm，超出该区域限高 1.0mm" }
+      ],
+      "tradeoff": "AMS1117 便宜 ¥0.14，但静态电流大 3 倍、占板面积大 4 倍、发热高，续航指标会掉到下限外",
+      "note": "两档都是基础库，免上料费"
+    },
+    {
+      "slot": "usbc",
+      "label": "USB-C 连接器",
+      "requirement": { "pins": 16, "mount": "SMD", "budgetCny": 1.5 },
+      "chosen": "C165948",
+      "tiers": {
+        "省钱": { "lcsc": "C2765186", "mpn": "TYPE-C-16P-009", "package": "USB-C-SMD-16P", "partClass": "Extended", "unitPrice": 0.35, "stock": 12000, "margin": 0.22, "supplyRisk": 0.3, "areaMm2": 72, "powerMw": 0, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "medium" } },
+        "均衡": { "lcsc": "C165948", "mpn": "TYPE-C-31-M-12", "package": "USB-C-SMD-16P", "partClass": "Extended", "unitPrice": 0.68, "stock": 30210, "margin": 0.51, "supplyRisk": 0.12, "areaMm2": 78, "powerMw": 0, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        "性能": { "lcsc": "C3197582", "mpn": "TYPE-C-31-M-17", "package": "USB-C-SMD-16P", "partClass": "Extended", "unitPrice": 1.24, "stock": 8100, "margin": 0.74, "supplyRisk": 0.1, "areaMm2": 78, "powerMw": 0, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } }
+      },
+      "frontier": [
+        { "lcsc": "C2765186", "mpn": "TYPE-C-16P-009", "package": "USB-C-SMD-16P", "partClass": "Extended", "unitPrice": 0.35, "stock": 12000, "margin": 0.22, "supplyRisk": 0.3, "areaMm2": 72, "powerMw": 0, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "medium" } },
+        { "lcsc": "C165948", "mpn": "TYPE-C-31-M-12", "package": "USB-C-SMD-16P", "partClass": "Extended", "unitPrice": 0.68, "stock": 30210, "margin": 0.51, "supplyRisk": 0.12, "areaMm2": 78, "powerMw": 0, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } },
+        { "lcsc": "C3197582", "mpn": "TYPE-C-31-M-17", "package": "USB-C-SMD-16P", "partClass": "Extended", "unitPrice": 1.24, "stock": 8100, "margin": 0.74, "supplyRisk": 0.1, "areaMm2": 78, "powerMw": 0, "provenance": { "source": "lcsc-api", "fetchedAt": "2026-12-05T01:20:00+08:00", "confidence": "high" } }
+      ],
+      "rejected": [
+        { "lcsc": "C7888", "stage": "compat", "rule": "PINOUT_FINGERPRINT", "detail": "同为 USB-C-SMD-16P，但 A5/B5 定义与 footprint 不一致，不可与已选封装互换" }
+      ],
+      "tradeoff": "便宜 ¥0.33 的那颗供货不稳（库存 12000 但无交期承诺），且封装高度公差 ±0.15mm 影响外壳开孔",
+      "note": "USB-C 连接器必须贴板边，已锁定 hard 约束"
+    }
+  ],
+  "bom": {
+    "targetCny": 15,
+    "actualCny": 13.84,
+    "items": 18,
+    "extendedPartCount": 9,
+    "smtFeeCny": 32,
+    "status": "pass"
+  },
+  "verify": {
+    "layers": [
+      { "id": "schema", "label": "L0 格式", "status": "pass", "summary": "0 error / 0 warning", "diagnostics": [] },
+      {
+        "id": "erc",
+        "label": "L1 电气",
+        "status": "fail",
+        "summary": "2 error / 1 warning",
+        "diagnostics": [
+          { "code": "ERC_UNDRIVEN_INPUT", "severity": "error", "message": "U2 的 SDA 引脚无驱动，且无上拉电阻", "loc": { "refdes": "U2", "net": "I2C_SDA" }, "evidence": { "pinType": "BIDIR", "pullupOhm": null }, "fixHint": "在 SDA 加 4.7k 上拉到 3V3" },
+          { "code": "ERC_POWER_CONFLICT", "severity": "error", "message": "3V3 与 VBUS 在 R5 处短接风险：R5 阻值 0Ω", "loc": { "refdes": "R5", "net": "3V3" }, "fixHint": "改为 10k 或删除该 0Ω 桥" },
+          { "code": "ERC_SINGLE_PIN_NET", "severity": "warning", "message": "网络 TP1 只连接 1 个引脚", "loc": { "net": "TP1" }, "fixHint": "确认是否为测试点，若否则删除" }
+        ]
+      },
+      { "id": "sch", "label": "L2 原理图", "status": "pass", "summary": "导线交叉 0 / 属性重叠 0 / 网表一致", "diagnostics": [] },
+      {
+        "id": "pcb",
+        "label": "L3 布局布线",
+        "status": "warn",
+        "summary": "布通率 97.3% / DRC error 0 / 约束 100%",
+        "diagnostics": [
+          { "code": "LAYOUT_DECOUPLING_FAR", "severity": "warning", "message": "C7 距 U1 VDD 引脚 3.2mm（建议 ≤2mm）", "loc": { "refdes": "C7", "x": 18.4, "y": 12.1, "layer": "TopLayer" }, "evidence": { "actualMm": 3.2, "recommendedMm": 2.0 } },
+          { "code": "ROUTE_UNROUTED", "severity": "warning", "message": "网络 LED_RGB_G 有 1 段未布通（2 层已用尽）", "loc": { "net": "LED_RGB_G" }, "fixHint": "建议改为 4 层或移动 U3" }
+        ]
+      },
+      { "id": "fab", "label": "L4 制造", "status": "pass", "summary": "Gerber X2 / Excellon / 坐标 / BOM 四件套齐，2 个独立查看器可打开", "diagnostics": [] },
+      {
+        "id": "metrics",
+        "label": "L5 指标",
+        "status": "warn",
+        "summary": "4 项达标 / 1 项超差",
+        "diagnostics": [
+          { "code": "METRIC_OUT_OF_TOLERANCE", "severity": "warning", "message": "standby_power 实测 0.61W，超上限 0.5W（+22%）", "loc": { "net": "3V3" }, "evidence": { "specMax": 0.5, "computed": 0.61, "unit": "W" }, "fixHint": "换低静态电流 LDO（如 TLV755）或降低 LED 常亮功耗" }
+        ]
+      }
+    ]
+  },
+  "diff": {
+    "rev": { "from": 2, "to": 3 },
+    "intent": "把 LDO 换成低静态电流型号，以解决续航超差",
+    "changedAtoms": [
+      { "docType": "SCH_PAGE", "type": "COMPONENT", "id": "a1b2c3d4e5f60718", "kind": "modify" },
+      { "docType": "SCH_PAGE", "type": "ATTR", "id": "b2c3d4e5f6071829", "kind": "modify" },
+      { "docType": "SYMBOL", "type": "META", "id": "META", "kind": "modify" },
+      { "docType": "PCB", "type": "COMPONENT", "id": "c3d4e5f607182930", "kind": "modify" },
+      { "docType": "PCB", "type": "LINE", "id": "d4e5f60718293041", "kind": "modify" },
+      { "docType": "PCB", "type": "LINE", "id": "e5f6071829304152", "kind": "modify" }
+    ],
+    "lockedConstraints": [
+      { "id": "L1", "text": "板框 40×30mm，4 个 M2.2 安装孔位置不可动", "strength": "hard", "touched": false },
+      { "id": "L2", "text": "USB-C 连接器必须贴板边，居中公差 ±0.5mm", "strength": "hard", "touched": false },
+      { "id": "L3", "text": "BOM 成本 ≤ ¥15（量产 100 片）", "strength": "hard", "touched": false },
+      { "id": "L4", "text": "触摸焊盘区域禁止铺铜", "strength": "hard", "touched": false },
+      { "id": "L5", "text": "U1 优先放顶层", "strength": "soft", "touched": false }
+    ],
+    "untouchedAtomCount": 0,
+    "verification": {
+      "layers": [
+        { "id": "schema", "label": "L0 格式", "status": "pass", "summary": "0 error / 0 warning", "diagnostics": [] },
+        { "id": "erc", "label": "L1 电气", "status": "pass", "summary": "0 error / 0 warning", "diagnostics": [] },
+        { "id": "pcb", "label": "L3 布局布线", "status": "pass", "summary": "布通率 100% / DRC 0", "diagnostics": [] },
+        { "id": "metrics", "label": "L5 指标", "status": "pass", "summary": "5 项全部达标（续航 0.14W，余量 72%）", "diagnostics": [] }
+      ]
+    }
+  },
+  "artifacts": [
+    { "name": "proj.eprj3", "kind": "eda-project", "sizeKb": 96, "sha256": "9f2c1a...e4b7", "verified": "schema ok" },
+    { "name": "bom.csv", "kind": "bom", "sizeKb": 3, "sha256": "1a7d33...c902", "verified": "cost pass" },
+    { "name": "fab/gerber.zip", "kind": "fab", "sizeKb": 148, "sha256": "77be01...3fa8", "verified": "2 viewers ok" },
+    { "name": "decision.json", "kind": "evidence", "sizeKb": 22, "sha256": "cc41e9...7b21", "verified": "provenance complete" },
+    { "name": "verify.md", "kind": "report", "sizeKb": 9, "sha256": "5d0a2f...9e13", "verified": "—" }
+  ]
+}

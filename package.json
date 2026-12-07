@@ -1,0 +1,32 @@
+{
+  "name": "wish-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "许愿式硬件开发 Agent：一句话到可下单 PCB，支持增量改版与约束保留",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "wish": "./src/cli.ts"
+  },
+  "scripts": {
+    "wish": "node src/cli.ts",
+    "m0": "node scripts/m0-minimal.ts",
+    "demo": "node src/cli.ts run projects/agent-demo",
+    "mcp": "node src/cli.ts mcp .",
+    "price": "node scripts/price-sync.ts",
+    "validate": "node scripts/validate.ts",
+    "verify": "node scripts/verify-all.ts",
+    "repro": "node scripts/repro-check.ts",
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "gate": "node scripts/ci-gate.ts",
+    "price:refresh": "node scripts/refresh-prices.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/node": "^22.0.0"
+  }
+}

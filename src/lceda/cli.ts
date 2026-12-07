@@ -1,0 +1,251 @@
+/**
+ * 嘉立创EDA 专业版 CLI 适配器（官方给 AI 用的接口）。
+ *
+ * 官方文档：https://prodocs.lceda.cn/docs/cli-for-ai.md
+ *
+ * 关键事实（来自该文档）：
+ *  · CLI 内置于**桌面客户端**，可执行文件是 `easyeda-pro`（国内版 `lceda-pro`）；
+ *  · 浏览器/在线版**不支持** session 与 bridge 能力；
+ *  · `open` 创建一个 session（一个编辑器窗口 = 一个 session），后续命令都要带 session id；
+ *  · `invoke` 在该 session 里执行 JS，等于拿到整个扩展 API；
+ *  · `--mcp stdio|http` 可直接把编辑器当 MCP 工具给 Agent 用；
+ *  · **官方明确要求不要直接读写 `.eprj3` 文件**——编辑器与磁盘双向同步，并发写会损坏工程。
+ *
+ * 所以本项目的输出层应当是"调 CLI"，而不是"自己拼文件"。
+ */
+
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+/** 官方 CLI 的常见安装位置（国内版在前；实测有装到非标准盘的，所以还要查进程） */
+export const CANDIDATE_PATHS = [
+  'C:/Program Files/lceda-pro/lceda-pro.exe',
+  'C:/Program Files/easyeda-pro/easyeda-pro.exe',
+  'C:/Program Files (x86)/lceda-pro/lceda-pro.exe',
+  'C:/Program Files (x86)/easyeda-pro/easyeda-pro.exe',
+  'E:/lcEDA/lceda-pro/lceda-pro.exe',
+  'D:/lcEDA/lceda-pro/lceda-pro.exe',
+];
+
+/** 从正在运行的进程里找客户端路径（不依赖安装位置） */
+export function locateCliViaProcess(): string | null {
+  try {
+    const { execFileSync } = require('node:child_process') as typeof import('node:child_process');
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        "Get-Process | Where-Object { $_.ProcessName -match '^(lceda|easyeda)' } | Select-Object -ExpandProperty Path -Unique",
+      ],
+      { encoding: 'utf-8', timeout: 20_000, windowsHide: true },
+    );
+    for (const line of out.split('\n')) {
+      const p = line.trim();
+      if (p.toLowerCase().endsWith('.exe') && existsSync(p)) return p;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export type CliLocateResult = {
+  found: boolean;
+  path?: string;
+  /** 从 --help 首行解析出的版本 */
+  version?: string;
+  /** 找到 exe 但该版本不含 CLI（例如 4.1.60 之前） */
+  cliUnsupported?: boolean;
+  error?: string;
+};
+
+/** 找到可用的 CLI 可执行文件 */
+export function locateCli(explicitPath?: string): CliLocateResult {
+  const candidates = explicitPath ? [explicitPath, ...CANDIDATE_PATHS] : CANDIDATE_PATHS;
+  for (const p of candidates) {
+    if (existsSync(p)) return { found: true, path: p };
+  }
+  const viaProc = locateCliViaProcess();
+  if (viaProc) return { found: true, path: viaProc };
+  // 退化到 PATH（安装器通常会加）
+  return {
+    found: false,
+    error:
+      '未找到嘉立创EDA 专业版 CLI。\n' +
+      '  · 它内置于**桌面客户端**（在线版没有）；下载：https://easyeda.com/page/download\n' +
+      '  · 探测过常见安装路径，也查过正在运行的进程\n' +
+      '  · 可用环境变量 LCEDA_CLI 指定完整路径',
+  };
+}
+
+export type CliOptions = {
+  /** 可执行文件路径；不传则用 LCEDA_CLI 或自动探测 */
+  cliPath?: string;
+  timeoutMs?: number;
+};
+
+function resolveCli(opts: CliOptions): string {
+  if (opts.cliPath) return opts.cliPath;
+  const env = process.env.LCEDA_CLI;
+  if (env && existsSync(env)) return env;
+  const found = locateCli();
+  if (!found.found || !found.path) throw new Error(found.error);
+  return found.path;
+}
+
+/** 统一执行：返回解析后的 JSON envelope */
+export async function runCli<T = unknown>(
+  args: string[],
+  opts: CliOptions = {},
+): Promise<CliEnvelope<T>> {
+  const cli = resolveCli(opts);
+  try {
+    const { stdout } = await execFileAsync(cli, args, {
+      timeout: opts.timeoutMs ?? 120_000,
+      maxBuffer: 32 * 1024 * 1024,
+      windowsHide: true,
+    });
+    try {
+      return JSON.parse(stdout) as CliEnvelope<T>;
+    } catch {
+      throw new Error(`CLI 输出不是 JSON：${stdout.slice(0, 300)}`);
+    }
+  } catch (err) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    // CLI 在业务失败时可能仍以 0 退出但 ok:false；非 0 则把 stdout 里的 envelope 也解出来
+    if (e.stdout && e.stdout.trim().startsWith('{')) {
+      try {
+        return JSON.parse(e.stdout) as CliEnvelope<T>;
+      } catch {
+        /* 落到下面统一抛 */
+      }
+    }
+    throw new Error(`CLI 执行失败：${(e.stderr || e.message || '').slice(0, 400)}`);
+  }
+}
+
+/** 探测环境（--help / doctor） */
+export async function doctor(
+  opts: CliOptions = {},
+): Promise<{ ok: boolean; version?: string; detail: string; cliUnsupported?: boolean }> {
+  const found = locateCli(opts.cliPath);
+  if (!found.found) return { ok: false, detail: found.error ?? '未找到 CLI' };
+  try {
+    const { stdout } = await execFileAsync(found.path!, ['--help'], { timeout: 20_000, windowsHide: true });
+    const firstLine = stdout.split('\n')[0]?.trim() ?? '';
+    // 老版本（如 4.1.60）没有内置 CLI：--help 会落到内嵌 node，输出 "Usage: node [options] ..."
+    if (/^Usage:\s*node\b/i.test(firstLine)) {
+      return {
+        ok: false,
+        cliUnsupported: true,
+        detail:
+          '该客户端版本不含内置 CLI（--help 落到了内嵌 node v…）。\n' +
+          '  官方 cli-for-ai 文档对应较新版本；请在客户端里「检查更新」升级后重启，再跑一次 doctor。',
+      };
+    }
+    return { ok: true, ...(firstLine ? { version: firstLine } : {}), detail: firstLine };
+  } catch (err) {
+    return { ok: false, detail: `--help 执行失败：${(err as Error).message.slice(0, 200)}` };
+  }
+}
+
+/** 打开工程，返回 session id；path 为空则开一个空白编辑器 */
+export async function openProject(
+  projectPath: string,
+  opts: CliOptions & { headless?: boolean } = {},
+): Promise<{ ok: boolean; sessionId?: string; raw: CliEnvelope }> {
+  const args = ['open'];
+  if (projectPath.trim()) args.push('--path', projectPath);
+  if (opts.headless) args.push('--headless');
+  const env = await runCli<{ sessionId?: string; id?: string }>(args, opts);
+  const sessionId = env.ok ? (env.value?.sessionId ?? env.value?.id) : undefined;
+  return { ok: env.ok && !!sessionId, ...(sessionId ? { sessionId } : {}), raw: env };
+}
+
+/** invoke 走 --code 的长度阈值：超过则自动切 --code-file（Windows 命令行 ~32KB 限制，
+ *  官方 CLI 文档明确：超长 --code 会在 spawn 时 ENAMETOOLONG 且无 JSON envelope） */
+const CODE_INLINE_LIMIT = 24_000;
+
+/** 在 session 里执行 JS（等于拿到整个扩展 API）。
+ *
+ * 官方公告（2026-12，Apache-2.0 仓库 easyeda/easyeda-client-cli）带来的两个升级：
+ *  · `--code-file`：大段源码走文件，绕开 Windows 命令行长度限制；
+ *  · `--timeout`：调用预算可调（默认 60s），与外层进程超时对齐，避免内层先到。
+ */
+export async function invoke<T = unknown>(
+  sessionId: string,
+  code: string,
+  opts: CliOptions & { file?: string; timeoutMs?: number } = {},
+): Promise<CliEnvelope<T>> {
+  const args = ['invoke', '--session', sessionId];
+
+  // 超时透传：内层 invoke 预算与外层执行超时对齐（内层默认 60s，外层 120s，
+  // 不对齐时会出现「外层还在等、内层已放弃」的错位）
+  const budget = Math.min(opts.timeoutMs ?? 120_000, 600_000);
+  args.push('--timeout', String(budget));
+
+  if (opts.file) {
+    // 显式指定文件
+    args.push('--code-file', opts.file);
+  } else if (code.length > CODE_INLINE_LIMIT) {
+    // 大代码自动落临时文件（OS 限制会在 spawn 前拒绝，连 JSON envelope 都没有）
+    const { writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const tmp = join(tmpdir(), `wish-invoke-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.js`);
+    writeFileSync(tmp, code, 'utf-8');
+    try {
+      args.push('--code-file', tmp);
+      return await runCli<T>(args, opts);
+    } finally {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        /* 清理失败不影响结果 */
+      }
+    }
+  } else {
+    args.push('--code', code);
+  }
+  return runCli<T>(args, opts);
+}
+
+/** 列 session */
+export async function listSessions(opts: CliOptions = {}): Promise<CliEnvelope> {
+  return runCli(['session', 'list'], opts);
+}
+
+/** 查 API（不要凭记忆猜签名） */
+export async function queryApi(keyword: string, opts: CliOptions = {}): Promise<CliEnvelope> {
+  return runCli(['doc', 'api', '--search', keyword], opts);
+}
+
+/** 用官方校验器校验一份 eprj3 源文件 */
+export async function validateFormat(file: string, opts: CliOptions = {}): Promise<CliEnvelope> {
+  return runCli(['format', 'validate', file], opts);
+}
+
+/** 运行模式的切换参数（offline / half_offline） */
+export type RunMode = 'offline' | 'half_offline' | 'online';
+
+export async function queryMode(opts: CliOptions = {}): Promise<CliEnvelope<{ mode?: RunMode }>> {
+  return runCli<{ mode?: RunMode }>(['mode', 'query'], opts);
+}
+
+export async function switchMode(mode: RunMode, opts: CliOptions = {}): Promise<CliEnvelope> {
+  return runCli(['mode', 'switch', '--mode', mode], opts);
+}
+
+/** 本机是否具备 CLII 能力 */
+export function cliAvailable(opts: CliOptions = {}): boolean {
+  try {
+    resolveCli(opts);
+    return true;
+  } catch {
+    return false;
+  }
+}

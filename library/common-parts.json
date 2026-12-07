@@ -1,0 +1,2803 @@
+{
+  "source": "easyeda.com/api/eda/product/list（按功能类别筛选）",
+  "fetchedAt": "2026-12-05T04:03:11.495Z",
+  "note": "常用件库：补基础库缺的 MCU/接口/连接器等。与官方基础库（免上料费）不同，这些多为扩展库。",
+  "minStock": 2000,
+  "total": 52,
+  "categories": [
+    {
+      "id": "mcu",
+      "label": "微控制器"
+    },
+    {
+      "id": "ldo",
+      "label": "线性稳压器"
+    },
+    {
+      "id": "dcdc",
+      "label": "开关电源"
+    },
+    {
+      "id": "usb",
+      "label": "USB 接口"
+    },
+    {
+      "id": "led",
+      "label": "发光二极管"
+    },
+    {
+      "id": "connector",
+      "label": "连接器"
+    },
+    {
+      "id": "crystal",
+      "label": "晶振"
+    },
+    {
+      "id": "mosfet",
+      "label": "MOSFET"
+    },
+    {
+      "id": "esd",
+      "label": "ESD 保护"
+    }
+  ],
+  "parts": [
+    {
+      "lcsc": "C5305",
+      "model": "2.54",
+      "brand": "BOOMELE(Boom Precision Elec)",
+      "package": "P=2.54mm",
+      "stock": 908300,
+      "category": "connector",
+      "description": "P=2.54mm $0.0101",
+      "tiers": [
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0101,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.0081,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.006,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.0054,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 24000,
+          "unit": {
+            "amount": 0.0051,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50000,
+          "unit": {
+            "amount": 0.0049,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C7437229",
+      "model": "XH2.54-2Y",
+      "brand": "SHOU HAN",
+      "package": "P=2.5mm",
+      "stock": 43500,
+      "category": "connector",
+      "description": "P=2.5mm $0.0047",
+      "tiers": [
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0047,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0037,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0032,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10000,
+          "unit": {
+            "amount": 0.0029,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50000,
+          "unit": {
+            "amount": 0.0026,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100000,
+          "unit": {
+            "amount": 0.0024,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C54563254",
+      "model": "XH2.54-2A-K",
+      "brand": "SHOU HAN",
+      "package": "Through Hole,P=2.5mm",
+      "stock": 41150,
+      "category": "connector",
+      "description": "Through Hole,P=2.5mm $0.0103",
+      "tiers": [
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0103,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.0081,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.0069,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.0061,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 24000,
+          "unit": {
+            "amount": 0.0055,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50000,
+          "unit": {
+            "amount": 0.0051,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C7437230",
+      "model": "XH2.54-3Y",
+      "brand": "SHOU HAN",
+      "package": "P=2.5mm",
+      "stock": 40400,
+      "category": "connector",
+      "description": "P=2.5mm $0.0068",
+      "tiers": [
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0068,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0054,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0046,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10000,
+          "unit": {
+            "amount": 0.0041,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50000,
+          "unit": {
+            "amount": 0.0037,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100000,
+          "unit": {
+            "amount": 0.0035,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C7437231",
+      "model": "XH2.54-4Y",
+      "brand": "SHOU HAN",
+      "package": "P=2.5mm",
+      "stock": 23500,
+      "category": "connector",
+      "description": "P=2.5mm $0.0081",
+      "tiers": [
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0081,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0064,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.0055,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10000,
+          "unit": {
+            "amount": 0.0049,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50000,
+          "unit": {
+            "amount": 0.0045,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100000,
+          "unit": {
+            "amount": 0.0042,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C2977588",
+      "model": "2.54-2*4",
+      "brand": "ZHOURI",
+      "package": "Through Hole,P=2.54mm",
+      "stock": 22415,
+      "category": "connector",
+      "description": "Through Hole,P=2.54mm $0.1071",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.1071,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0857,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.075,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 400,
+          "unit": {
+            "amount": 0.0625,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2400,
+          "unit": {
+            "amount": 0.056,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4800,
+          "unit": {
+            "amount": 0.0528,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C93229",
+      "model": "DT-26 32.768KHz",
+      "brand": "KDS",
+      "package": "DT-26",
+      "stock": 28465,
+      "category": "crystal",
+      "description": "DT-26 $0.1212",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.1212,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0985,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0872,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.0787,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.0719,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.0686,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C295088",
+      "model": "XIHCELNANF-8MHZ",
+      "brand": "TAITIEN Elec",
+      "package": "HC-49S",
+      "stock": 27070,
+      "category": "crystal",
+      "description": "HC-49S $0.1084",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.1084,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0851,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 200,
+          "unit": {
+            "amount": 0.0727,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 400,
+          "unit": {
+            "amount": 0.064,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.057,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.0535,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C242219",
+      "model": "XSHEELNANF-8MHZ",
+      "brand": "TAITIEN Elec",
+      "package": "SMD5032-2P",
+      "stock": 5550,
+      "category": "crystal",
+      "description": "SMD5032-2P $0.3241",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.3241,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.2533,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.2229,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.183,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.1661,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.156,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C194002",
+      "model": "AB38T-32.768KHZ",
+      "brand": "ABRACON",
+      "package": "DT-38",
+      "stock": 2005,
+      "category": "crystal",
+      "description": "DT-38 $0.4118",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.4118,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.3196,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.2801,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.2309,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.2089,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.1957,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C9864",
+      "model": "TPS5430DDAR",
+      "brand": "TI",
+      "package": "SOIC-8-EP",
+      "stock": 166384,
+      "category": "dcdc",
+      "description": "SOIC-8-EP $0.5971",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 0.5971,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.5045,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 0.44,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.3871,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.3689,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.359,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C479074",
+      "model": "SY8089A1AAC",
+      "brand": "Silergy",
+      "package": "SOT-23-5",
+      "stock": 143700,
+      "category": "dcdc",
+      "description": "SOT-23-5 $0.0799",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.0799,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0629,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0542,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.047,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0445,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.0428,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C84817",
+      "model": "MT3608",
+      "brand": "XI'AN Aerosemi Tech",
+      "package": "SOT-23-6",
+      "stock": 107155,
+      "category": "dcdc",
+      "description": "SOT-23-6 $0.0551",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 0.0551,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.0483,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 0.0448,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0419,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.0409,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0402,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C2932326",
+      "model": "MT3608L",
+      "brand": "XI'AN Aerosemi Tech",
+      "package": "SOT-23-6",
+      "stock": 81967,
+      "category": "dcdc",
+      "description": "SOT-23-6 $0.0422",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 0.0422,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.0383,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 0.0364,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0347,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.0342,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0338,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C311983",
+      "model": "TPS54302DDCR",
+      "brand": "TI",
+      "package": "TSOT-23-6",
+      "stock": 67900,
+      "category": "dcdc",
+      "description": "TSOT-23-6 $0.2524",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.2524,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.2028,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.1786,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.157,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.1511,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.1475,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C19189893",
+      "model": "MT3608B",
+      "brand": "XI'AN Aerosemi Tech",
+      "package": "SOT-23-6",
+      "stock": 54690,
+      "category": "dcdc",
+      "description": "SOT-23-6 $0.1056",
+      "tiers": [
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.1056,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0901,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 300,
+          "unit": {
+            "amount": 0.0824,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0699,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.0652,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 9000,
+          "unit": {
+            "amount": 0.0629,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C347376",
+      "model": "XC6206P332MR",
+      "brand": "UMW",
+      "package": "SOT-23",
+      "stock": 1189550,
+      "category": "ldo",
+      "description": "SOT-23 $0.019",
+      "tiers": [
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.019,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.0141,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0119,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.0103,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 24000,
+          "unit": {
+            "amount": 0.0096,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 51000,
+          "unit": {
+            "amount": 0.0092,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C82942",
+      "model": "ME6211C33M5G-N",
+      "brand": "MICRONE",
+      "package": "SOT-23-5",
+      "stock": 273840,
+      "category": "ldo",
+      "description": "SOT-23-5 $0.0546",
+      "tiers": [
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.0546,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0427,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 300,
+          "unit": {
+            "amount": 0.0365,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0315,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.0297,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 9000,
+          "unit": {
+            "amount": 0.0285,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C5250992",
+      "model": "AMS1117-3.3",
+      "brand": "TWGMC",
+      "package": "SOT-223-3L",
+      "stock": 152220,
+      "category": "ldo",
+      "description": "SOT-223-3L $0.0429",
+      "tiers": [
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.0429,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0345,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 300,
+          "unit": {
+            "amount": 0.0298,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2500,
+          "unit": {
+            "amount": 0.027,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10000,
+          "unit": {
+            "amount": 0.0233,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 20000,
+          "unit": {
+            "amount": 0.0229,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C115013",
+      "model": "SE8533K2-HF",
+      "brand": "Seaward Elec",
+      "package": "SOT-89-3",
+      "stock": 63750,
+      "category": "ldo",
+      "description": "SOT-89-3 $0.2126",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.2126,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.1709,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.153,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.1185,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.1086,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.1026,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C404027",
+      "model": "TLV75533PDBVR",
+      "brand": "TI",
+      "package": "SOT-23-5",
+      "stock": 55890,
+      "category": "ldo",
+      "description": "SOT-23-5 $0.123",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.123,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0969,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0835,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.0724,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0686,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.0659,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C115016",
+      "model": "SE8533X2-HF",
+      "brand": "Seaward Elec",
+      "package": "SOT-23",
+      "stock": 23150,
+      "category": "ldo",
+      "description": "SOT-23 $0.2015",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.2015,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.1606,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.143,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.1212,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.11,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.1041,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C545581",
+      "model": "XC6206P332PR",
+      "brand": "UMW",
+      "package": "SOT-89-3",
+      "stock": 23100,
+      "category": "ldo",
+      "description": "SOT-89-3 $0.0448",
+      "tiers": [
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.0448,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.035,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 300,
+          "unit": {
+            "amount": 0.03,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.026,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.023,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10000,
+          "unit": {
+            "amount": 0.0215,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C235316",
+      "model": "ME6211C33R5G",
+      "brand": "MICRONE",
+      "package": "SOT-353",
+      "stock": 9640,
+      "category": "ldo",
+      "description": "SOT-353 $0.0613",
+      "tiers": [
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.0613,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0479,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 300,
+          "unit": {
+            "amount": 0.0411,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0361,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.0321,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 9000,
+          "unit": {
+            "amount": 0.03,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C19171391",
+      "model": "YLED0805R",
+      "brand": "YONGYUTAI",
+      "package": "0805",
+      "stock": 171100,
+      "category": "led",
+      "description": "0805 $0.0083",
+      "tiers": [
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0083,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0069,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0054,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 9000,
+          "unit": {
+            "amount": 0.0049,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 51000,
+          "unit": {
+            "amount": 0.0045,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 99000,
+          "unit": {
+            "amount": 0.0043,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C114586",
+      "model": "WS2812B-B/W",
+      "brand": "Worldsemi",
+      "package": "SMD5050-4P",
+      "stock": 164845,
+      "category": "led",
+      "description": "SMD5050-4P $0.1074",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.1074,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0866,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0759,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0633,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.0602,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0581,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C19171390",
+      "model": "YLED0603R",
+      "brand": "YONGYUTAI",
+      "package": "0603",
+      "stock": 159000,
+      "category": "led",
+      "description": "0603 $0.0063",
+      "tiers": [
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0063,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0053,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.0041,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 8000,
+          "unit": {
+            "amount": 0.0038,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 48000,
+          "unit": {
+            "amount": 0.0035,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100000,
+          "unit": {
+            "amount": 0.0033,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C52917433",
+      "model": "WS2812B-V6",
+      "brand": "Worldsemi",
+      "package": "SMD5050-4P",
+      "stock": 144545,
+      "category": "led",
+      "description": "SMD5050-4P $0.0868",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.0868,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0688,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0595,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0518,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.0492,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0474,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C19273151",
+      "model": "YLED0603G",
+      "brand": "YONGYUTAI",
+      "package": "0603",
+      "stock": 144300,
+      "category": "led",
+      "description": "0603 $0.0063",
+      "tiers": [
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0063,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0052,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.004,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 8000,
+          "unit": {
+            "amount": 0.0036,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 48000,
+          "unit": {
+            "amount": 0.0033,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100000,
+          "unit": {
+            "amount": 0.0032,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C19171394",
+      "model": "YLED0603B",
+      "brand": "YONGYUTAI",
+      "package": "0603",
+      "stock": 79000,
+      "category": "led",
+      "description": "0603 $0.0062",
+      "tiers": [
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0062,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0052,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.0041,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 8000,
+          "unit": {
+            "amount": 0.0037,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 48000,
+          "unit": {
+            "amount": 0.0034,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100000,
+          "unit": {
+            "amount": 0.0033,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C46830",
+      "model": "STM32F030K6T6",
+      "brand": "ST",
+      "package": "LQFP-32(7x7)",
+      "stock": 43446,
+      "category": "mcu",
+      "description": "LQFP-32(7x7) $1.5465",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 1.5465,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 1.2364,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 1.085,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 250,
+          "unit": {
+            "amount": 0.9478,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.9107,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.8884,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C8734",
+      "model": "STM32F103C8T6",
+      "brand": "ST",
+      "package": "LQFP-48(7x7)",
+      "stock": 33822,
+      "category": "mcu",
+      "description": "LQFP-48(7x7) $1.4605",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 1.4605,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 1.262,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 1.1215,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 250,
+          "unit": {
+            "amount": 0.9941,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.9346,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.9114,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C5346354",
+      "model": "CH32V003J4M6",
+      "brand": "WCH",
+      "package": "SOP-8",
+      "stock": 22310,
+      "category": "mcu",
+      "description": "SOP-8 $0.2702",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.2702,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.2142,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.1902,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.1603,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2500,
+          "unit": {
+            "amount": 0.147,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.139,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C80687",
+      "model": "GD32F103RCT6",
+      "brand": "GigaDevice Semicon Beijing",
+      "package": "LQFP-64(10x10)",
+      "stock": 18095,
+      "category": "mcu",
+      "description": "LQFP-64(10x10) $1.8047",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 1.8047,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 1.5549,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 1.3796,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 160,
+          "unit": {
+            "amount": 1.2191,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 480,
+          "unit": {
+            "amount": 1.1447,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 960,
+          "unit": {
+            "amount": 1.1149,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C2858491",
+      "model": "ESP32-C3FH4",
+      "brand": "ESPRESSIF",
+      "package": "QFN-32-EP(5x5)",
+      "stock": 12003,
+      "category": "mcu",
+      "description": "QFN-32-EP(5x5) $2.2153",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 2.2153,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 1.9291,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 1.7289,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 1.5188,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 1.4344,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 1.3997,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C80215",
+      "model": "GD32F103VET6",
+      "brand": "GigaDevice Semicon Beijing",
+      "package": "LQFP-100(14x14)",
+      "stock": 9621,
+      "category": "mcu",
+      "description": "LQFP-100(14x14) $2.3569",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 2.3569,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 2.0316,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 1.8003,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 90,
+          "unit": {
+            "amount": 1.5906,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 540,
+          "unit": {
+            "amount": 1.4931,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1080,
+          "unit": {
+            "amount": 1.4551,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C40053",
+      "model": "STM32F030C8T6TR",
+      "brand": "ST",
+      "package": "LQFP-48(7x7)",
+      "stock": 9084,
+      "category": "mcu",
+      "description": "LQFP-48(7x7) $1.4173",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 1.4173,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 1.1474,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 0.9778,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.805,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.726,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.6914,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C81550",
+      "model": "GD32F103ZET6",
+      "brand": "GigaDevice Semicon Beijing",
+      "package": "LQFP-144(20x20)",
+      "stock": 8729,
+      "category": "mcu",
+      "description": "LQFP-144(20x20) $2.8636",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 2.8636,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 2.4148,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 60,
+          "unit": {
+            "amount": 2.1349,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 120,
+          "unit": {
+            "amount": 1.8467,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 360,
+          "unit": {
+            "amount": 1.7159,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1080,
+          "unit": {
+            "amount": 1.6596,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C106925",
+      "model": "STM32F030C6T6TR",
+      "brand": "ST",
+      "package": "LQFP-48(7x7)",
+      "stock": 7916,
+      "category": "mcu",
+      "description": "LQFP-48(7x7) $1.3051",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 1.3051,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 1.0832,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 0.9623,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.8248,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.7636,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.7354,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C5187096",
+      "model": "CH32V003F4P6",
+      "brand": "WCH",
+      "package": "TSSOP-20-175mil",
+      "stock": 7605,
+      "category": "mcu",
+      "description": "TSSOP-20-175mil $0.3069",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.3069,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.2388,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.2097,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.1733,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2500,
+          "unit": {
+            "amount": 0.157,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4000,
+          "unit": {
+            "amount": 0.1473,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C727156",
+      "model": "AO3401",
+      "brand": "TWGMC",
+      "package": "SOT-23",
+      "stock": 556580,
+      "category": "mosfet",
+      "description": "SOT-23 $0.0412",
+      "tiers": [
+        {
+          "qty": 20,
+          "unit": {
+            "amount": 0.0412,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 200,
+          "unit": {
+            "amount": 0.0331,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 600,
+          "unit": {
+            "amount": 0.0296,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0197,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 9000,
+          "unit": {
+            "amount": 0.0186,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 21000,
+          "unit": {
+            "amount": 0.0179,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C306861",
+      "model": "SI2301",
+      "brand": "BORN",
+      "package": "SOT-23",
+      "stock": 88250,
+      "category": "mosfet",
+      "description": "SOT-23 $0.0313",
+      "tiers": [
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0313,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.026,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0191,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 6000,
+          "unit": {
+            "amount": 0.0173,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 24000,
+          "unit": {
+            "amount": 0.0158,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 51000,
+          "unit": {
+            "amount": 0.015,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C5224202",
+      "model": "AO3401A",
+      "brand": "ElecSuper",
+      "package": "SOT-23-3L",
+      "stock": 86060,
+      "category": "mosfet",
+      "description": "SOT-23-3L $0.0426",
+      "tiers": [
+        {
+          "qty": 20,
+          "unit": {
+            "amount": 0.0426,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 200,
+          "unit": {
+            "amount": 0.0321,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 600,
+          "unit": {
+            "amount": 0.0263,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0229,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 9000,
+          "unit": {
+            "amount": 0.0199,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 21000,
+          "unit": {
+            "amount": 0.0182,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C5224189",
+      "model": "AO3400",
+      "brand": "ElecSuper",
+      "package": "SOT-23",
+      "stock": 59500,
+      "category": "mosfet",
+      "description": "SOT-23 $0.0338",
+      "tiers": [
+        {
+          "qty": 20,
+          "unit": {
+            "amount": 0.0338,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 200,
+          "unit": {
+            "amount": 0.0267,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 600,
+          "unit": {
+            "amount": 0.0228,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0187,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 9000,
+          "unit": {
+            "amount": 0.0167,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 21000,
+          "unit": {
+            "amount": 0.0156,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C393939",
+      "model": "TYPE-C16PIN",
+      "brand": "SHOU HAN",
+      "package": "SMD",
+      "stock": 347670,
+      "category": "usb",
+      "description": "SMD $0.0627",
+      "tiers": [
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.0627,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.0491,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 300,
+          "unit": {
+            "amount": 0.0431,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.04,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0382,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10000,
+          "unit": {
+            "amount": 0.037,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C709357",
+      "model": "KH-TYPE-C-16P",
+      "brand": "kinghelm",
+      "package": "SMD",
+      "stock": 255000,
+      "category": "usb",
+      "description": "SMD $0.0744",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.0744,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0599,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0524,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1500,
+          "unit": {
+            "amount": 0.0436,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 3000,
+          "unit": {
+            "amount": 0.0414,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 4500,
+          "unit": {
+            "amount": 0.04,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C99652",
+      "model": "CH340E",
+      "brand": "WCH",
+      "package": "MSOP-10",
+      "stock": 108470,
+      "category": "usb",
+      "description": "MSOP-10 $0.6765",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 0.6765,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.569,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 30,
+          "unit": {
+            "amount": 0.4929,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.4301,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.3772,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.3656,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C84681",
+      "model": "CH340C",
+      "brand": "WCH",
+      "package": "SOP-16",
+      "stock": 50398,
+      "category": "usb",
+      "description": "SOP-16 $0.5503",
+      "tiers": [
+        {
+          "qty": 1,
+          "unit": {
+            "amount": 0.5503,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 10,
+          "unit": {
+            "amount": 0.4594,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.3917,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 100,
+          "unit": {
+            "amount": 0.3371,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 500,
+          "unit": {
+            "amount": 0.3206,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.3107,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C42418795",
+      "model": "TYPE-C-256-16P",
+      "brand": "JXTCONN",
+      "package": "SMD",
+      "stock": 4705,
+      "category": "usb",
+      "description": "SMD $0.076",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.076,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.066,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0611,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0573,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.0543,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0528,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C42418793",
+      "model": "TYPE-C-2MD-16P",
+      "brand": "JXTCONN",
+      "package": "SMD",
+      "stock": 3675,
+      "category": "usb",
+      "description": "SMD $0.0845",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.0845,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0745,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0696,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0658,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.0628,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0613,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C56112382",
+      "model": "TYPE-C 16PQTWT",
+      "brand": "FG",
+      "package": "SMD",
+      "stock": 3225,
+      "category": "usb",
+      "description": "SMD $0.0921",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.0921,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.0731,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0635,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0564,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.0507,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0478,
+            "currency": "USD"
+          }
+        }
+      ]
+    },
+    {
+      "lcsc": "C53207801",
+      "model": "TYPE-C-16PIN",
+      "brand": "JXTCONN",
+      "package": "SMD",
+      "stock": 2045,
+      "category": "usb",
+      "description": "SMD $0.1107",
+      "tiers": [
+        {
+          "qty": 5,
+          "unit": {
+            "amount": 0.1107,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 50,
+          "unit": {
+            "amount": 0.088,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 150,
+          "unit": {
+            "amount": 0.0767,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 1000,
+          "unit": {
+            "amount": 0.0682,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 2000,
+          "unit": {
+            "amount": 0.0614,
+            "currency": "USD"
+          }
+        },
+        {
+          "qty": 5000,
+          "unit": {
+            "amount": 0.0581,
+            "currency": "USD"
+          }
+        }
+      ]
+    }
+  ]
+}

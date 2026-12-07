@@ -1,0 +1,132 @@
+{
+  "version": "0.1.0-draft",
+  "id": "demo-ambient-lamp",
+  "name": "USB-C 桌面氛围灯",
+  "summary": "USB-C 供电的小型桌面氛围灯，触摸调光，RGB 全彩，成本优先。",
+  "functions": [
+    {
+      "id": "f-power",
+      "name": "USB-C 5V 受电与保护",
+      "blockKind": "usb",
+      "description": "USB-C 接口取 5V，含 ESD 保护与防反接",
+      "required": true
+    },
+    {
+      "id": "f-ldo",
+      "name": "5V 转 3.3V",
+      "blockKind": "power_ldo",
+      "description": "为 MCU 与灯珠逻辑供电，负载 <150mA",
+      "required": true
+    },
+    {
+      "id": "f-mcu",
+      "name": "主控",
+      "blockKind": "mcu",
+      "description": "驱动 RGB 灯珠、处理触摸输入",
+      "required": true
+    },
+    {
+      "id": "f-rgb",
+      "name": "RGB 指示与照明",
+      "blockKind": "led_indicator",
+      "description": "3 颗可独立调光的 RGB LED",
+      "required": true
+    },
+    {
+      "id": "f-touch",
+      "name": "触摸按键",
+      "blockKind": "button",
+      "description": "单键触摸，长按调亮度",
+      "required": false
+    }
+  ],
+  "metrics": [
+    {
+      "id": "m-vin",
+      "name": "input_voltage",
+      "value": 5,
+      "unit": "V",
+      "tolerance": { "min": 4.75, "max": 5.25 },
+      "priority": "must"
+    },
+    {
+      "id": "m-standby",
+      "name": "standby_power",
+      "value": 0.5,
+      "unit": "W",
+      "tolerance": { "max": 0.5 },
+      "priority": "should"
+    },
+    {
+      "id": "m-brightness",
+      "name": "luminous_flux",
+      "value": 100,
+      "unit": "lm",
+      "tolerance": { "pct": 20 },
+      "priority": "should",
+      "assumed": true,
+      "basis": "按 3 颗 5050 RGB 各 20mA 估算，典型 30-40lm/颗"
+    },
+    {
+      "id": "m-board",
+      "name": "board_size",
+      "value": 40,
+      "unit": "mm",
+      "tolerance": { "max": 40 },
+      "priority": "must"
+    },
+    {
+      "id": "m-cost",
+      "name": "bom_cost",
+      "value": 15,
+      "unit": "CNY",
+      "tolerance": { "max": 15 },
+      "priority": "must"
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "i-usbc",
+      "name": "USB-C 插座",
+      "kind": "usb",
+      "params": { "pdn": 5, "dataSpeed": "USB2.0", "role": "sink" }
+    },
+    {
+      "id": "i-touch",
+      "name": "触摸焊盘",
+      "kind": "other",
+      "params": { "channel": 1 }
+    }
+  ],
+  "structure": {
+    "boardMax": { "w": 40, "h": 30 },
+    "mountingHoles": { "count": 4, "diameterMm": 2.2 },
+    "maxHeightMm": 6,
+    "connectorsOnEdge": true
+  },
+  "process": {
+    "layers": 2,
+    "thicknessMm": 1.6,
+    "copperOz": 1,
+    "finish": "HASL_LEAD_FREE",
+    "assembly": true
+  },
+  "cost": {
+    "targetCny": 15,
+    "quantity": 100,
+    "allowOverBudget": false
+  },
+  "environment": {
+    "tempMinC": 0,
+    "tempMaxC": 40
+  },
+  "assumptions": [
+    "亮度按 3 颗 5050 RGB 各 20mA 估算（约 30-40lm/颗），未按具体型号标定",
+    "USB-C 仅作受电，不实现 PD 协商",
+    "触摸采用单通道电容感应，未考虑防水面板"
+  ],
+  "openQuestions": [
+    "外壳材质与出光方式未定，影响 LED 选型与开孔",
+    "是否需要记忆上次亮度（涉及 EEPROM/Flash 占用）"
+  ]
+}

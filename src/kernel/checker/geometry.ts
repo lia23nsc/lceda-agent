@@ -1,0 +1,221 @@
+/**
+ * PCB 几何提取：把 eprj3 的 PCB 文档转成可计算的几何模型。
+ *
+ * 单位：PCB 族统一 **mil**（与外层 API 的 0.01inch 差 10 倍）。
+ * 这里不做任何单位换算，保持 mil；比较阈值时也统一用 mil。
+ */
+
+import { parseRecords } from '../../lib/eprj3/record.ts';
+
+export const MM_PER_MIL = 0.0254;
+
+/** mm → mil */
+export function mm2mil(mm: number): number {
+  return mm / MM_PER_MIL;
+}
+/** mil → mm */
+export function mil2mm(mil: number): number {
+  return mil * MM_PER_MIL;
+}
+
+export type GeomPad = {
+  num: string;
+  netName: string;
+  layerId: number;
+  /** 中心（mil） */
+  x: number;
+  y: number;
+  /** 尺寸（mil） */
+  w: number;
+  h: number;
+  shape: 'ELLIPSE' | 'RECT';
+};
+
+export type GeomLine = {
+  layerId: number;
+  netName: string;
+  width: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+};
+
+export type GeomBoard = {
+  /** 板框闭合路径（mil） */
+  path: Array<{ x: number; y: number }>;
+  bbox: { minX: number; minY: number; maxX: number; maxY: number; w: number; h: number };
+};
+
+export type PcbGeometry = {
+  pads: GeomPad[];
+  lines: GeomLine[];
+  board: GeomBoard | null;
+  layerCount: number;
+};
+
+type Doc = {
+  uuid: string;
+  docType: string;
+  atoms: Array<{ type: string; id?: string; payload: Record<string, unknown> }>;
+};
+
+function parseDocs(text: string): Doc[] {
+  const docs: Doc[] = [];
+  let cur: Doc | null = null;
+  for (const rec of parseRecords(text)) {
+    if (rec.head.type === 'DOCHEAD') {
+      const h = rec.payload as { uuid?: string; docType?: string };
+      cur = { uuid: String(h.uuid ?? ''), docType: String(h.docType ?? ''), atoms: [] };
+      docs.push(cur);
+      continue;
+    }
+    if (!cur || rec.payload === '' || typeof rec.payload !== 'object' || rec.payload === null) continue;
+    cur.atoms.push({
+      type: rec.head.type,
+      ...(rec.head.id ? { id: rec.head.id } : {}),
+      payload: rec.payload as Record<string, unknown>,
+    });
+  }
+  return docs;
+}
+
+/** 从 PCB 文档提取几何 */
+export function extractGeometry(text: string): PcbGeometry {
+  const docs = parseDocs(text);
+  const pcb = docs.find((d) => d.docType.toUpperCase() === 'PCB');
+  if (!pcb) return { pads: [], lines: [], board: null, layerCount: 0 };
+
+  const pads: GeomPad[] = [];
+  const lines: GeomLine[] = [];
+  let board: GeomBoard | null = null;
+  const layerCodes = new Set<number>();
+
+  for (const a of pcb.atoms) {
+    if (a.type === 'LAYER') {
+      const idStr = a.id ?? '';
+      try {
+        const arr = JSON.parse(idStr) as [string, number];
+        if (Array.isArray(arr) && arr[0] === 'LAYER') layerCodes.add(arr[1]);
+      } catch {
+        // 非法 id 忽略
+      }
+      continue;
+    }
+
+    if (a.type === 'PAD') {
+      const dp = a.payload.defaultPad as { padType?: string; width?: number; height?: number } | undefined;
+      pads.push({
+        num: String(a.payload.num ?? ''),
+        netName: String(a.payload.netName ?? ''),
+        layerId: Number(a.payload.layerId ?? 0),
+        x: Number(a.payload.centerX ?? 0),
+        y: Number(a.payload.centerY ?? 0),
+        w: Number(dp?.width ?? 0),
+        h: Number(dp?.height ?? 0),
+        shape: dp?.padType === 'RECT' ? 'RECT' : 'ELLIPSE',
+      });
+      continue;
+    }
+
+    if (a.type === 'LINE') {
+      lines.push({
+        layerId: Number(a.payload.layerId ?? 0),
+        netName: String(a.payload.netName ?? ''),
+        width: Number(a.payload.width ?? 0),
+        x1: Number(a.payload.startX ?? 0),
+        y1: Number(a.payload.startY ?? 0),
+        x2: Number(a.payload.endX ?? 0),
+        y2: Number(a.payload.endY ?? 0),
+      });
+      continue;
+    }
+
+    if (a.type === 'BOARD') {
+      const raw = a.payload.path as Array<[string, number, number]> | undefined;
+      if (Array.isArray(raw)) {
+        const pts = raw
+          .filter((p) => Array.isArray(p) && p.length >= 3 && p[0] === 'L')
+          .map((p) => ({ x: Number(p[1]), y: Number(p[2]) }));
+        if (pts.length >= 3) {
+          const xs = pts.map((p) => p.x);
+          const ys = pts.map((p) => p.y);
+          const minX = Math.min(...xs);
+          const minY = Math.min(...ys);
+          const maxX = Math.max(...xs);
+          const maxY = Math.max(...ys);
+          board = { path: pts, bbox: { minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY } };
+        }
+      }
+    }
+  }
+
+  return { pads, lines, board, layerCount: layerCodes.size };
+}
+
+// ---------------------------------------------------------------------------
+// 几何原语
+// ---------------------------------------------------------------------------
+
+/** 焊盘的有效半径（用外接圆的保守估计，用于间距判定） */
+export function padRadius(p: GeomPad): number {
+  return Math.sqrt((p.w / 2) ** 2 + (p.h / 2) ** 2);
+}
+
+/** 两个矩形/椭圆之间的近似最小间距（中心距 − 双方半径） */
+export function padDistance(a: GeomPad, b: GeomPad): number {
+  const d = Math.hypot(a.x - b.x, a.y - b.y);
+  return Math.max(0, d - padRadius(a) - padRadius(b));
+}
+
+/** 点到线段的距离 */
+export function pointSegmentDistance(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+/** 焊盘到线段的最短距离（减去线宽与焊盘半径） */
+export function padLineDistance(p: GeomPad, l: GeomLine): number {
+  const d = pointSegmentDistance(p.x, p.y, l.x1, l.y1, l.x2, l.y2);
+  return Math.max(0, d - padRadius(p) - l.width / 2);
+}
+
+/** 线段到线段的最短距离（保守：取四个端点到对方线段的最小值） */
+export function lineLineDistance(a: GeomLine, b: GeomLine): number {
+  const d = Math.min(
+    pointSegmentDistance(a.x1, a.y1, b.x1, b.y1, b.x2, b.y2),
+    pointSegmentDistance(a.x2, a.y2, b.x1, b.y1, b.x2, b.y2),
+    pointSegmentDistance(b.x1, b.y1, a.x1, a.y1, a.x2, a.y2),
+    pointSegmentDistance(b.x2, b.y2, a.x1, a.y1, a.x2, a.y2),
+  );
+  return Math.max(0, d - a.width / 2 - b.width / 2);
+}
+
+/** 焊盘到板框边界的最短距离（内部为正，越界为负） */
+export function padBoardEdgeDistance(p: GeomPad, b: GeomBoard): number {
+  const { minX, minY, maxX, maxY } = b.bbox;
+  const inside =
+    p.x >= minX - 1e-6 && p.x <= maxX + 1e-6 && p.y >= minY - 1e-6 && p.y <= maxY + 1e-6;
+
+  if (!inside) {
+    // 越界：返回负的距离（越界越多越负），调用方据此区分 error 与 warning
+    const outX = p.x < minX ? minX - p.x : p.x > maxX ? p.x - maxX : 0;
+    const outY = p.y < minY ? minY - p.y : p.y > maxY ? p.y - maxY : 0;
+    return -Math.max(outX, outY);
+  }
+
+  const edge = Math.min(p.x - minX, maxX - p.x, p.y - minY, maxY - p.y);
+  return Math.max(0, edge - padRadius(p));
+}

@@ -1,0 +1,579 @@
+/**
+ * A 路径工作流：把实测通过的 invoke 调用固化成可复用函数。
+ *
+ * 每一步都在本机实测过（见 docs/decisions/D-006-A路径实测.md）：
+ *   ensureProject → ensureBoard → searchDevice → placeComponent → getPinGeometry → drawWire
+ *
+ * 关键约定（都是踩出来的）：
+ *  · createProject 之后必须 openProject + waitForReady，否则状态永远 notLoaded；
+ *  · 所有内容查询要带 projectId / schematicName / pageName；
+ *  · 放元件前必须先 openDocument(pageUuid)；
+ *  · 导线几何用 **坐标数组** `[[x,y],…]`，不是对象数组；
+ *  · 连通性由调用方保证——端点必须精确等于引脚坐标。
+ */
+
+import { invoke, type CliEnvelope } from './cli.ts';
+
+export type LcedaContext = {
+  sessionId: string;
+  projectId: string;
+  schematicName: string;
+  pageName: string;
+  cliPath?: string;
+};
+
+export type PinGeometry = {
+  pinId: string;
+  pinNumber: string;
+  pinName: string;
+  x: number;
+  y: number;
+  side: 'left' | 'right' | 'top' | 'bottom' | string;
+  length: number;
+  bodyBBox?: { minX: number; minY: number; maxX: number; maxY: number };
+};
+
+export type DeviceHit = {
+  uuid: string;
+  libraryUuid: string;
+  name: string;
+  symbolUuid?: string;
+  footprintUuid?: string;
+  supplierId?: string;
+};
+
+/** 执行一段 JS 并取出 value；失败时抛出带 CLI 原文的错误 */
+async function run<T>(ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>, code: string): Promise<T> {
+  const env = await invoke<T>(ctx.sessionId, code, ctx.cliPath ? { cliPath: ctx.cliPath } : {});
+  if (!env.ok) {
+    const err = env.error;
+    const msg = typeof err === 'string' ? err : (err?.message ?? JSON.stringify(err));
+    throw new Error(`invoke 失败：${msg}`);
+  }
+  return env.value as T;
+}
+
+/** 创建工程并等到就绪；createProject 失败时若已有就绪工程则复用。 */
+export async function ensureProject(
+  sessionId: string,
+  name: string,
+  opts: { cliPath?: string; reuse?: boolean } = {},
+): Promise<{ projectId: string; reused: boolean; state: string }> {
+  const reuse = opts.reuse === true;
+  const code = `
+    const info0 = async () => {
+      try {
+        const i = await eda.dmt_Project.getCurrentProjectInfo();
+        return i ? { uuid: i.uuid || i.projectUuid || '', name: i.friendlyName || i.name || '' } : null;
+      } catch (e) { return null; }
+    };
+
+    if (${reuse}) {
+      const state0 = await eda.dmt_Project.getReadyState();
+      const i = await info0();
+      if (state0 === 'ready' && i && i.uuid) return { projectId: i.uuid, reused: true, state: state0 };
+    }
+
+    let uuid = '';
+    let err = '';
+    try { uuid = await eda.dmt_Project.createProject(${JSON.stringify(name)}); }
+    catch (e) { err = (e && e.message) ? e.message : String(e); }
+
+    if (!uuid) {
+      // 创建失败：若当前已有就绪工程，直接复用（ONLINE 模式下创建可能受登录态影响）
+      const state1 = await eda.dmt_Project.getReadyState();
+      const i1 = await info0();
+      if (state1 === 'ready' && i1 && i1.uuid) {
+        return { projectId: i1.uuid, reused: true, state: state1 };
+      }
+      return { projectId: '', reused: false, state: 'createFailed:' + err };
+    }
+
+    await eda.dmt_Project.openProject(uuid);
+    try { await eda.dmt_Project.waitForReady(uuid); } catch (e) {}
+    const state = await eda.dmt_Project.getReadyState();
+    return { projectId: uuid, reused: false, state };
+  `;
+  const r = await run<{ projectId: string; reused: boolean; state: string }>({ sessionId, ...opts }, code);
+  if (!r.projectId) throw new Error(`既无法创建、也没有可复用的就绪工程（${r.state}）`);
+  return r;
+}
+
+/** 建板 + 原理图 + 图页（PCB 随 Board 自动创建）。分步执行，便于定位失败点。 */
+/**
+ * 保证原理图名字唯一。
+ *
+ * 实测坑：`createSchematic(name)` 的 name 参数**不会**成为原理图名——
+ * 它变成 `parentBoardName`，而原理图本身固定叫 `Schematic1`、`Schematic2`…
+ * 后果：多个工程都有 `Schematic1` 时，所有需要 schematicName 的 Source API
+ * 直接报 `INTERNAL_ERROR: 原理图名称不唯一: Schematic1`，整条链路不可用。
+ *
+ * 所以创建后必须显式改名成唯一名字。
+ */
+async function ensureUniqueSchematicName(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  schematicUuid: string,
+  desiredName: string,
+): Promise<string> {
+  const safe = desiredName.replace(/[^\w\u4e00-\u9fa5-]/g, '_').slice(0, 48) || 'SCH';
+  // 加 uuid 前 6 位，跨工程也不会撞
+  const unique = `${safe}_${schematicUuid.slice(0, 6)}`;
+  await run(ctx, `
+    try {
+      await eda.dmt_Schematic.modifySchematicName(${JSON.stringify(schematicUuid)}, ${JSON.stringify(unique)});
+      try { await eda.dmt_Project.waitForReady(); } catch (e) {}
+    } catch (e) {}
+    return true;
+  `);
+  const info = await run<{ name?: string }>(
+    ctx,
+    `const i = await eda.dmt_Schematic.getSchematicInfo(${JSON.stringify(schematicUuid)}); return { name: i?.name };`,
+  ).catch(() => ({}) as { name?: string });
+  return info.name ?? unique;
+}
+
+export async function ensureBoard(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'> & { projectId: string },
+  boardName: string,
+  opts: { fresh?: boolean } = {},
+): Promise<{
+  schematicUuid: string;
+  pageUuid: string;
+  schematicName: string;
+  pageName: string;
+  boardName: string;
+  created: boolean;
+}> {
+  // fresh：新建一个原理图（连带新页与 PCB），彻底隔离历史图面。
+  // 实测：复用同名图页会把之前所有测试的元件叠在一起（一次能查出 164 条重叠），
+  // 按位号过滤也没用——历史元件位号同样叫 U1/C1。
+  if (opts.fresh) {
+    await run(ctx, `
+      try { await eda.dmt_Schematic.createSchematic(${JSON.stringify(boardName)}); } catch (e) {}
+      try { await eda.dmt_Project.waitForReady(); } catch (e) {}
+      return true;
+    `);
+    const fresh = await run<Array<{ uuid: string; name: string; parentBoardName?: string }>>(
+      ctx,
+      `
+      let list = [];
+      try { list = (await eda.dmt_Schematic.getAllSchematicsInfo()) || []; } catch (e) { list = []; }
+      return list.map(s => ({ uuid: s.uuid, name: s.name, parentBoardName: s.parentBoardName }));
+    `,
+    );
+    const picked = fresh.find((s) => s.parentBoardName === boardName) ?? fresh.find((s) => s.name === boardName) ?? fresh[fresh.length - 1];
+    if (!picked) throw new Error('fresh 模式创建原理图失败');
+
+    // 建板 + 建页
+    await run(ctx, `
+      try { await eda.dmt_Board.createBoard(${JSON.stringify(picked.uuid)}); } catch (e) {}
+      try { await eda.dmt_Schematic.createSchematicPage(${JSON.stringify(picked.uuid)}); } catch (e) {}
+      try { await eda.dmt_Project.waitForReady(); } catch (e) {}
+      return true;
+    `);
+
+    const info = await run<{ name?: string; page?: Array<{ uuid: string; name: string }> }>(
+      ctx,
+      `const i = await eda.dmt_Schematic.getSchematicInfo(${JSON.stringify(picked.uuid)}); return { name: i?.name, page: (i?.page || []).map(p => ({ uuid: p.uuid, name: p.name })) };`,
+    );
+    const page = info.page?.[info.page.length - 1];
+    if (!page) throw new Error('fresh 模式创建图页失败');
+
+    // 改唯一名（否则 Source API 会因同名原理图拒绝工作）
+    const uniqueName = await ensureUniqueSchematicName(ctx, picked.uuid, boardName);
+
+    return {
+      schematicUuid: picked.uuid,
+      pageUuid: page.uuid,
+      schematicName: uniqueName,
+      pageName: page.name,
+      boardName,
+      created: true,
+    };
+  }
+  // 1) 先看有没有现成的（按 boardName 匹配）
+  const existing = await run<
+    Array<{ uuid: string; name: string; parentBoardName?: string; page?: Array<{ uuid: string; name: string }> }>
+  >(
+    ctx,
+    `
+    let list = [];
+    try { list = (await eda.dmt_Schematic.getAllSchematicsInfo()) || []; } catch (e) { list = []; }
+    return list.map(s => ({ uuid: s.uuid, name: s.name, parentBoardName: s.parentBoardName, page: (s.page || []).map(p => ({ uuid: p.uuid, name: p.name })) }));
+  `,
+  );
+
+  let schematicUuid = existing.find((s) => s.parentBoardName === boardName)?.uuid ?? '';
+  let created = false;
+
+  // 2) 没有就创建原理图。
+  //    createSchematic 的返回值在实测中不稳定（有时 undefined），所以**创建后回读列表**定位实际文档，
+  //    而不是依赖返回值。
+  if (!schematicUuid) {
+    await run<string>(ctx, `
+      try { await eda.dmt_Schematic.createSchematic(${JSON.stringify(boardName)}); } catch (e) {}
+      try { await eda.dmt_Project.waitForReady(); } catch (e) {}
+      return '';
+    `);
+    created = true;
+
+    const after = await run<Array<{ uuid: string; name: string; parentBoardName?: string }>>(
+      ctx,
+      `
+      let list = [];
+      try { list = (await eda.dmt_Schematic.getAllSchematicsInfo()) || []; } catch (e) { list = []; }
+      return list.map(s => ({ uuid: s.uuid, name: s.name, parentBoardName: s.parentBoardName }));
+    `,
+    );
+    // 优先按归属匹配，其次按名字，最后取最后一个（通常是刚创建的）
+    schematicUuid =
+      after.find((s) => s.parentBoardName === boardName)?.uuid ??
+      after.find((s) => s.name === boardName)?.uuid ??
+      after[after.length - 1]?.uuid ??
+      '';
+    if (!schematicUuid) throw new Error(`createSchematic 后回读列表仍为空（现有 ${after.length} 个原理图）`);
+  }
+
+  // 3) 回读归属（官方要求：必须先看 parentBoardName 再决定要不要建板）
+  const info = await run<{ name?: string; parentBoardName?: string; page?: Array<{ uuid: string; name: string }> }>(
+    ctx,
+    `const i = await eda.dmt_Schematic.getSchematicInfo(${JSON.stringify(schematicUuid)}); return i ? { name: i.name, parentBoardName: i.parentBoardName, page: (i.page || []).map(p => ({ uuid: p.uuid, name: p.name })) } : {};`,
+  ).catch(() => ({}) as { name?: string; parentBoardName?: string; page?: Array<{ uuid: string; name: string }> });
+
+  // 4) 游离原理图则建板
+  if (!info.parentBoardName) {
+    const boardResult = await run<string | undefined>(
+      ctx,
+      `try { const b = await eda.dmt_Board.createBoard(${JSON.stringify(schematicUuid)}); await eda.dmt_Project.waitForReady(); return typeof b === 'string' ? b : ''; } catch (e) { return 'ERR:' + (e && e.message ? e.message : String(e)); }`,
+    ).catch((e) => `THROW:${(e as Error).message}`);
+    if (typeof boardResult === 'string' && boardResult.startsWith('ERR:')) {
+      throw new Error(`createBoard 失败：${boardResult.slice(4)}`);
+    }
+  }
+
+  // 5) 图页：没有就建
+  let page = info.page?.[0];
+  if (!page) {
+    await run(ctx, `try { await eda.dmt_Schematic.createSchematicPage(${JSON.stringify(schematicUuid)}); } catch (e) {} await eda.dmt_Project.waitForReady(); return true;`);
+    const again = await run<{ name?: string; page?: Array<{ uuid: string; name: string }> }>(
+      ctx,
+      `const i = await eda.dmt_Schematic.getSchematicInfo(${JSON.stringify(schematicUuid)}); return { name: i?.name, page: (i?.page || []).map(p => ({ uuid: p.uuid, name: p.name })) };`,
+    );
+    page = again.page?.[0];
+  }
+
+  if (!page) throw new Error('图页创建后仍读不到');
+
+  const uniqueName = await ensureUniqueSchematicName(ctx, schematicUuid, boardName);
+
+  return {
+    schematicUuid,
+    pageUuid: page.uuid,
+    schematicName: uniqueName,
+    pageName: page.name,
+    boardName,
+    created,
+  };
+}
+
+/** 从官方综合库搜索器件 */
+export async function searchDevice(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  keyword: string,
+  limit = 10,
+): Promise<DeviceHit[]> {
+  const code = `
+    const r = await eda.lib_Device.search(${JSON.stringify(keyword)});
+    return (r || []).slice(0, ${limit}).map(d => ({
+      uuid: d.uuid, libraryUuid: d.libraryUuid, name: d.name,
+      symbolUuid: d.symbolUuid, footprintUuid: d.footprintUuid, supplierId: d.supplierId
+    }));
+  `;
+  return run(ctx, code);
+}
+
+/**
+ * 按 LCSC C 码精确找库器件。
+ *
+ * 必须精确匹配 `supplierId`：模糊搜索会把不相关器件排在前面
+ * （实测搜 "C2286" 返回的是 LTC2286/SN9C2286 这类无关项）。
+ */
+export async function findDeviceByLcsc(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  lcsc: string,
+): Promise<DeviceHit | null> {
+  const code = lcsc.trim().toUpperCase();
+  const hits = await searchDevice(ctx, code, 20);
+  const exact = hits.find((h) => (h.supplierId ?? '').toUpperCase() === code);
+  return exact ?? null;
+}
+
+/** 激活图页（放元件/读引脚前必须做） */
+export async function activatePage(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  pageUuid: string,
+): Promise<void> {
+  await run(ctx, `
+    await eda.dmt_EditorControl.openDocument(${JSON.stringify(pageUuid)});
+    await new Promise(r => setTimeout(r, 500));
+    return true;
+  `);
+}
+
+/** 放置元件，返回 primitiveId */
+export async function placeComponent(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  device: { uuid: string; libraryUuid: string },
+  x: number,
+  y: number,
+): Promise<{ componentId: string }> {
+  const code = `
+    const comp = await eda.sch_PrimitiveComponent.create(
+      { libraryType: 'DEVICE', libraryUuid: ${JSON.stringify(device.libraryUuid)}, uuid: ${JSON.stringify(device.uuid)} },
+      ${x}, ${y}
+    );
+    if (!comp) return { componentId: '' };
+    return { componentId: typeof comp.getState_PrimitiveId === 'function' ? comp.getState_PrimitiveId() : String(comp) };
+  `;
+  return run(ctx, code);
+}
+
+/** 读引脚几何（含 side / length / bodyBBox） */
+export async function getPinGeometry(ctx: LcedaContext, primitiveId: string): Promise<PinGeometry[]> {
+  const code = `
+    const r = await eda.sch_SourcePin.getGeometry({
+      projectId: ${JSON.stringify(ctx.projectId)},
+      schematicName: ${JSON.stringify(ctx.schematicName)},
+      pageName: ${JSON.stringify(ctx.pageName)},
+      primitiveId: ${JSON.stringify(primitiveId)}
+    });
+    if (!r || r.ok === false) return [];
+    return (r.value || []).map(p => ({
+      pinId: p.pinId, pinNumber: p.pinNumber, pinName: p.pinName,
+      x: p.x, y: p.y, side: p.side, length: p.length, bodyBBox: p.bodyBBox
+    }));
+  `;
+  return run(ctx, code);
+}
+
+/** 画一条折线导线（坐标数组格式），返回组 id 与网络名 */
+export async function drawWire(
+  ctx: LcedaContext,
+  points: Array<[number, number]>,
+  net?: string,
+): Promise<{ wireId: string; net?: string }> {
+  const code = `
+    const r = await eda.sch_SourcePrimitiveWire.add({
+      projectId: ${JSON.stringify(ctx.projectId)},
+      schematicName: ${JSON.stringify(ctx.schematicName)},
+      pageName: ${JSON.stringify(ctx.pageName)},
+      line: ${JSON.stringify(points)}${net ? `,\n      net: ${JSON.stringify(net)}` : ''}
+    });
+    if (!r || r.ok === false) return { wireId: '', err: JSON.stringify(r && r.error) };
+    return { wireId: r.value.primitiveId, net: r.value.net };
+  `;
+  return run(ctx, code);
+}
+
+/** 列当前页面的导线（验证用）。
+ *
+ * 实测坑：wire 对象上没有 getState_Net() 方法，`net` 是直接属性
+ * （keys: async/primitiveType/line/net/color/lineWidth/lineType/primitiveId）。
+ * 早期按 getState_Net?.() 读会全部返回空 → intent 检查误报"全部缺失"。
+ * 这里兼容两种形态：属性优先，方法兜底。
+ */
+export async function listWires(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+): Promise<Array<{ id: string; net: string }>> {
+  const code = `
+    const ws = await eda.sch_PrimitiveWire.getAll();
+    return (ws || []).map(w => {
+      const net = (typeof w.net === 'string' && w.net) ? w.net
+        : (typeof w.getState_Net === 'function' ? String(w.getState_Net() || '') : '');
+      const id = (typeof w.primitiveId === 'string' && w.primitiveId) ? w.primitiveId
+        : (typeof w.getState_PrimitiveId === 'function' ? String(w.getState_PrimitiveId() || '') : String(w.primitiveId || ''));
+      return { id, net };
+    });
+  `;
+  return run(ctx, code);
+}
+
+/** 列当前页面的元件（验证用）。属性优先，方法兜底（同 listWires 的坑）。 */
+export async function listComponents(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+): Promise<Array<{ id: string; designator: string }>> {
+  const code = `
+    const cs = await eda.sch_PrimitiveComponent.getAll();
+    return (cs || []).map(c => {
+      const des = (typeof c.designator === 'string' && c.designator) ? c.designator
+        : (typeof c.getState_Designator === 'function' ? String(c.getState_Designator() || '') : '');
+      const id = (typeof c.primitiveId === 'string' && c.primitiveId) ? c.primitiveId
+        : (typeof c.getState_PrimitiveId === 'function' ? String(c.getState_PrimitiveId() || '') : String(c.primitiveId || ''));
+      return { id, designator: des };
+    });
+  `;
+  return run(ctx, code);
+}
+
+/** 读单个元件的位号（放完立即回读，用于建立 C 码 → 位号映射）。
+ *  属性优先、方法兜底（对象形态见 listWires 的注释）。 */
+export async function getDesignator(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  primitiveId: string,
+): Promise<string> {
+  const code = `
+    const all = await eda.sch_PrimitiveComponent.getAll();
+    const hit = (all || []).find(c => String(c.primitiveId ?? '') === ${JSON.stringify(primitiveId)}
+      || (typeof c.getState_PrimitiveId === 'function' && c.getState_PrimitiveId() === ${JSON.stringify(primitiveId)}));
+    if (!hit) return '';
+    if (typeof hit.designator === 'string' && hit.designator) return hit.designator;
+    return typeof hit.getState_Designator === 'function' ? String(hit.getState_Designator() || '') : '';
+  `;
+  return run(ctx, code);
+}
+
+/**
+ * 写入位号。
+ *
+ * 实测：刚放置的元件位号是 `U?`（只有前缀），`getState_Designator()` 读回也是 `U?`。
+ * 必须用 `modify(id, { designator })` 显式写入，编辑器才会显示成 `U1`。
+ */
+export async function setDesignator(
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  primitiveId: string,
+  designator: string,
+): Promise<boolean> {
+  const code = `
+    try {
+      await eda.sch_PrimitiveComponent.modify(${JSON.stringify(primitiveId)}, { designator: ${JSON.stringify(designator)} });
+      return true;
+    } catch (e) { return false; }
+  `;
+  return run(ctx, code);
+}
+
+/**
+ * 在指定坐标放一个网络标签。
+ *
+ * 原理图可读性的关键：**同名网络标签自动连通**，所以不需要拉长线。
+ * 实测参数：`{ projectId, schematicName, pageName, net, x, y }`。
+ */
+export async function addNetLabel(ctx: LcedaContext, x: number, y: number, net: string): Promise<string> {
+  const code = `
+    try {
+      const r = await eda.sch_SourcePrimitiveAttribute.addNetLabel({
+        projectId: ${JSON.stringify(ctx.projectId)},
+        schematicName: ${JSON.stringify(ctx.schematicName)},
+        pageName: ${JSON.stringify(ctx.pageName)},
+        net: ${JSON.stringify(net)},
+        x: ${x}, y: ${y}
+      });
+      return (r && r.ok === false) ? '' : (r?.value?.primitiveId || '');
+    } catch (e) { return ''; }
+  `;
+  return run(ctx, code);
+}
+
+/** 放电源/地符号（比标签更符合行业习惯）。
+ *
+ * 官方签名：`createNetFlag(identification, net, x, y, rotation?, mirror?)`。
+ * 实测：**符号的引脚就在锚点 (x, y)**，所以把锚点放在导线端点上即可电气连通。
+ * 注意 `net` 是必填参数——曾写作「net 为空就省略」，会导致 x/y 前移到 net 位置而错位。
+ */
+export async function createNetFlag(
+  ctx: LcedaContext,
+  kind: 'Power' | 'Ground',
+  x: number,
+  y: number,
+  net?: string,
+): Promise<string> {
+  // net 必填：空串时退回 kind 作为网络名（GND / Power 的默认语义仍在）
+  const netName = (net ?? '').trim() || (kind === 'Ground' ? 'GND' : 'VCC');
+  const code = `
+    try {
+      const r = await eda.sch_PrimitiveComponent.createNetFlag(
+        ${JSON.stringify(kind)}, ${JSON.stringify(netName)}, ${x}, ${y}
+      );
+      if (!r) return '';
+      if (r.ok === false) return '';
+      return r.primitiveId || (r.value && r.value.primitiveId) || '';
+    } catch (e) { return ''; }
+  `;
+  return run(ctx, code);
+}
+
+/**
+ * 从引脚几何推出"引出到某方向再拐弯"的折线。
+ * 官方要求端点精确等于引脚坐标，所以这里从引脚点起画。
+ */
+export function routeFromPin(
+  pin: PinGeometry,
+  target: { x: number; y: number },
+): Array<[number, number]> {
+  const start: [number, number] = [pin.x, pin.y];
+  // 先沿引脚朝向往外走一小段，再 L 形接目标
+  const stub = 10;
+  const dir =
+    pin.side === 'left' ? [-stub, 0] : pin.side === 'right' ? [stub, 0] : pin.side === 'top' ? [0, stub] : [0, -stub];
+  const p1: [number, number] = [pin.x + dir[0]!, pin.y + dir[1]!];
+  const p2: [number, number] = [target.x, p1[1]];
+  const p3: [number, number] = [target.x, target.y];
+  return [start, p1, p2, p3];
+}
+
+/**
+ * 设置元件丝印（属性文字）位置，避免堆叠。
+ *
+ * 实测属性名：`Designator`（位号）、`Name`（器件名）、`Footprint`。
+ * `SCH_SourcePrimitiveComponent.updateAttribute` 支持 `x`/`y`/`rotation`/`valueVisible`。
+ *
+ * 布局策略（这是"丝印不堆叠"的关键）：
+ *  · **位号**放在元件正上方 —— 短（U1/C2），同行相邻也不会撞；
+ *  · **器件名**默认隐藏 —— 长名字（如 `CAP_MLCC_X7R_100nF_10V_10%_SMD0402_ROHS`）
+ *    无论怎么摆都会压到邻居，原理图惯例本来也只显示位号；
+ *  · 需要时传 showName 打开，会放到元件下方左对齐。
+ */
+export async function layoutSilkscreen(
+  ctx: LcedaContext,
+  primitiveId: string,
+  center: { x: number; y: number },
+  opts: { showName?: boolean; halfHeight?: number; halfWidth?: number } = {},
+): Promise<{ designator: boolean; name: boolean }> {
+  const halfH = opts.halfHeight ?? 22;
+  const halfW = opts.halfWidth ?? 32;
+  const showName = opts.showName === true;
+
+  const designatorY = center.y + halfH + 12;
+  const nameY = center.y - halfH - 14;
+
+  const code = `
+    const base = {
+      projectId: ${JSON.stringify(ctx.projectId)},
+      schematicName: ${JSON.stringify(ctx.schematicName)},
+      pageName: ${JSON.stringify(ctx.pageName)},
+      primitiveId: ${JSON.stringify(primitiveId)},
+    };
+    const out = { designator: false, name: false };
+    try {
+      await eda.sch_SourcePrimitiveComponent.updateAttribute({
+        ...base, key: 'Designator',
+        x: ${center.x - halfW}, y: ${designatorY}, rotation: 0, valueVisible: true
+      });
+      out.designator = true;
+    } catch (e) {}
+    try {
+      await eda.sch_SourcePrimitiveComponent.updateAttribute({
+        ...base, key: 'Name',
+        x: ${center.x - halfW}, y: ${nameY}, rotation: 0,
+        valueVisible: ${showName ? 'true' : 'false'}
+      });
+      out.name = ${showName ? 'true' : 'false'};
+    } catch (e) {}
+    return out;
+  `;
+  try {
+    return await run<{ designator: boolean; name: boolean }>(ctx, code);
+  } catch {
+    return { designator: false, name: false };
+  }
+}

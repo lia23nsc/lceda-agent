@@ -1,0 +1,19 @@
+{
+  "note": "对抗样本集：每个文件故意埋一个错，期望命中指定 diagnostic code。命令：node scripts/verify-all.ts",
+  "cases": [
+    {
+      "file": "missing-meta.eprj3",
+      "expectedCode": "COMPANION_MISSING",
+      "layer": "schema",
+      "desc": "SCH_PAGE 缺 META 行",
+      "installNote": "文档级必备项缺失——最容易在拼接工程时漏掉"
+    },
+    {
+      "file": "dangling-linegroup.eprj3",
+      "expectedCode": "LINE_GROUP_DANGLING",
+      "layer": "schema",
+      "desc": "LINE.lineGroup 指向不存在的 WIRE",
+      "installNote": "该线段会被解码器静默丢弃，不报错、画布上凭空消失"
+    }
+  ]
+}

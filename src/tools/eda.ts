@@ -1,0 +1,754 @@
+/**
+ * A 路径工具集：让模型能直接操作嘉立创EDA 编辑器。
+ *
+ * 设计原则：
+ *  · 每个工具都是**可独立调用的一步**，模型可以自己编排顺序；
+ *  · 状态（sessionId / projectId / 图页名）存在 session.state.eda 里，跨工具共享；
+ *  · 所有工具都返回**可核对的证据**（位号、引脚坐标、导线 id），而不是"成功了"这种空话。
+ */
+
+import type { ToolResult, ToolContext } from '../agent/types.ts';
+import { listSessions, invoke, locateCli } from '../lceda/cli.ts';
+import {
+  ensureProject,
+  ensureBoard,
+  activatePage,
+  placeComponent,
+  findDeviceByLcsc,
+  getDesignator,
+  setDesignator,
+  getPinGeometry,
+  drawWire,
+  addNetLabel,
+  createNetFlag,
+  layoutSilkscreen,
+  listComponents,
+  listWires,
+  type LcedaContext,
+} from '../lceda/workflow.ts';
+import { planNetLayout, auditLayout, isPowerNet, isGroundNet } from '../lceda/schematic-layout.ts';
+
+type EdaState = {
+  sessionId?: string;
+  projectId?: string;
+  schematicName?: string;
+  pageName?: string;
+  pageUuid?: string;
+  boardName?: string;
+  /** 已放置：C 码 → 位号 */
+  placed?: Record<string, { designator: string; componentId: string }>;
+  /** 已占用坐标，用于自动避让 */
+  positions?: Array<{ designator: string; x: number; y: number }>;
+  /** 模型在 eda_wiring 声明的网络表（eda_check 拿它对比实际） */
+  intent?: {
+    nets: Array<{ name: string; pins: string[] }>;
+    unresolved: number;
+    declaredAt: string;
+    unresolvedPins: string[];
+  };
+};
+
+/**
+ * 自动避让：模型给的坐标常常太近（实测出现过 x=160/80/240 三个器件挤成一团）。
+ * 与其在提示词里反复强调间距，不如让工具自己保证不重叠。
+ */
+const MIN_GAP_X = 220;
+const MIN_GAP_Y = 160;
+
+function avoidCollision(
+  wanted: { x: number; y: number },
+  taken: Array<{ designator: string; x: number; y: number }>,
+): { x: number; y: number; adjusted: boolean } {
+  let { x, y } = wanted;
+  let adjusted = false;
+  for (let guard = 0; guard < 12; guard++) {
+    const hit = taken.find((p) => Math.abs(p.x - x) < MIN_GAP_X && Math.abs(p.y - y) < MIN_GAP_Y);
+    if (!hit) break;
+    x = hit.x + MIN_GAP_X;
+    adjusted = true;
+  }
+  return { x, y, adjusted };
+}
+
+function edaState(ctx: ToolContext): EdaState {
+  const d = (ctx.session.state.design as { eda?: EdaState } | null) ?? {};
+  return d.eda ?? {};
+}
+
+function saveEdaState(ctx: ToolContext, patch: Partial<EdaState>): EdaState {
+  const design = (ctx.session.state.design as object | null) ?? {};
+  const eda = { ...edaState(ctx), ...patch };
+  ctx.session.state.design = { ...design, eda };
+  return eda;
+}
+
+function cliPath(): string {
+  const found = locateCli();
+  if (!found.path) throw new Error(found.error ?? '找不到嘉立创EDA CLI');
+  return found.path;
+}
+
+/** 挑一个已就绪的 session（新 session 里 createProject 不稳定） */
+async function pickSession(): Promise<string> {
+  const cli = cliPath();
+  const list = await listSessions({ cliPath: cli });
+  for (const s of ((list.value as Array<{ sessionId: string; status: string }>) ?? []).filter(
+    (x) => x.status === 'alive',
+  )) {
+    const st = await invoke<string>(s.sessionId, 'return await eda.dmt_Project.getReadyState();', { cliPath: cli });
+    if (st.ok && st.value === 'ready') return s.sessionId;
+  }
+  const { openProject } = await import('../lceda/cli.ts');
+  const opened = await openProject('', { cliPath: cli });
+  if (!opened.sessionId) throw new Error('无法创建编辑器 session');
+  return opened.sessionId;
+}
+
+function toCtx(st: EdaState): LcedaContext {
+  if (!st.sessionId || !st.projectId || !st.schematicName || !st.pageName) {
+    throw new Error('还没有工程上下文，先调用 eda_project');
+  }
+  return {
+    sessionId: st.sessionId,
+    projectId: st.projectId,
+    schematicName: st.schematicName,
+    pageName: st.pageName,
+    cliPath: cliPath(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 工具实现
+// ---------------------------------------------------------------------------
+
+/** 电气/布局自查：原理图 DRC + 元件重叠检测 */
+export async function edaCheck(_input: unknown, ctx: ToolContext): Promise<ToolResult> {
+  try {
+    const c = toCtx(edaState(ctx));
+    const cli = cliPath();
+
+    // sch_Drc.check() 必须先激活 SCH 文档：不激活会抛
+    // "doctype(0) not support check sch drc"（实测），之前被 try/catch 吞成 drcOk:false 假阴性。
+    // 电路本身一直是通过的。
+    const st0 = edaState(ctx);
+    if (st0.pageUuid) {
+      await activatePage({ sessionId: c.sessionId, cliPath: cli }, st0.pageUuid);
+    }
+
+    const code = `
+      const out = { drc: null, drcOk: null, overlaps: null, checkedCount: 0, error: '' };
+      try {
+        const d = await eda.sch_Drc.check();
+        // 激活正确图页后实测返回 boolean；true 为通过
+        out.drcOk = d === true;
+        out.drc = d;
+      } catch (e) { out.error += 'drc:' + String(e).slice(0, 120) + ' '; }
+      try {
+        const o = await eda.sch_Document.checkComponentOverlaps();
+        out.checkedCount = o?.checkedCount ?? 0;
+        out.overlaps = (o?.overlaps || []).map(x => ({
+          a: x.componentA?.designator || '',
+          b: x.componentB?.designator || '',
+          relation: x.relation,
+          overlapW: x.overlapWidth,
+          overlapH: x.overlapHeight,
+          direction: x.direction
+        }));
+      } catch (e) { out.error += 'overlap:' + String(e).slice(0, 120); }
+      return out;
+    `;
+    const r = await invoke<{
+      drcOk: boolean | null;
+      drc: unknown;
+      overlaps: Array<{ a: string; b: string; relation: string; overlapW: number; overlapH: number; direction: string }> | null;
+      checkedCount: number;
+      error: string;
+    }>(c.sessionId, code, { cliPath: cli });
+
+    if (!r.ok) {
+      return { ok: false, error: { code: 'EDA_CHECK_FAILED', message: JSON.stringify(r.error).slice(0, 300) } };
+    }
+    const v = r.value;
+    const allOverlaps = v?.overlaps ?? [];
+
+    // 只关心**本次会话放置**的器件之间的重叠。
+    // 图面上可能残留历史测试元件（实测一次能查出 110 条无关重叠），
+    // 全部报给模型只会浪费它的步数去修根本不属于这次任务的器件。
+    const mine = new Set(Object.values(edaState(ctx).placed ?? {}).map((p) => p.designator));
+    const overlaps = mine.size > 0 ? allOverlaps.filter((o) => mine.has(o.a) && mine.has(o.b)) : allOverlaps;
+    const foreignCount = allOverlaps.length - overlaps.length;
+
+    // ---- intent 对比（学自 akcli 的 intent/contract checks，MIT，只取思路）----
+    // 模型在 eda_wiring 里声明的网络表 vs 编辑器里实际存在的网络名集合。
+    // 差异 = 缺失网络（声明了没画成）/ 多余网络（画了没声明）。
+    const intent = edaState(ctx).intent;
+    const actualNets = new Set<string>();
+    if (mine.size > 0 || intent) {
+      try {
+        // 激活已在函数开头统一完成（DRC 也依赖它）
+        const wireList = await listWires({ sessionId: c.sessionId, cliPath: cli });
+        for (const w of wireList) if (w.net) actualNets.add(w.net);
+      } catch {
+        /* 网络读取失败不阻断其他检查 */
+      }
+    }
+    const intentReport =
+      intent && intent.nets.length > 0
+        ? (() => {
+            const declared = intent.nets.map((n) => n.name);
+            const missing = declared.filter((n) => !actualNets.has(n));
+            const declaredSet = new Set(declared);
+            const extra = [...actualNets].filter((n) => !declaredSet.has(n));
+            const pinCountMismatch = intent.nets
+              .filter((n) => (n.pins?.length ?? 0) === 1)
+              .map((n) => n.name);
+            return {
+              declared: declared.length,
+              actual: actualNets.size,
+              missing: missing.slice(0, 10),
+              extra: extra.slice(0, 10),
+              ...(pinCountMismatch.length ? { singlePinNets: pinCountMismatch } : {}),
+              ...(intent.unresolved > 0 ? { unresolvedRefsAtDeclare: intent.unresolved } : {}),
+              consistent: missing.length === 0,
+            };
+          })()
+        : null;
+
+    const pass = v?.drcOk === true && overlaps.length === 0 && (intentReport?.consistent ?? true) !== false;
+
+    return {
+      ok: true,
+      data: {
+        pass,
+        drcOk: v?.drcOk,
+        checkedCount: v?.checkedCount ?? 0,
+        overlapCount: overlaps.length,
+        overlaps: overlaps.slice(0, 12),
+        ...(foreignCount > 0 ? { ignoredForeignOverlaps: foreignCount } : {}),
+        ...(intentReport ? { intentCheck: intentReport } : {}),
+        ...(v?.error ? { apiErrors: v.error.trim() } : {}),
+        hint:
+          overlaps.length > 0
+            ? '本次放置的器件有重叠：调整坐标拉开（x 间距 ≥340，y 间距 ≥240）'
+            : intentReport && !intentReport.consistent
+              ? `声明的网络与实际不一致：缺失 ${intentReport.missing.join(', ') || '无'}${
+                  intentReport.extra.length ? `，多出 ${intentReport.extra.join(', ')}` : ''
+                }。用 eda_wiring 重画缺失的网络`
+              : '本次放置的器件之间没有重叠',
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'EDA_CHECK_FAILED', message: (err as Error).message } };
+  }
+}
+
+/** 在官方综合库里搜器件，返回真实 C 码 */
+export async function edaSearch(
+  input: { keyword: string; limit?: number },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const kw = (input.keyword ?? '').trim();
+    if (!kw) {
+      return { ok: false, error: { code: 'INVALID_KEYWORD', message: 'keyword 不能为空' } };
+    }
+    const cli = cliPath();
+    const sessionId = edaState(ctx).sessionId ?? (await pickSession());
+    const { searchDevice } = await import('../lceda/workflow.ts');
+
+    // 冷启动容错：session 刚建立时库列表要 ~2s 才初始化完（实测报
+    // "库列表尚未初始化完成"）。等 1.5s 重试一次，比让模型干等一轮省步数。
+    let hits: Awaited<ReturnType<typeof searchDevice>> = [];
+    try {
+      hits = await searchDevice({ sessionId, cliPath: cli }, kw, input.limit ?? 12);
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (/尚未初始化|稍后重试/.test(msg)) {
+        await new Promise((r) => setTimeout(r, 1500));
+        hits = await searchDevice({ sessionId, cliPath: cli }, kw, input.limit ?? 12);
+      } else {
+        throw err;
+      }
+    }
+
+    if (hits.length === 0) {
+      return {
+        ok: true,
+        data: {
+          keyword: kw,
+          count: 0,
+          hint: '没搜到。换个更通用的关键词（如 "LDO 3.3V"、"MLCC 100nF"、"MCU"），不要自己编 C 码。',
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        keyword: kw,
+        count: hits.length,
+        devices: hits.map((h) => ({
+          lcsc: h.supplierId ?? '',
+          name: h.name,
+          libraryUuid: h.libraryUuid,
+        })),
+        hint: '用上面 devices[].lcsc 里真实的 C 码去 eda_place，不要编造',
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'EDA_SEARCH_FAILED', message: (err as Error).message } };
+  }
+}
+
+/** 建（或复用）工程与图页，确定上下文 */
+export async function edaProject(
+  input: { boardName?: string; purpose?: string; fresh?: boolean },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const cli = cliPath();
+    const sessionId = edaState(ctx).sessionId ?? (await pickSession());
+
+    // fresh=true 时用唯一板名，避免和之前测试的图面混在一起
+    // （实测：复用同名板会把历史元件全部叠加，导出的 PNG 一片混乱）
+    const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 12);
+    const base = input.boardName?.trim() || 'BoardWish';
+    const boardName = input.fresh ? `${base}_${stamp}` : base;
+
+    const proj = await ensureProject(sessionId, 'wish-eda', { cliPath: cli, reuse: true });
+    const board = await ensureBoard({ sessionId, projectId: proj.projectId, cliPath: cli }, boardName, { fresh: input.fresh === true });
+    await activatePage({ sessionId, cliPath: cli }, board.pageUuid);
+
+    const st = saveEdaState(ctx, {
+      sessionId,
+      projectId: proj.projectId,
+      schematicName: board.schematicName,
+      pageName: board.pageName,
+      boardName,
+      pageUuid: board.pageUuid,
+      placed: {},
+      positions: [],
+    });
+
+    return {
+      ok: true,
+      data: {
+        sessionId: st.sessionId,
+        projectId: proj.projectId,
+        schematicName: board.schematicName,
+        pageName: board.pageName,
+        boardName,
+        created: board.created,
+        reused: proj.reused,
+        isolated: input.fresh === true,
+        hint: '上下文已就绪，可以开始 eda_search 找器件',
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'EDA_PROJECT_FAILED', message: (err as Error).message } };
+  }
+}
+
+/** 按 C 码放一个元件，自动写位号并回读引脚 */
+export async function edaPlace(
+  input: { lcsc: string; x?: number; y?: number; designator?: string; showName?: boolean },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const lc = (input.lcsc ?? '').trim().toUpperCase();
+    if (!/^C\d+$/.test(lc)) {
+      return { ok: false, error: { code: 'INVALID_LCSC', message: `不是合法 C 码：${input.lcsc}` } };
+    }
+    const c = toCtx(edaState(ctx));
+    const cli = cliPath();
+
+    const dev = await findDeviceByLcsc({ sessionId: c.sessionId, cliPath: cli }, lc);
+    if (!dev) {
+      return {
+        ok: false,
+        error: {
+          code: 'DEVICE_NOT_IN_LIBRARY',
+          message: `官方综合库里没有 ${lc}（supplierId 精确匹配失败）`,
+          fixHint: '换一个基础库/常用件库里的 C 码',
+        },
+      };
+    }
+
+    // 自动避让：模型给的坐标往往太近，这里保证不会和已放置的元件挤在一起
+    const taken = edaState(ctx).positions ?? [];
+    const wanted = { x: input.x ?? 160, y: input.y ?? 520 };
+    const spot = avoidCollision(wanted, taken);
+    const { x, y } = spot;
+    const { componentId } = await placeComponent({ sessionId: c.sessionId, cliPath: cli }, dev, x, y);
+    if (!componentId) {
+      return { ok: false, error: { code: 'PLACE_FAILED', message: 'placeComponent 返回空 id' } };
+    }
+
+    // 位号：显式写入（刚放置时是 U?）
+    const raw = await getDesignator({ sessionId: c.sessionId, cliPath: cli }, componentId);
+    const prefix = (raw || '').replace(/[^A-Za-z]/g, '') || 'U';
+    const name = input.designator?.trim() || `${prefix}${Object.keys(edaState(ctx).placed ?? {}).length + 1}`;
+    const wrote = await setDesignator({ sessionId: c.sessionId, cliPath: cli }, componentId, name);
+
+    const pins = await getPinGeometry(c, componentId);
+
+    // 引脚为 0 说明这个库器件的符号没有引脚定义（实测确实存在这类占位件）。
+    // 静默放上去会导致后续连线全部落空，所以必须明确失败、让模型换器件。
+    if (pins.length === 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'DEVICE_NO_PINS',
+          message: `器件 ${lc}（${dev.name}）的符号没有引脚定义，无法连线`,
+          fixHint: '换一个引脚定义完整的器件（搜索结果里换一个 C 码再试），或改用基础库器件',
+          details: { lcsc: lc, deviceName: dev.name, componentId },
+        },
+      };
+    }
+
+    // 丝印布局：位号放元件上方、长器件名默认隐藏（避免压到邻居）
+    const silk = await layoutSilkscreen(c, componentId, { x, y }, {
+      showName: input.showName === true,
+    }).catch(() => ({ designator: false, name: false }));
+
+    const st = edaState(ctx);
+    saveEdaState(ctx, {
+      placed: { ...(st.placed ?? {}), [lc]: { designator: name, componentId } },
+      positions: [...(st.positions ?? []), { designator: name, x, y }],
+    });
+
+    return {
+      ok: true,
+      data: {
+        lcsc: lc,
+        deviceName: dev.name,
+        designator: name,
+        designatorWritten: wrote,
+        componentId,
+        placement: { x, y, ...(spot.adjusted ? { adjustedFrom: wanted, note: '原坐标太近，已自动避让' } : {}) },
+        pins: pins.map((p) => ({
+          number: p.pinNumber,
+          name: p.pinName,
+          side: p.side,
+          at: [p.x, p.y],
+        })),
+        silkscreen: { designatorMoved: silk.designator, nameVisible: silk.name },
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'EDA_PLACE_FAILED', message: (err as Error).message } };
+  }
+}
+
+/**
+ * 把模型给的各种畸形输入强制还原成网络数组。
+ *
+ * 实测模型给出的 arguments 至少有四种形态：
+ *   1. 正常数组 [{name, pins}]
+ *   2. {nets: [...]}
+ *   3. 双重编码的 JSON 字符串
+ *   4. **转义但缺外层引号**：`{\"nets\": [...]}`，JSON.parse 必失败
+ *
+ * 前三种靠 JSON.parse 逐层剥；第四种只能靠正则抽——
+ * 即使整段 JSON 不合法，`{"name":"X","pins":[...]}` 这样的片段仍能可靠匹配出来。
+ */
+export function coerceNets(input: unknown): Array<{ name: string; pins: string[] }> {
+  const fromObject = (v: unknown): Array<{ name: string; pins: string[] }> | null => {
+    if (!v || typeof v !== 'object') return null;
+    if (Array.isArray(v)) return v as Array<{ name: string; pins: string[] }>;
+    const rec = v as Record<string, unknown>;
+    for (const key of ['nets', 'netList', 'netlist', 'connections', 'wires']) {
+      if (Array.isArray(rec[key])) return rec[key] as Array<{ name: string; pins: string[] }>;
+    }
+    return null;
+  };
+
+  const direct = fromObject(input);
+  if (direct) return direct;
+
+  // 拿字符串源（可能是 __raw，也可能直接是字符串）
+  const src =
+    typeof input === 'string'
+      ? input
+      : input && typeof input === 'object' && typeof (input as { __raw?: unknown }).__raw === 'string'
+        ? String((input as { __raw: string }).__raw)
+        : '';
+
+  if (!src) return [];
+
+  // 逐层尝试 JSON 修复
+  let cur = src;
+  for (let i = 0; i < 4; i++) {
+    try {
+      const parsed: unknown = JSON.parse(cur);
+      if (typeof parsed === 'string') {
+        cur = parsed;
+        continue;
+      }
+      const got = fromObject(parsed);
+      if (got) return got;
+    } catch {
+      const unescaped = cur.replace(/\\(.)/g, '$1');
+      if (unescaped === cur) break;
+      cur = unescaped;
+    }
+  }
+
+  // 正则兜底：直接从文本里抠出每个 {name, pins}
+  const out: Array<{ name: string; pins: string[] }> = [];
+  const netRe = /"name"\s*:\s*"([^"]+)"\s*,\s*"pins"\s*:\s*\[([^\]]*)\]/g;
+  for (const m of cur.matchAll(netRe)) {
+    const name = m[1] ?? '';
+    const pins = [...(m[2] ?? '').matchAll(/"([^"]+)"/g)].map((x) => x[1]!);
+    if (name && pins.length > 0) out.push({ name, pins });
+  }
+  return out;
+}
+
+/**
+ * 按网络表连线：每个引脚出短线 + 网络标签（不拉主干）。
+ * nets 里用位号引用引脚，如 {name:'GND', pins:['U1.1','U2.2']}
+ *
+ * 容错：模型有时会直接传数组，或把字段写成 netList / net，这里都接受。
+ */
+export async function edaWiring(
+  input: { nets?: unknown; netList?: unknown; powerSymbols?: boolean } | unknown[],
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const nets = coerceNets(input);
+    if (nets.length === 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'nets 解析失败，需要形如 [{"name":"GND","pins":["U1.1","U2.2"]}]',
+          fixHint: '用 eda_place 返回的真实位号与引脚号；不要加转义',
+        },
+      };
+    }
+    const powerSymbols = Array.isArray(input) ? true : (input as { powerSymbols?: boolean })?.powerSymbols;
+
+    const c = toCtx(edaState(ctx));
+    const st = edaState(ctx);
+    const placed = st.placed ?? {};
+    if (Object.keys(placed).length === 0) {
+      return { ok: false, error: { code: 'NOTHING_PLACED', message: '还没有元件，先 eda_place' } };
+    }
+    // 位号 → componentId
+    const byDesignator = new Map<string, string>();
+    for (const v of Object.values(placed)) byDesignator.set(v.designator, v.componentId);
+
+    // 收集每个网络的引脚几何 → 每个网络排成"一条主干 + 一个标签"
+    const layouts: ReturnType<typeof planNetLayout>[] = [];
+    const unresolved: string[] = [];
+
+    for (const net of nets) {
+      const pins: Array<{ ref: string; geom: Awaited<ReturnType<typeof getPinGeometry>>[number] }> = [];
+      for (const ref of net.pins ?? []) {
+        const [des, pinNo] = ref.split('.');
+        const compId = byDesignator.get(des ?? '');
+        if (!compId) {
+          unresolved.push(`${ref}（没有该位号的元件）`);
+          continue;
+        }
+        const geom = (await getPinGeometry(c, compId)).find((p) => p.pinNumber === pinNo);
+        if (!geom) {
+          unresolved.push(`${ref}（元件上没有这个引脚号）`);
+          continue;
+        }
+        pins.push({ ref, geom });
+      }
+      if (pins.length > 0) layouts.push(planNetLayout(net.name, pins));
+    }
+
+    const issues = auditLayout(layouts);
+
+    // 画：主干 + 下垂线 + 引出短线。
+    // 电源/地**不放网络标签**，改用符号直接接在引出线末端（用户要求：GND 直连）。
+    // 实测：createNetFlag 的引脚就在锚点坐标上，所以把锚点放在 stub 末端即可电气连通。
+    const wires: Array<{ net: string; ref: string; wireId: string }> = [];
+    const labels: Array<{ net: string; at: [number, number] }> = [];
+    const symbols: Array<{ net: string; kind: string; at: [number, number] }> = [];
+
+    for (const l of layouts) {
+      // 每段都传 net：官方语义"网络名写入导线组"。
+      // 之前不传 → wire.net 全空 → intent 检查读不到实际网络 → 全部误报 missing
+      if (l.trunk) {
+        const w = await drawWire(c, l.trunk, l.net);
+        if (w.wireId) wires.push({ net: l.net, ref: 'trunk', wireId: w.wireId });
+      }
+      for (const d of l.drops) {
+        const w = await drawWire(c, d, l.net);
+        if (w.wireId) wires.push({ net: l.net, ref: 'drop', wireId: w.wireId });
+      }
+      if (l.stub) {
+        const w = await drawWire(c, l.stub, l.net);
+        if (w.wireId) wires.push({ net: l.net, ref: 'stub', wireId: w.wireId });
+      }
+
+      const isPower = isPowerNet(l.net);
+      const isGround = isGroundNet(l.net);
+      const wantSymbol = powerSymbols !== false && (isPower || isGround);
+
+      if (wantSymbol) {
+        // 符号锚点 = 引出线末端 → 引脚就在那里，导线直接连通，不需要标签
+        const anchor: [number, number] = l.stub ? l.stub[0] : (l.labelAt ?? [0, 0]);
+        const kind = isGround ? 'Ground' : 'Power';
+        const id = await createNetFlag(c, kind as 'Ground' | 'Power', anchor[0], anchor[1], l.net);
+        if (id) symbols.push({ net: l.net, kind, at: anchor });
+      } else if (l.labelAt) {
+        const labelId = await addNetLabel(c, l.labelAt[0], l.labelAt[1], l.net);
+        if (labelId) labels.push({ net: l.net, at: l.labelAt });
+      }
+    }
+
+    // 记录"声明的网络表"为 intent：eda_check 会拿它对比实际结果。
+    // 这是 agent 闭环的关键一环——模型声称连了 GND，验证器要能证明它真的连了。
+    const prev = edaState(ctx);
+    saveEdaState(ctx, {
+      intent: {
+        nets: nets.map((n) => ({ name: n.name, pins: n.pins })),
+        unresolved: unresolved.length,
+        declaredAt: new Date().toISOString(),
+        unresolvedPins: unresolved,
+      },
+      ...(prev.placed ? { placed: prev.placed } : {}),
+      ...(prev.positions ? { positions: prev.positions } : {}),
+    });
+
+    // 一条线都没画成却返回成功 = 假成功，必须让模型知道
+    if (wires.length === 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'WIRING_NO_SEGMENTS',
+          message: '没有任何网络被画出来（全部引脚都没解析到）',
+          fixHint: '检查引脚引用格式 REFDES.PIN 是否正确，或确认器件有引脚定义',
+          details: { nets: nets.map((n) => n.name), unresolved: unresolved.slice(0, 10) },
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        wires: wires.length,
+        labels: labels.length,
+        powerSymbols: symbols.length,
+        symbolNets: symbols.map((x) => x.net),
+        nets: nets.map((n) => n.name),
+        issues,
+        ...(unresolved.length ? { unresolved } : {}),
+        hint: '声明的网络表已记录。用 eda_check 可核对"声称的网 vs 实际画的网"是否一致',
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'EDA_WIRING_FAILED', message: (err as Error).message } };
+  }
+}
+
+/** 回读当前图面状态（元件、位号、网络） */
+export async function edaInspect(
+  input: { full?: boolean },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const st = edaState(ctx);
+    const c = toCtx(st);
+    const cli = cliPath();
+    const comps = await listComponents({ sessionId: c.sessionId, cliPath: cli });
+    const wires = await listWires({ sessionId: c.sessionId, cliPath: cli });
+    const nets = [...new Set(wires.map((w) => w.net).filter(Boolean))];
+
+    // 本次会话放置的位号（其余是历史残留，与本次任务无关）
+    const mine = Object.values(st.placed ?? {}).map((p) => p.designator);
+    const mineList = comps.filter((x) => mine.includes(x.designator));
+
+    // context budget（学自 akcli 的 read --summary）：默认只给摘要，
+    // 全量列表要 full:true 才返回——一次给 48 个位号只会浪费模型的上下文。
+    const BUDGET = 24;
+    const full = input?.full === true;
+
+    return {
+      ok: true,
+      data: {
+        schematicName: c.schematicName,
+        pageName: c.pageName,
+        components: comps.length,
+        // 摘要模式：只报本次会话的位号 + 总数
+        myComponents: mineList.map((x) => x.designator),
+        myComponentCount: mineList.length,
+        wireGroups: wires.length,
+        nets: nets.slice(0, BUDGET),
+        netCount: nets.length,
+        ...(full
+          ? { componentList: comps.map((x) => x.designator), allNets: nets }
+          : { hint: `传 {full:true} 可看全部 ${comps.length} 个位号与 ${nets.length} 个网络` }),
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'EDA_INSPECT_FAILED', message: (err as Error).message } };
+  }
+}
+
+/** 导出原理图 PNG（视觉自检） */
+export async function edaSnapshot(
+  input: { path?: string; width?: number },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const c = toCtx(edaState(ctx));
+    const cli = cliPath();
+    const width = input.width ?? 1600;
+    const code = `
+function toB64(b) {
+  return new Promise((res) => {
+    const fr = new FileReader();
+    fr.onload = () => res(String(fr.result).split(',')[1] || '');
+    fr.readAsDataURL(b);
+  });
+}
+const f = await eda.sch_ManufactureData.getPngFile(${JSON.stringify(c.schematicName)}, { width: ${width} });
+if (!f) return { err: 'no file' };
+return { name: f.name, size: f.size, b64: await toB64(f) };
+`;
+    const r = await invoke<{ name?: string; size?: number; b64?: string; err?: string }>(c.sessionId, code, { cliPath: cli });
+    const v = r.value;
+    if (!r.ok || !v?.b64) {
+      return { ok: false, error: { code: 'SNAPSHOT_FAILED', message: v?.err ?? '导出无数据' } };
+    }
+    const { writeFileSync, mkdirSync } = await import('node:fs');
+    const { extractImage } = await import('../lceda/zip-image.ts');
+    const { dirname, resolve } = await import('node:path');
+    const raw = Buffer.from(v.b64, 'base64');
+    // getPngFile 在多页工程里会返回 zip，必须抽出里面的图片，否则存下来是坏文件
+    const ex = extractImage(raw, ctx.session.state.design && edaState(ctx).pageName ? edaState(ctx).pageName : undefined);
+    if (!ex.image) {
+      return {
+        ok: false,
+        error: {
+          code: 'SNAPSHOT_NOT_IMAGE',
+          message: `导出内容不是图片：${ex.error ?? ''}`,
+          ...(ex.entries ? { details: { entries: ex.entries } } : {}),
+        },
+      };
+    }
+    let out = resolve(ctx.session.state.projectDir, input.path ?? 'build/schematic.png');
+    if (ex.format === 'jpg' && out.endsWith('.png')) out = out.replace(/\.png$/, '.jpg');
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, ex.image);
+    return {
+      ok: true,
+      data: {
+        path: out,
+        bytes: ex.image.length,
+        format: ex.format,
+        wrappedInZip: ex.source === 'zip',
+        hint: '打开这个图片检查布局是否重叠',
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'SNAPSHOT_FAILED', message: (err as Error).message } };
+  }
+}

@@ -1,0 +1,31 @@
+# ---- 运行时与依赖 ----
+node_modules/
+.wish/
+*.log
+
+# ---- 生成产物（可重现，不入库）----
+projects/*/build/
+projects/*/spec.json
+ui/shots/
+ui/shot-*.png
+prices/latest.json
+prices/changes.jsonl
+
+# ---- 测试工程：只留最小示例 ----
+projects/*
+!projects/demo-minimal/
+
+# ---- 缓存与临时 ----
+.cache/
+tmp/
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# ---- 本地环境 ----
+.env
+.env.*
+*.local
+# ---- 第三方资产：vendor 已含同一份，排除重复副本 ----
+research/easyeda-format-skill/

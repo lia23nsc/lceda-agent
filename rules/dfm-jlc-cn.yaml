@@ -1,0 +1,37 @@
+# 嘉立创（中国站） 工艺能力规则表
+# 来源: https://www.jlc.com/portal/vtechnology.html
+# 生成时间: 2026-12-04T17:54:25.697Z
+# 注意: confidence=needsReview 的条目需人工核对原文（原文见 raw 字段）
+site: cn
+name: "嘉立创（中国站）"
+rules:
+  - id: layerCount
+    label: 层数
+    value: {"min":1,"max":64}
+    unit: layers
+    confidence: parsed
+    sourceRow: "层数"
+  - id: boardThickness
+    label: 板厚
+    value: {"min":0.4,"max":4.8}
+    unit: mm
+    confidence: parsed
+    sourceRow: "板厚范围"
+  - id: minDimension
+    label: 最小板尺寸
+    value: {"w":3,"h":3}
+    unit: mm
+    confidence: parsed
+    sourceRow: "最小尺寸"
+  - id: outerCopper
+    label: 外层铜厚
+    value: {"maxOz":1}
+    unit: oz
+    confidence: parsed
+    sourceRow: "外层铜厚"
+  - id: minTraceWidth
+    label: 最小线宽
+    value: 0.13
+    unit: mm
+    confidence: parsed
+    sourceRow: "最小线宽/线距（1.5oz）"

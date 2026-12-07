@@ -1,0 +1,43 @@
+# JLCPCB（海外站） 工艺能力规则表
+# 来源: https://jlcpcb.com/capabilities/pcb-capabilities
+# 生成时间: 2026-12-04T17:54:26.366Z
+# 注意: confidence=needsReview 的条目需人工核对原文（原文见 raw 字段）
+site: global
+name: "JLCPCB（海外站）"
+rules:
+  - id: layerCount
+    label: 层数
+    value: {"min":1,"max":32}
+    unit: layers
+    confidence: parsed
+    sourceRow: "Layer count"
+  - id: boardThickness
+    label: 板厚
+    value: {"min":0.4,"max":4.5}
+    unit: mm
+    confidence: parsed
+    sourceRow: "Thickness"
+  - id: minDimension
+    label: 最小板尺寸
+    value: {"w":3,"h":3}
+    unit: mm
+    confidence: parsed
+    sourceRow: "Minimum Dimensions"
+  - id: maxDimension
+    label: 最大板尺寸
+    value: {"w":606,"h":510}
+    unit: mm
+    confidence: parsed
+    sourceRow: "Maximum Dimensions"
+  - id: impedanceTolerance
+    label: 阻抗公差
+    value: 10
+    unit: %
+    confidence: parsed
+    sourceRow: "Impedance Tolerance"
+  - id: dimensionTolerance
+    label: 外形公差
+    value: 0.1
+    unit: mm
+    confidence: parsed
+    sourceRow: "Dimension Tolerance"

@@ -1,0 +1,983 @@
+/**
+ * 12 个工具的注册表——这是 Agent 与内核之间唯一的契约面。
+ *
+ * 约定：
+ *  · 已实现的工具真干活；未实现的工具**明确标记** `implemented: false`，
+ *    调用时返回 TOOL_NOT_IMPLEMENTED，绝不返回假数据；
+ *  · 所有工具返回结构化结果，错误码稳定（外部可依赖）。
+ */
+
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { ToolRegistry, sha256File } from '../agent/session.ts';
+import type { ToolContext, ToolResult } from '../agent/types.ts';
+import { ProjectFile } from '../lib/eprj3/doc.ts';
+import { clientId, stableId, stableUuid } from '../lib/eprj3/ids.ts';
+import { validateSourceFile } from '../lib/eprj3/validate.ts';
+import { writeEpro2 } from '../lib/eprj3/epro2.ts';
+import { precheckForImport } from '../lib/eprj3/precheck.ts';
+import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, edaCheck } from './eda.ts';
+import { parseRecords } from '../lib/eprj3/record.ts';
+import { emitComponent, emitSymbol, emitWire, type SymbolDef } from '../kernel/emitter/sch.ts';
+import { emitWiring, absolutePin } from '../kernel/emitter/wiring.ts';
+import { mmToUnit } from '../ir/units.ts';
+import { select, type PartCandidate, type SlotRequirement } from '../kernel/selection/index.ts';
+import { validateSpec, type ProductSpec } from '../ir/spec.ts';
+import { fetchPartSource } from '../lib/partlib/build.ts';
+import { emitSymbolFromShape } from '../lib/shape/symbol.ts';
+import { emitFootprintFromShape } from '../lib/shape/footprint.ts';
+import { emitDevice } from '../lib/shape/device.ts';
+import { buildNetlist } from '../kernel/netlist/index.ts';
+import { runErc, ercSummary } from '../kernel/checker/erc.ts';
+import { generatePcb } from '../kernel/emitter/pcbgen.ts';
+import { fingerprint, compareFingerprints, savePlan, loadPlan } from '../kernel/changeset/index.ts';
+import { readLocalPart } from '../lib/partlib/local-lib.ts';
+import { runDrc } from '../kernel/checker/drc.ts';
+import { runDfm, contextFromPcb, loadDfmTable } from '../kernel/checker/dfm.ts';
+
+const PROJECT_ID = 'agent-project';
+
+/** 演示用最小器件：0805 LED */
+const LED: SymbolDef = {
+  key: 'led-0805',
+  title: 'LED-0805',
+  description: 'Generic 0805 LED',
+  body: { x1: -1.27, y1: -1.27, x2: 1.27, y2: 1.27 },
+  pins: [
+    { number: '1', name: 'A', type: 'PASSIVE', x: -3.81, y: 0, modelRotation: 180 },
+    { number: '2', name: 'K', type: 'PASSIVE', x: 3.81, y: 0, modelRotation: 0 },
+  ],
+};
+
+function outDir(ctx: ToolContext): string {
+  const dir = join(ctx.session.state.projectDir, 'build');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// ---------------------------------------------------------------------------
+// 规格
+// ---------------------------------------------------------------------------
+
+async function specNew(input: { spec?: unknown }): Promise<ToolResult> {
+  if (!input.spec) {
+    return {
+      ok: false,
+      error: {
+        code: 'SPEC_REQUIRED',
+        message: '未提供 spec 对象',
+        fixHint: '结构化规格必须由 LLM 生成或用户提供；本工具不做自由文本猜测',
+      },
+    };
+  }
+  return { ok: true, data: input.spec };
+}
+
+async function specValidate(input: { spec: unknown }): Promise<ToolResult> {
+  const diags = validateSpec(input.spec);
+  const errors = diags.filter((d) => d.severity === 'error');
+  return {
+    ok: errors.length === 0,
+    data: { usable: errors.length === 0, spec: input.spec },
+    diagnostics: diags.map((d) => ({
+      code: d.code,
+      severity: d.severity,
+      ruleId: 'spec',
+      message: d.message,
+      loc: { field: d.path },
+      ...(d.fixHint ? { fixHint: d.fixHint } : {}),
+    })),
+    ...(errors.length > 0
+      ? { error: { code: 'SPEC_INVALID', message: `${errors.length} 项错误`, fixHint: errors[0]!.message } }
+      : {}),
+  } as ToolResult;
+}
+
+// ---------------------------------------------------------------------------
+// 选型
+// ---------------------------------------------------------------------------
+
+async function selectTool(input: {
+  slot: string;
+  candidates: PartCandidate[];
+  requirement: SlotRequirement;
+}): Promise<ToolResult> {
+  const r = select(input.slot, input.candidates, input.requirement);
+  const ok = r.tiers !== null;
+  return {
+    ok,
+    data: r,
+    diagnostics: r.diagnostics,
+    ...(ok ? {} : { error: { code: 'SELECT_FAILED', message: r.diagnostics[0]?.message ?? '无可用方案' } }),
+  } as ToolResult;
+}
+
+// ---------------------------------------------------------------------------
+// 生成
+// ---------------------------------------------------------------------------
+
+async function genSchematic(input: { parts?: string[]; nets?: Array<{ name: string; pins: string[] }> }, ctx: ToolContext): Promise<ToolResult> {
+  const client = clientId();
+  const sheetUuid = stableUuid(`sheet/${PROJECT_ID}/1`);
+  const schUuid = stableUuid(`sch/${PROJECT_ID}`);
+  const boardUuid = stableUuid(`board/${PROJECT_ID}`);
+  const sheetKey = `sheet/${PROJECT_ID}/1`;
+  const parts = (input?.parts ?? []).filter((p) => /^C\d+$/i.test(p));
+  const nets = input?.nets ?? [];
+  let wireStats: { wires: number; segments: number; skipped: string[] } = { wires: 0, segments: 0, skipped: [] };
+  const notes: string[] = [];
+
+  const file = new ProjectFile(client, 1700000000000);
+
+  type Placed = { refdes: string; partId: string; symbolUuid: string; footprintUuid?: string; deviceUuid?: string; fpName?: string; name: string; xMm?: number; yMm?: number; pins?: Array<{ number: string; x: number; y: number }> };
+  const placed: Placed[] = [];
+
+  if (parts.length > 0) {
+    // 真实器件：逐个从官方库拉取并生成 SYMBOL 文档
+    for (const [i, code] of parts.entries()) {
+      // 本地库优先：已构建过的器件直接拼接，不联网（官方接口会 403 限流）
+      const local = readLocalPart(code);
+      if (local) {
+        for (const line of local.text.split('\n')) {
+          if (line.trim()) file.appendRaw(line);
+        }
+        const layout0 = (ctx.session.state.design as { layout?: Record<string, { refdes: string; x: number; y: number }> } | null)?.layout ?? {};
+        let slot0 = layout0[code.toUpperCase()];
+        if (!slot0) {
+          const used = new Set(Object.values(layout0).map((l) => l.refdes));
+          const usedSlots = new Set(Object.values(layout0).map((l) => `${l.x},${l.y}`));
+          let n = 1;
+          const prefix = (local.title.slice(0, 3).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'U');
+          while (used.has(`${prefix}${n}`)) n++;
+          let idx = 0; let x = 40; let y = -50;
+          while (usedSlots.has(`${x},${y}`)) { idx++; x = 40 + (idx % 4) * 60; y = -50 - Math.floor(idx / 4) * 60; }
+          slot0 = { refdes: `${prefix}${n}`, x, y };
+          layout0[code.toUpperCase()] = slot0;
+        }
+        ctx.session.state.design = { ...(ctx.session.state.design as object | null ?? {}), layout: layout0 };
+        placed.push({
+          refdes: slot0.refdes,
+          partId: local.partId,
+          symbolUuid: local.symbolUuid,
+          footprintUuid: local.footprintUuid,
+          deviceUuid: local.deviceUuid,
+          fpName: local.package,
+          name: local.title,
+          xMm: slot0.x,
+          yMm: slot0.y,
+          pins: local.pins,
+        });
+        notes.push(`${code}: 来自本地库`);
+        continue;
+      }
+
+      let src;
+      try {
+        src = await fetchPartSource(code, { timeoutMs: 15_000 });
+      } catch (err) {
+        return {
+          ok: false,
+          error: {
+            code: 'PART_FETCH_FAILED',
+            message: `拉取 ${code} 失败：${(err as Error).message}`,
+            fixHint: '确认 C 码有效且网络可达；也可先用 --offline 走缓存快照',
+          },
+        };
+      }
+      if (src.warnings.length) {
+        const byReason: Record<string, number> = {};
+        for (const w of src.warnings) byReason[w.reason] = (byReason[w.reason] ?? 0) + 1;
+        notes.push(`${code}: ${Object.entries(byReason).map(([k, v]) => `${k}×${v}`).join(', ')}`);
+      }
+      const symbolUuid = stableUuid(`symbol/${code}`);
+      // refdes 与摆放位置「分配即固定」：存在 session 里，下次改版复用，
+      // 避免新增器件把已有器件的编号和坐标挤走（那会让"零 diff"失效）。
+      const layout = (ctx.session.state.design as { layout?: Record<string, { refdes: string; x: number; y: number }> } | null)?.layout ?? {};
+      let slot = layout[code.toUpperCase()];
+      if (!slot) {
+        const used = new Set(Object.values(layout).map((l) => l.refdes));
+        const usedSlots = new Set(Object.values(layout).map((l) => `${l.x},${l.y}`));
+        let n = 1;
+        let prefix = src.meta.mpn.slice(0, 3).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'U';
+        while (used.has(`${prefix}${n}`)) n++;
+        // 找一个没被占用的网格位
+        let idx = 0;
+        let x = 40;
+        let y = -50;
+        while (usedSlots.has(`${x},${y}`)) {
+          idx++;
+          x = 40 + (idx % 4) * 60;
+          y = -50 - Math.floor(idx / 4) * 60;
+        }
+        slot = { refdes: `${prefix}${n}`, x, y };
+        layout[code.toUpperCase()] = slot;
+      }
+      const refdes = slot.refdes;
+      ctx.session.state.design = { ...(ctx.session.state.design as object | null ?? {}), layout };
+      let partId = '';
+      file.doc('SYMBOL', symbolUuid, (d) => {
+        const info = emitSymbolFromShape(
+          d,
+          {
+            key: code.toUpperCase(),
+            title: src!.meta.mpn || code,
+            description: src!.meta.package,
+            bbox: src!.symbol.bbox,
+            pins: src!.symbol.pins,
+            rects: src!.symbol.rects,
+            ellipses: src!.symbol.ellipses,
+          },
+          PROJECT_ID,
+        );
+        partId = info.partId;
+      });
+
+      // 封装（内嵌，单位 mil）
+      const footprintUuid = stableUuid(`footprint/${code}`);
+      const fpItems = src.footprint.items;
+      file.doc('FOOTPRINT', footprintUuid, (d) => {
+        emitFootprintFromShape(
+          d,
+          {
+            key: code.toUpperCase(),
+            title: src!.meta.package || code,
+            description: '',
+            origin: {
+              x: src!.footprint.bbox.x + src!.footprint.bbox.width / 2,
+              y: src!.footprint.bbox.y + src!.footprint.bbox.height / 2,
+            },
+            pads: fpItems.filter((x) => x.kind === 'pad'),
+            polys: fpItems.filter((x) => x.kind === 'poly'),
+            tracks: fpItems.filter((x) => x.kind === 'track'),
+            circles: fpItems.filter((x) => x.kind === 'circle'),
+          },
+          PROJECT_ID,
+        );
+      });
+
+      // 器件绑定（图形 + 焊盘 + 参数）
+      const deviceUuid = stableUuid(`device/${code}`);
+      file.doc('DEVICE', deviceUuid, (d) => {
+        emitDevice(d, {
+          key: code.toUpperCase(),
+          title: src!.meta.mpn || code,
+          symbolUuid,
+          footprintUuid,
+          meta: src!.meta,
+        });
+      });
+
+      placed.push({ refdes, partId, symbolUuid, footprintUuid, deviceUuid, fpName: src.meta.package, name: src.meta.mpn || code, pins: src.symbol.pins.map((pin) => ({ number: pin.number, x: pin.x, y: pin.y })) });
+    }
+  } else {
+    // 无 parts 时的最小示例（不是真实器件，仅用于跑通链路）
+    const ledUuid = stableUuid(`symbol/${LED.key}`);
+    let partId = '';
+    file.doc('SYMBOL', ledUuid, (d) => {
+      partId = emitSymbol(d, LED, ledUuid, PROJECT_ID).partId;
+    });
+    placed.push({ refdes: 'D1', partId, symbolUuid: ledUuid, name: LED.title });
+    notes.push('未指定 parts，使用内置示例器件（非真实料号）');
+  }
+
+  file.doc('SCH_PAGE', sheetUuid, (d) => {
+    d.meta({ schematic: schUuid, title: 'Page 1', source: '', zIndex: 0 });
+    d.canvas({ originX: 0, originY: 0 });
+    placed.forEach((p) => {
+      const slot = (ctx.session.state.design as { layout?: Record<string, { refdes: string; x: number; y: number }> } | null)?.layout;
+      const pos = slot ? Object.values(slot).find((s) => s.refdes === p.refdes) : undefined;
+      const x = pos?.x ?? 40;
+      const y = pos?.y ?? -50;
+      emitComponent(d, sheetKey, p.partId, p.symbolUuid, p.name, { refdes: p.refdes, x, y }, {
+        footprintName: p.fpName,
+        ...(p.footprintUuid ? { footprintUuid: p.footprintUuid } : {}),
+        ...(p.deviceUuid ? { deviceUuid: p.deviceUuid } : {}),
+      });
+    });
+
+    // 连线：把模型给出的网络方案画成 WIRE + LINE + NET 标签
+    if (nets && nets.length > 0) {
+      const wireNets: Array<{ name: string; pins: Array<{ ref: string; x: number; y: number }> }> = [];
+      for (const n of nets) {
+        const pins: Array<{ ref: string; x: number; y: number }> = [];
+        for (const ref of n.pins) {
+          const [rd, pinNo] = ref.split('.');
+          const comp = placed.find((pp) => pp.refdes === rd);
+          if (!comp || !comp.pins) continue;
+          const pin = comp.pins.find((x2) => x2.number === pinNo);
+          if (!pin) continue;
+          const abs = absolutePin(
+            { refdes: comp.refdes, xUnit: mmToUnit(comp.xMm ?? 40), yUnit: mmToUnit(comp.yMm ?? -50) },
+            pin,
+          );
+          pins.push({ ref: abs.ref, x: abs.x, y: abs.y });
+        }
+        if (pins.length >= 2) wireNets.push({ name: n.name, pins });
+      }
+      const wr = emitWiring(d, sheetKey, wireNets);
+      wireStats = { wires: wr.wires, segments: wr.segments, skipped: wr.skipped };
+    }
+  });
+  file.doc('SCH', schUuid, (d) => d.meta({ board: boardUuid, title: 'Schematic', source: '', zIndex: 0 }));
+  file.doc('BOARD', boardUuid, (d) => d.meta({ title: 'Board', zIndex: 0 }));
+
+  const path = join(outDir(ctx), 'proj.eprj3');
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, file.text(), 'utf-8');
+  // 保留 layout，供下次改版复用（这是"零 diff"的前提）
+  const prevLayout =
+    (ctx.session.state.design as { layout?: Record<string, { refdes: string; x: number; y: number }> } | null)?.layout ?? {};
+  ctx.session.state.design = {
+    sheet: sheetUuid,
+    components: placed.map((p) => p.refdes),
+    layout: prevLayout,
+  };
+  const rev = ctx.session.bumpRevision('gen:原理图', ['build/proj.eprj3']);
+
+  return {
+    ok: true,
+    data: {
+      path,
+      records: file.lineCount,
+      bytes: Buffer.byteLength(file.text()),
+      components: placed.length,
+      partCount: parts.length,
+      wiring: wireStats,
+      notes,
+      rev,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 校验
+// ---------------------------------------------------------------------------
+
+async function verifyTool(input: { layers?: string[] }, ctx: ToolContext): Promise<ToolResult> {
+  const path = join(ctx.session.state.projectDir, 'build', 'proj.eprj3');
+  if (!existsSync(path)) {
+    return {
+      ok: false,
+      error: {
+        code: 'ARTIFACT_MISSING',
+        message: '尚未生成 build/proj.eprj3，无法校验',
+        fixHint: '先调用 wish_gen_schematic 生成原理图',
+      },
+    };
+  }
+  const report = validateSourceFile(path);
+  const schemaOk = report.ok && report.summary.warning === 0;
+
+  const layers = [
+    {
+      id: 'schema',
+      status: schemaOk ? 'pass' : 'fail',
+      summary: `error=${report.summary.error} warning=${report.summary.warning}`,
+      diagnostics: report.diagnostics,
+    },
+    (() => {
+      try {
+        const nl = buildNetlist(readFileSync(path, 'utf-8'));
+        const diags = runErc(nl);
+        const sum = ercSummary(diags, nl);
+        return {
+          id: 'erc',
+          status: sum.errors > 0 ? 'fail' : sum.warnings > 0 ? 'warn' : 'pass',
+          summary: `${sum.errors} error / ${sum.warnings} warning / ${sum.nets} 网络 / ${sum.pins} 引脚`,
+          diagnostics: diags,
+        };
+      } catch (err) {
+        return {
+          id: 'erc',
+          status: 'fail' as const,
+          summary: `网表推导失败：${(err as Error).message}`,
+          diagnostics: [],
+        };
+      }
+    })(),
+    { id: 'sch', status: 'skip', summary: '检查器未实现', diagnostics: [] },
+    (() => {
+      const pcbPath = join(ctx.session.state.projectDir, 'build', 'proj.pcb.eprj3');
+      if (!existsSync(pcbPath)) {
+        return { id: 'pcb', status: 'skip' as const, summary: '尚未生成 PCB（wish_gen_pcb）', diagnostics: [] };
+      }
+      try {
+        const txt = readFileSync(pcbPath, 'utf-8');
+        const { diagnostics, geometry } = runDrc(txt);
+        const errors = diagnostics.filter((x) => x.severity === 'error').length;
+        const warns = diagnostics.filter((x) => x.severity === 'warning').length;
+        return {
+          id: 'pcb',
+          status: errors > 0 ? ('fail' as const) : warns > 0 ? ('warn' as const) : ('pass' as const),
+          summary: `${geometry.pads.length} 焊盘 / ${geometry.lines.length} 走线 / ${errors} error / ${warns} warning`,
+          diagnostics,
+        };
+      } catch (err) {
+        return { id: 'pcb', status: 'fail' as const, summary: `DRC 失败：${(err as Error).message}`, diagnostics: [] };
+      }
+    })(),
+    (() => {
+      const pcbPath = join(ctx.session.state.projectDir, 'build', 'proj.pcb.eprj3');
+      if (!existsSync(pcbPath)) {
+        return { id: 'fab', status: 'skip' as const, summary: '尚未生成 PCB', diagnostics: [] };
+      }
+      try {
+        const table = loadDfmTable('cn');
+        if (!table) {
+          return { id: 'fab', status: 'skip' as const, summary: '规则表缺失（rules/dfm-jlc-cn.yaml）', diagnostics: [] };
+        }
+        const txt = readFileSync(pcbPath, 'utf-8');
+        const { diagnostics, checked, skipped } = runDfm(contextFromPcb(txt), table);
+        const errors = diagnostics.filter((x) => x.severity === 'error').length;
+        return {
+          id: 'fab',
+          status: errors > 0 ? ('fail' as const) : ('pass' as const),
+          summary: `DFM 按 ${table.site} 站表检查 ${checked.length} 条 / 跳过 ${skipped.length} 条 / ${errors} error`,
+          diagnostics,
+        };
+      } catch (err) {
+        return { id: 'fab', status: 'fail' as const, summary: `DFM 失败：${(err as Error).message}`, diagnostics: [] };
+      }
+    })(),
+    { id: 'metrics', status: 'skip', summary: '检查器未实现', diagnostics: [] },
+  ];
+
+  const filtered = input.layers ? layers.filter((l) => input.layers!.includes(l.id)) : layers;
+  const failed = filtered.filter((l) => l.status === 'fail');
+
+  return {
+    ok: failed.length === 0,
+    data: { layers: filtered, allPass: failed.length === 0 },
+    diagnostics: report.diagnostics,
+    ...(failed.length
+      ? { error: { code: 'VERIFY_FAILED', message: `${failed.length} 层未通过` } }
+      : {}),
+  } as ToolResult;
+}
+
+// ---------------------------------------------------------------------------
+// 吸收人工改动（ticket diff）
+// ---------------------------------------------------------------------------
+
+async function absorbTool(input: { path: string }, ctx: ToolContext): Promise<ToolResult> {
+  const prev = join(ctx.session.state.projectDir, 'build', 'proj.eprj3');
+  let oldText = '';
+  try {
+    oldText = readFileSync(prev, 'utf-8');
+  } catch {
+    oldText = '';
+  }
+  const newText = readFileSync(input.path, 'utf-8');
+
+  const index = (text: string) => {
+    const m = new Map<string, { ticket: number; hash: string }>();
+    for (const rec of parseRecords(text)) {
+      const key = `${rec.head.type}/${rec.head.id ?? '(singleton)'}`;
+      const hash = createHash('sha1').update(JSON.stringify(rec.payload)).digest('hex').slice(0, 12);
+      const prevRec = m.get(key);
+      if (!prevRec || rec.head.ticket >= prevRec.ticket) m.set(key, { ticket: rec.head.ticket, hash });
+    }
+    return m;
+  };
+
+  const a = index(oldText);
+  const b = index(newText);
+  const added = [...b.keys()].filter((k) => !a.has(k));
+  const removed = [...a.keys()].filter((k) => !b.has(k));
+  const changed = [...b.keys()].filter((k) => {
+    const o = a.get(k);
+    return o && (b.get(k)!.ticket > o.ticket || b.get(k)!.hash !== o.hash);
+  });
+
+  // 人工改动一律转 soft lock，后续改版不覆盖
+  const lockPrefix = `user-${Date.now()}`;
+  let i = 0;
+  for (const key of [...added, ...changed]) {
+    ctx.session.state.locks.push({ id: `${lockPrefix}-${i++}`, text: `人工改动：${key}`, strength: 'soft', source: 'user' });
+  }
+
+  return { ok: true, data: { added: added.length, removed: removed.length, changed: changed.length, lockedAs: 'soft', rev: ctx.session.bumpRevision('absorb:吸收人工改动', []) } };
+}
+
+// ---------------------------------------------------------------------------
+// 导出
+// ---------------------------------------------------------------------------
+
+async function exportTool(_input: unknown, ctx: ToolContext): Promise<ToolResult> {
+  const dir = outDir(ctx);
+  const proj = join(dir, 'proj.eprj3');
+  const report = validateSourceFile(proj);
+
+  const artifacts = [
+    { path: 'proj.eprj3', kind: 'eda-project' as const },
+  ].map((a) => {
+    const buf = readFileSync(join(dir, a.path));
+    return {
+      path: a.path,
+      kind: a.kind,
+      sha256: sha256File(buf),
+      bytes: buf.length,
+      verified: [{ checker: 'schema', ok: report.ok && report.summary.warning === 0 }],
+    };
+  });
+
+  const manifest = {
+    generator: { name: 'wish', version: '0.1.0' },
+    artifacts,
+    checks: { schemaOk: report.ok, error: report.summary.error, warning: report.summary.warning },
+    reproduce: `wish run --project ${ctx.session.state.projectDir}`,
+    environment: { node: process.version },
+    generatedAt: new Date().toISOString(),
+  };
+
+  // 额外产出：嘉立创EDA 专业版能导入的工程归档（.epro2 = zip(project2.json + .epru)）
+  try {
+    // 导入前自检：把"编辑器能不能认"的硬约束跑一遍
+    const pre = precheckForImport(readFileSync(proj, 'utf-8'));
+    if (!pre.ok) {
+      const fatals = pre.issues.filter((i) => i.level === 'fatal');
+      ctx.session.log(`[export] ⚠ 导入前自检未通过（${fatals.length} 项致命）：`);
+      for (const i of fatals.slice(0, 5)) ctx.session.log(`  ✘ [${i.code}] ${i.message}`);
+      diagnostics.push(
+        ...fatals.map((i) => ({
+          code: i.code,
+          severity: 'error' as const,
+          ruleId: 'kernel/precheck',
+          message: i.message,
+          ...(i.hint ? { fixHint: i.hint } : {}),
+        })),
+      );
+    } else {
+      ctx.session.log(
+        `[export] ✔ 导入前自检通过（${pre.stats.documents} 文档 / ${pre.stats.components} 元件 / 0 悬空引用）`,
+      );
+    }
+
+    const title = `wish-${basename(ctx.session.state.projectDir)}`;
+    const epro2 = writeEpro2(join(dir, `${title}.epro2`), {
+      title,
+      epru: readFileSync(proj, 'utf-8'),
+      introduction: '由 wish agent 生成',
+      description: 'SYMBOL + FOOTPRINT + DEVICE 已内嵌，可直接在专业版打开',
+    });
+    const buf = readFileSync(join(dir, `${title}.epro2`));
+    artifacts.push({
+      path: `${title}.epro2`,
+      kind: 'eda-project',
+      sha256: sha256File(buf),
+      bytes: buf.length,
+      verified: [{ checker: 'zip-structure', ok: epro2.entries.includes('project2.json') && epro2.entries.some((e) => e.endsWith('.epru')) }],
+    });
+    manifest.artifacts = artifacts;
+  } catch (err) {
+    ctx.session.log(`[export] epro2 打包失败：${(err as Error).message}`);
+  }
+  writeFileSync(join(dir, 'MANIFEST.json'), JSON.stringify(manifest, null, 2), 'utf-8');
+  writeFileSync(
+    join(dir, 'verify.json'),
+    JSON.stringify({ layers: [{ id: 'schema', ok: report.ok, summary: report.summary }], diagnostics: report.diagnostics }, null, 2),
+    'utf-8',
+  );
+
+  ctx.session.state.artifacts = artifacts;
+  ctx.session.bumpRevision('export', artifacts.map((a) => a.path));
+
+  return { ok: true, data: { artifacts, manifestPath: join(dir, 'MANIFEST.json') } };
+}
+
+// ---------------------------------------------------------------------------
+// 增量改版
+// ---------------------------------------------------------------------------
+
+async function changeTool(
+  input: { request: string; parts?: string[] },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  const projPath = join(ctx.session.state.projectDir, 'build', 'proj.eprj3');
+  if (!existsSync(projPath)) {
+    return {
+      ok: false,
+      error: {
+        code: 'ARTIFACT_MISSING',
+        message: '尚未生成 build/proj.eprj3，无法建立变更基线',
+        fixHint: '先调用 wish_gen_schematic',
+      },
+    };
+  }
+
+  const baseline = fingerprint(readFileSync(projPath, 'utf-8'));
+
+  // 与 hard 锁定约束求交：请求里提到被锁定的内容就拒绝
+  const locksTouched = ctx.session.state.locks
+    .filter((l) => l.strength === 'hard')
+    .filter((l) => input.request.includes(l.text.replace(/[，。].*$/, '').slice(0, 8)))
+    .map((l) => l.id);
+
+  const planId = `chg-${Date.now().toString(36)}`;
+  const plan = {
+    id: planId,
+    createdAt: new Date().toISOString(),
+    request: input.request,
+    parts: (input.parts ?? []).filter((p) => /^C\d+$/i.test(p)),
+    locksTouched,
+    baselineRev: ctx.session.currentRev,
+    baseline,
+  };
+  savePlan(ctx.session.state.projectDir, plan);
+
+  if (locksTouched.length > 0) {
+    const texts = ctx.session.state.locks.filter((l) => locksTouched.includes(l.id)).map((l) => `${l.id}(${l.text})`);
+    return {
+      ok: false,
+      error: {
+        code: 'LOCK_VIOLATION',
+        message: `变更触碰了 hard 锁定约束：${texts.join('; ')}`,
+        fixHint: '先显式解锁该约束再提交变更',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      planId,
+      request: input.request,
+      parts: plan.parts,
+      baselineAtoms: Object.keys(baseline).length,
+      baselineRev: plan.baselineRev,
+      note: '计划已保存；调用 wish_apply_change 执行并对比改动范围',
+    },
+  };
+}
+
+async function applyChangeTool(input: { planId: string }, ctx: ToolContext): Promise<ToolResult> {
+  const plan = loadPlan(ctx.session.state.projectDir, input.planId);
+  if (!plan) {
+    return { ok: false, error: { code: 'PLAN_NOT_FOUND', message: `找不到变更计划 ${input.planId}` } };
+  }
+  if (plan.parts.length === 0) {
+    return {
+      ok: false,
+      error: {
+        code: 'PLAN_EMPTY',
+        message: '该变更计划没有目标器件清单，无法重生成',
+        fixHint: '创建计划时传 parts，例如 wish_change({ request, parts: ["C8734"] })',
+      },
+    };
+  }
+
+  const gen = await genSchematic({ parts: plan.parts }, ctx);
+  if (!gen.ok) return gen;
+
+  const projPath = join(ctx.session.state.projectDir, 'build', 'proj.eprj3');
+  const after = fingerprint(readFileSync(projPath, 'utf-8'));
+  const diff = compareFingerprints(plan.baseline, after);
+
+  const changedKeys = [...diff.added, ...diff.changed, ...diff.removed].slice(0, 20);
+
+  return {
+    ok: true,
+    data: {
+      planId: plan.id,
+      rev: ctx.session.currentRev,
+      unchanged: diff.unchanged.length,
+      changed: diff.changed.length,
+      added: diff.added.length,
+      removed: diff.removed.length,
+      changedKeys,
+      // 未受影响区域的判定：所有"没被删掉"的旧图元，若内容一致即视为未受影响
+      zeroDiffOnUntouched: diff.changed.length === 0,
+      baselineAtoms: Object.keys(plan.baseline).length,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 注册
+// ---------------------------------------------------------------------------
+
+const empty: Record<string, never> = {};
+
+export function createRegistry(): ToolRegistry {
+  const reg = new ToolRegistry();
+
+  // ----- A 路径：直接驱动嘉立创EDA 编辑器（模型可自主编排这几步） -----
+  reg.register({
+    name: 'eda_project',
+    title: '打开工程上下文',
+    description:
+      '在嘉立创EDA 编辑器里准备工程与原理图图页，返回 projectId/schematicName/pageName。后续 eda_place/eda_wiring 都依赖这个上下文。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        boardName: { type: 'string', description: '板名，默认 BoardWish' },
+        purpose: { type: 'string', description: '这块板要做什么（仅用于记录）' },
+        fresh: { type: 'boolean', description: '是否用全新板名隔离图面（避免与历史内容叠加），默认 false' },
+      },
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { boardName?: string; purpose?: string; fresh?: boolean }, ctx: ToolContext) => edaProject(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_check',
+    title: '自查',
+    description:
+      '原理图 DRC + 元件重叠 + intent 对比：核对你声明的网络表与实际画的网络是否一致。连线后必查。',
+    inputSchema: { type: 'object', properties: {} },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: unknown, ctx: ToolContext) => edaCheck(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_search',
+    title: '搜索器件',
+    description:
+      '按关键词在官方综合库搜索器件，返回真实 C 码。放元件前必须先搜，不要凭记忆编 C 码。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        keyword: { type: 'string', description: '关键词，如 LDO 3.3V / MLCC 100nF 0603 / MCU / 具体型号' },
+        limit: { type: 'number', description: '返回条数，默认 12' },
+      },
+      required: ['keyword'],
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { keyword: string; limit?: number }, ctx: ToolContext) => edaSearch(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_place',
+    title: '放置元件',
+    description:
+      '按 LCSC C 码从官方综合库取器件并放到画布上，自动写入位号，返回真实引脚（编号/名称/坐标/朝向）。必须先 eda_project。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lcsc: { type: 'string', description: 'C 码，如 C5446' },
+        x: { type: 'number', description: '画布 X（0.01inch），默认 120' },
+        y: { type: 'number', description: '画布 Y，默认 520' },
+        designator: { type: 'string', description: '指定位号，如 U1；不填则自动编号' },
+        showName: { type: 'boolean', description: '是否显示器件名（默认隐藏，避免长名字堆叠）' },
+      },
+      required: ['lcsc'],
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (
+      i: { lcsc: string; x?: number; y?: number; designator?: string; showName?: boolean },
+      ctx: ToolContext,
+    ) => edaPlace(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_wiring',
+    title: '连线',
+    description:
+      '按网络表连线：每个引脚出 20 单位短线并在末端放网络标签（同名自动连通）。引脚用 "位号.引脚号" 引用，如 U1.1。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nets: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { name: { type: 'string' }, pins: { type: 'array', items: { type: 'string' } } },
+            required: ['name', 'pins'],
+          },
+          description: '网络列表',
+        },
+        powerSymbols: { type: 'boolean', description: '是否给电源/地额外放符号，默认 true' },
+      },
+    },
+    idempotent: false,
+    implemented: true,
+    // 刻意不设 required：模型偶尔会把参数包成转义字符串或 __raw，
+    // 由 handler 里的 coerceNets 做宽松解析，schema 层不要提前拦。
+    handler: async (i: unknown, ctx: ToolContext) => edaWiring(i as never, ctx),
+  });
+
+  reg.register({
+    name: 'eda_inspect',
+    title: '回读图面',
+    description: '回读当前原理图里的元件位号、导线组数、网络名，用于确认操作真的生效',
+    inputSchema: { type: 'object', properties: {} },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: unknown, ctx: ToolContext) => edaInspect(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_snapshot',
+    title: '导出原理图 PNG',
+    description: '把当前原理图导出成 PNG 存到工程目录，用于目视检查布局是否重叠',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对工程目录的路径，默认 build/schematic.png' },
+        width: { type: 'number', description: '像素宽，默认 1600' },
+      },
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { path?: string; width?: number }, ctx: ToolContext) => edaSnapshot(i, ctx),
+  });
+
+  reg.register({
+    name: 'wish_spec_new',
+    title: '生成规格',
+    description: '接收结构化规格（LLM 产出或用户直接给出），并记录为当前工程的需求基线',
+    inputSchema: { type: 'object', properties: { spec: { type: 'object' } } },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { spec?: unknown }) => specNew(i),
+  });
+
+  reg.register({
+    name: 'wish_spec_validate',
+    title: '校验规格',
+    description: '检查规格的可度量性（指标必须有容差、推断值必须给依据）',
+    inputSchema: { type: 'object', properties: { spec: { type: 'object' } }, required: ['spec'] },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { spec: unknown }) => specValidate(i),
+  });
+
+  reg.register({
+    name: 'wish_select',
+    title: '器件选型',
+    description: '硬约束剪枝 → 兼容性判定 → 帕累托前沿，输出三档方案与被淘汰理由',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slot: { type: 'string' },
+        candidates: { type: 'array', items: { type: 'object' } },
+        requirement: { type: 'object' },
+      },
+      required: ['slot', 'candidates', 'requirement'],
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { slot: string; candidates: PartCandidate[]; requirement: SlotRequirement }) => selectTool(i),
+  });
+
+  reg.register({
+    name: 'wish_select_reweight',
+    title: '重算选型',
+    description: '在已选候选集上按新权重重算（不重新生成设计）',
+    inputSchema: { type: 'object', properties: { slot: { type: 'string' } }, required: ['slot'] },
+    idempotent: true,
+    implemented: false,
+    handler: async () => ({ ok: true, data: null }),
+  });
+
+  reg.register({
+    name: 'wish_gen_schematic',
+    title: '生成原理图',
+    description: '把设计编译成 eprj3 原理图图元；给 parts 时从嘉立创官方库拉取真实符号',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        parts: { type: 'array', items: { type: 'string' }, description: 'C 码列表，如 ["C8734"]' },
+        nets: {
+          type: 'array',
+          items: { type: 'object' },
+          description: '网络方案 [{name, pins:["U1.1","C1.2"]}]；给了才画连线',
+        },
+      },
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: unknown, ctx) => genSchematic(i, ctx),
+  });
+
+  reg.register({
+    name: 'wish_gen_pcb',
+    title: '生成 PCB',
+    description: '从原理图内嵌封装摊板：板框 + 层定义 + 焊盘 + 网格布局',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        widthMm: { type: 'number' },
+        heightMm: { type: 'number' },
+        columns: { type: 'number' },
+      },
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { widthMm?: number; heightMm?: number; columns?: number }, ctx) => generatePcb(ctx, i),
+  });
+
+  reg.register({
+    name: 'wish_verify',
+    title: '校验设计',
+    description: '六层门禁：schema / erc / sch / pcb / fab / metrics',
+    inputSchema: { type: 'object', properties: { layers: { type: 'array', items: { type: 'string' } } } },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { layers?: string[] }, ctx) => verifyTool(i, ctx),
+  });
+
+  reg.register({
+    name: 'wish_change',
+    title: '增量改版',
+    description: '记录变更意图与基线指纹，与 hard 锁定约束求交，产出可执行的变更计划',
+    inputSchema: {
+      type: 'object',
+      properties: { request: { type: 'string' }, parts: { type: 'array', items: { type: 'string' } } },
+      required: ['request'],
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { request: string; parts?: string[] }, ctx) => changeTool(i, ctx),
+  });
+
+  reg.register({
+    name: 'wish_apply_change',
+    title: '应用改版',
+    description: '执行变更计划并对比改动范围，判定未受影响区域是否零变化',
+    inputSchema: { type: 'object', properties: { planId: { type: 'string' } }, required: ['planId'] },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { planId: string }, ctx) => applyChangeTool(i, ctx),
+  });
+
+  reg.register({
+    name: 'wish_absorb',
+    title: '吸收人工改动',
+    description: '用 ticket 差异定位用户在 EDA 里的手改，并转为 soft lock',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { path: string }, ctx) => absorbTool(i, ctx),
+  });
+
+  reg.register({
+    name: 'wish_export',
+    title: '导出产物',
+    description: '写出产物包与 MANIFEST（含 SHA256 与复现命令）',
+    inputSchema: { type: 'object', properties: {} },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: unknown, ctx) => exportTool(i, ctx),
+  });
+
+  reg.register({
+    name: 'wish_render',
+    title: '渲染预览',
+    description: '把原理图/PCB 渲染成 SVG',
+    inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['sch', 'pcb'] } }, required: ['kind'] },
+    idempotent: true,
+    implemented: false,
+    handler: async () => ({ ok: true, data: null }),
+  });
+
+  return reg;
+}
+
+export type { ProductSpec };
+export { empty };

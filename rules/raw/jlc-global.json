@@ -1,0 +1,533 @@
+{
+  "url": "https://jlcpcb.com/capabilities/pcb-capabilities",
+  "fetchedAt": "2026-12-04T17:54:26.365Z",
+  "rows": [
+    {
+      "cells": [
+        "Features",
+        "Capability",
+        "Description",
+        "Patterns"
+      ]
+    },
+    {
+      "cells": [
+        "Layer count",
+        "1-32 Layers",
+        "The number of copper layers in the PCB"
+      ]
+    },
+    {
+      "cells": [
+        "Controlled Impedance",
+        "4/6/8/10/12/14/16/18/20/.../32 layers",
+        "User Guide to the JLCPCB Impedance Calculator JLCPCB Impedance Calculator"
+      ]
+    },
+    {
+      "cells": [
+        "Impedance Tolerance",
+        "±10%",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Material",
+        "FR-4",
+        "Grade A laminates from suppliers including Nan Ya, KB, Shengyi and etc."
+      ]
+    },
+    {
+      "cells": [
+        "HDI",
+        "Currently support (1-step / 2-step / 3-step) ① Blind Via Diameter: 0.075mm-0.15 mm (fabricated by laser drilling and copper-filled electroplating process) ② Buried Via Diameter: - Standard range: 0.15 mm – 0.55 mm (fabricated by mechanical drilling with Epoxy Filled & Capped) - Extreme capability: Minimum buried via down to 0.10 mm, applicable only when the dielectric thickness penetrated by mechanical buried via ≤ 1.0 mm. ③ Minimum trace width / space: 3 mil / 3 mil; Extreme capability: 2.7 mil / 2.7 mil. ④ Minimum dimension: 5 × 5 mm; Maximum dimension: 576 × 469 mm. ⑤ HDI base material: Nan Ya NP-175F TG170/Shengyi S1000-2M TG170. For more details, please refer to HDI PCB capabilities FAQ"
+      ]
+    },
+    {
+      "cells": [
+        "Aluminum-Core",
+        "1-layer Aluminum-core PCBs"
+      ]
+    },
+    {
+      "cells": [
+        "Copper-Core",
+        "1-layer copper-core PCBs with direct heatsink contacts to core (≥ 1 × 1 mm)"
+      ]
+    },
+    {
+      "cells": [
+        "RF PCB",
+        "1 oz copper, 2-layer RF PCBs with Rogers and PTFE cores"
+      ]
+    },
+    {
+      "cells": [
+        "FR-4 Dielectric Constants",
+        "4.5 (2-Layer PCB)",
+        "7628 Prepreg 4.4 3313 Perpreg 4.1 2116 Perpreg 4.16"
+      ]
+    },
+    {
+      "cells": [
+        "Maximum Dimensions",
+        "FR4(1-layer): 606 × 510 mm FR4(2-layer): 670 × 600 mm FR4(4-layer): 663 × 593 mm FR4(6-layer and above): 656 × 586 mm Rogers / PTFE Teflon PCB: 590 × 438 mm Aluminum PCB: 602 × 506 mm Copper PCB: 480 × 286 mm",
+        "These limits apply to PCBs with thickness ≥ 0.8 mm. The thinner FR4 PCBs are 599 × 497 mm maximum. 2-layer FR4 PCBs can reach a maximum size of 1020 × 600 mm. 4-layer FR4 PCBs can reach a maximum size of 1016 × 596 mm."
+      ]
+    },
+    {
+      "cells": [
+        "Minimum Dimensions",
+        "FR4/Rogers/PTFE: 3 × 3 mm Castellated / Plated Edges: 10 × 10 mm Aluminum/Copper PCB: 5 × 5 mm",
+        "These limits apply to PCBs with thickness ≥ 0.6 mm. Manual review required for thinner PCBs. Panelization is recommended for small-sized boards."
+      ]
+    },
+    {
+      "cells": [
+        "Dimension Tolerance",
+        "±0.1mm",
+        "±0.1mm(Precision) and ±0.2mm(Regular) for CNC routing, and ±0.4mm for V-scoring"
+      ]
+    },
+    {
+      "cells": [
+        "Thickness",
+        "0.4 – 4.5 mm",
+        "Thickness for FR4 are: 0.4/0.6/0.8/1.0/1.2/1.6/2.0 mm (2.5 mm and above are for 12+ layer PCBs only)"
+      ]
+    },
+    {
+      "cells": [
+        "Thickness Tolerance (Thickness≥1.0mm)",
+        "± 10%",
+        "e.g. For the 1.6mm board thickness, the finished board thickness ranges from 1.44mm(T-1.6×10%) to 1.76mm(T+1.6×10%)"
+      ]
+    },
+    {
+      "cells": [
+        "Thickness Tolerance (Thickness",
+        "± 0.1mm",
+        "e.g. For the 0.8mm board thickness, the finished board thickness ranges from 0.7mm(T-0.1) to 0.9mm(T+0.1)."
+      ]
+    },
+    {
+      "cells": [
+        "Finished Outer Layer Copper",
+        "2-layer: 1 oz / 2 oz / 2.5 oz / 3.5 oz / 4.5oz Multi-layer: 1 oz / 2 oz",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Finished Inner Layer Copper",
+        "0.5 oz / 1 oz / 2 oz",
+        "Finished copper weight of inner layer is 0.5oz by default."
+      ]
+    },
+    {
+      "cells": [
+        "Soldermask",
+        "Green, Purple, Red, Yellow, Blue, White, and Black.",
+        "We use LPI (Liquid Photo Imageable) solder mask. This is the most common type of mask used today. Heat-cured ink soldermask is usually found on low-cost, single-sided PCBs."
+      ]
+    },
+    {
+      "cells": [
+        "Surface Finish",
+        "HASL (leaded / lead-free), ENlG, OSP (Single-sided FR-4, FPC, and aluminum PCBs are currently not supported for OSP)",
+        "Aluminum PCBs: HASL only; FR-4/HDI boards with 6 or more layers, boards with a thickness ≤ 0.4 mm, high-frequency boards, copper-based PCBs, and FPCs do not support HASL."
+      ]
+    },
+    {
+      "cells": [
+        "Features",
+        "Capability",
+        "Description",
+        "Patterns"
+      ]
+    },
+    {
+      "cells": [
+        "Drill Diameter",
+        "1-layer: 0.3 – 6.3 mm 2-layer: 0.15 – 6.3 mm (0.1mm microvias only available for board thickness ≤1mm; ENIG/OSP surface finish required) Multilayer: 0.15 – 6.3 mm (0.1mm microvias only available for board thickness ≤1mm; ENIG/OSP surface finish required)",
+        "Holes with diameter ≥ 6.3 mm are CNC routed from a smaller drilled hole. Min. drill diameter for 2- or more-layer PCBs is 0.1 mm (more costly!) Min. drill diameter for aluminum-core PCBs is 0.65 mm Min. drill diameter for copper-core PCBs is 1.0 mm Countersink Hole, Blind Slots, and Backdrill processes are now available."
+      ]
+    },
+    {
+      "cells": [
+        "Hole size Tolerance",
+        "Through-holes: +0.13 / -0.08 mm Press-fit holes：±0.05 mm (Finished hole size: 0.55-2.0mm. Multilayer ENIG boards and circular holes only. Mention the specific holes in PCB Remark)",
+        "e.g. for the 0.6mm hole size, the finished hole size between 0.52mm to 0.73mm is acceptable. To avoid soldermask or tin stuck in the hole, recommended PTH size≥0.5mm."
+      ]
+    },
+    {
+      "cells": [
+        "Average Hole Plating Thickness",
+        "18μm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Hole Position Tolerance",
+        "±0.075 mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Min. Via hole size/diameter",
+        "0.15/0.25mm (0.1mm/0.2mm only available for board thickness ≤1mm; ENIG/OSP surface finish required)",
+        "1-layer (NPTH only): 0.3 mm hole size / 0.5 mm via diameter 2-layer: 0.15mm hole size / 0.25mm via diameter (0.1mm hole size / 0.2mm via diameter only available for board thickness ≤1mm; ENIG/OSP surface finish required) Multilayer: 0.15 mm hole size / 0.25 mm via diameter (0.1mm hole size / 0.2mm via diameter only available for board thickness ≤1mm; ENIG/OSP surface finish required) ① Via diameter should be 0.1mm(0.15mm preferred) larger than Via hole size. ② Preferred Min. Via hole size: 0.2mm ③ 0.1mm or 0.15mm hole size with any size via diameter, and 0.2mm or 0.25mm hole size with via diameter less than 0.45mm, will cost more. Please select corresponding via size option when placing order."
+      ]
+    },
+    {
+      "cells": [
+        "Min. Non-plated holes",
+        "0.50mm",
+        "Please draw NPTHs in the mechanical layer or keep out layer."
+      ]
+    },
+    {
+      "cells": [
+        "Min. Plated Slots Width",
+        "2-layer: 0.5mm Multi-layer: 0.35mm",
+        "The minimum plated slot width is 0.5mm, which is drawn with a pad. The length of the slot should be at least 2 times of the width."
+      ]
+    },
+    {
+      "cells": [
+        "Min. Non-Plated Slots",
+        "1.0mm",
+        "The minimum Non-Plated Slot Width is 1.0mm, please draw the slot outline in the mechanical layer(GM1 or GKO)"
+      ]
+    },
+    {
+      "cells": [
+        "Slot Hole size Tolerance",
+        "Plated: +0.13 / -0.08 mm Non-plated: ±0.2mm",
+        "Plated slot is made by drill tools. Non-plated slot is made by CNC."
+      ]
+    },
+    {
+      "cells": [
+        "Via Hole-to-Hole Spacing",
+        "0.2mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Pad Hole-to-Hole Spacing",
+        "0.45mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Min. Castellated Holes",
+        "0.5mm",
+        "Castellated holes are metalized half-holes on PCB edges, commonly used on daughter boards to be soldered onto carrier PCBs. ① Hole diameter (Φ): ≥ 0.5 mm ② Hole to board edge (L): ≥ 1 mm ③ Hole to hole (D): ≥ 0.5 mm ④ Min. PCB size：10 × 10 mm ⑤ Min. PCB thickness: 0.6 mm"
+      ]
+    },
+    {
+      "cells": [
+        "Plated Edges",
+        "10 x 10mm",
+        "Plated edges are copper-plated and ENIG treated. HASL is not supported. ① Min. PCB size: 10 × 10 mm ② Min. PCB thickness: 0.6 mm ③ At least 3 breaks (more for larger PCBs) in the edge plating are required for support tab connections"
+      ]
+    },
+    {
+      "cells": [
+        "Blind Slot",
+        "",
+        "① Blind slot width (W): ≥1.0mm ② Blind slot depth (D): ≥0.2mm ③ Blind slot annular width (A): ≥0.3mm (The pad width of PTH blind slots) ④ Safety distance (S): ≥0.2mm (The distance from NPTH blind slots to pad/traces/copper plane) ⑤ Blind slot remaining thickness (R): ≥0.2mm (The distance from the bottom of the blind slot to the nearest inner copper layer/surface substrate) ⑥ Supports 2-32-layer FR4 boards with a thickness of ≥0.8mm"
+      ]
+    },
+    {
+      "cells": [
+        "Backdrill",
+        "",
+        "Backdrill uses a secondary drilling process to control the depth of the hole, removing excess copper from the other layers of the via, thereby reducing its interference with the signal. ①Supports 4-32-layer FR4 boards with a thickness of ≥0.8mm ②Through-Hole Diaemter(D): 0.2-0.5mm(Epoxy filled after backdrilling) ③Backdrill Diameter(W): typically 0.2mm larger than through-hole diameter ④Backdrill Depth(L):layers with backdrilling, customizable ⑤Dielectric Thickness(T): ≥0.15mm(from bottom of backdrill to the adjacent inner copper layer) ⑥Safety Distance(S): ≥0.2mm(edge to pad/trace/copper safety distance)"
+      ]
+    },
+    {
+      "cells": [
+        "Rectangular Holes / Slots",
+        "Not supported",
+        "Rectangular holes and slots without rounded corners are not supported."
+      ]
+    },
+    {
+      "cells": [
+        "Features",
+        "Capability",
+        "Description",
+        "Patterns"
+      ]
+    },
+    {
+      "cells": [
+        "Min. track width and spacing (1 oz)",
+        "0.10 / 0.10 mm (4 / 4 mil)",
+        "1- and 2-layer: 0.10 / 0.10 mm (4 / 4 mil) Multilayer: 0.09 / 0.09 mm (3.5 / 3.5 mil). 3 mil is acceptable in BGA fan-outs."
+      ]
+    },
+    {
+      "cells": [
+        "Min. track width and spacing (2 oz)",
+        "0.16 / 0.16 mm (6.5 / 6.5 mil)",
+        "2-layer: 0.16 / 0.16 mm (6.5 / 6.5 mil) Multilayer: 0.15 / 0.15 mm (6 / 6 mil)"
+      ]
+    },
+    {
+      "cells": [
+        "Min. track width and spacing (2.5 oz)",
+        "2 layer: 0.2/0.2mm(8mil/8mil)",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Min. track width and spacing (3.5 oz)",
+        "2 layer: 0.25/0.25mm(10mil/10mil)",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Min. track width and spacing (4.5 oz)",
+        "2 layer: 0.3/0.3mm(12mil/12mil)",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Track width tolerance",
+        "±20%",
+        "e.g. For a 0.1 mm track, the finished track width ranges from 0.08 and 0.12 mm."
+      ]
+    },
+    {
+      "cells": [
+        "PTH annular ring",
+        "≧0.20mm",
+        "2-layer: 1 oz: Recommended 0.25 mm or above; absolute minimum 0.18 mm 2 oz: 0.254 mm or above Multilayer: 1 oz: Recommended 0.20 mm or above; absolute minimum 0.15 mm 2 oz: 0.254 mm or above"
+      ]
+    },
+    {
+      "cells": [
+        "NPTH pad annular ring",
+        "≧0.45mm",
+        "Recommended 0.45 mm or more. This is to allow a 0.2 mm ring of copper to be removed around the hole for the sealing film to attach. Pad sizes smaller than the recommended value can result in the annular ring being very thin or completely missing."
+      ]
+    },
+    {
+      "cells": [
+        "BGA",
+        "0.2mm",
+        "① 0.2mm-0.25mm BGA pad diameter requires ENIG ② BGA pad to trace clearance ≥ 0.1 mm (min. 0.09 mm for multilayer boards) ③ Vias can be placed within BGA pads using filled and plated-over vias"
+      ]
+    },
+    {
+      "cells": [
+        "Trace coils",
+        "0.15/0.15mm",
+        "Minimum trace width/clearance: 0.15/0.15mm, when traces are covered by solder mask (1oz). Minimum trace width/clearance: 0.25/0.25mm, when traces are NOT covered by solder mask (1oz). ENIG only(high risk of short circuit with HASL)"
+      ]
+    },
+    {
+      "cells": [
+        "Hatched grid width and spacing",
+        "0.25 mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Same-net track spacing",
+        "0.25mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Inner layer via hole to copper clearance",
+        "0.2mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Inner layer PTH pad hole to copper clearance",
+        "0.3mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Pad to track clearance (1oz)",
+        "0.1mm",
+        "Min. 0.1 mm (stay well above if possible). Min. 0.09 mm locally for BGA pads"
+      ]
+    },
+    {
+      "cells": [
+        "SMD pad to pad clearance (different nets)",
+        "0.15mm",
+        "More details of SMD pad spacing: SMD Components Minimum Spacing Minimum SMD pad: 0.25mm × 0.25mm"
+      ]
+    },
+    {
+      "cells": [
+        "Via hole to Track",
+        "0.2mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "PTH to Track",
+        "0.28mm",
+        "0.35mm is recommended, minimum 0.28mm"
+      ]
+    },
+    {
+      "cells": [
+        "NPTH to Track",
+        "0.2mm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Features",
+        "Capability",
+        "Description",
+        "Patterns"
+      ]
+    },
+    {
+      "cells": [
+        "Soldermask Expansion",
+        "1:1",
+        "LDI equipment upgraded in June 2025. Pad size:soldermask opening can be 1:1(Previous production file will be followed in Reorder). Keep at least 0.09 mm clearance between soldermask openings and neighboring traces."
+      ]
+    },
+    {
+      "cells": [
+        "Soldermask bridge",
+        "0.10mm",
+        "1oz: Min. pad spacing: 0.10 mm (green, red, yellow, blue, purple) Min. pad spacing: 0.13 mm (black, white) 2oz: Min. pad spacing: 0.20 mm (any color)"
+      ]
+    },
+    {
+      "cells": [
+        "Plugged vias",
+        "Filled with soldermask",
+        "Vias are filled with soldermask for an opaque finish. Click for detailed explanation ① Filled vias must not have soldermask openings on either side ② Filled vias should have ≥ 0.35 mm clearance from other soldermask openings (e.g. pads) ③ Filled vias must be no wider than 0.5 mm diameter"
+      ]
+    },
+    {
+      "cells": [
+        "JLCPCB Via-in-Pad Process",
+        "Epoxy Filled & Capped Copper paste Filled&Capped",
+        "Vias are filled with epoxy resin or copper paste and then plated over to achieve an opaque and smooth finish. Click for detailed explanation ① Vias are filled and plated over. Choose copper paste filling for applications requiring high thermal conductivity. ② This process is the default for 6-layer and above multilayer boards. ③ Compatible with via diameters from 0.15 to 0.55 mm."
+      ]
+    },
+    {
+      "cells": [
+        "Solder mask dielectric constant",
+        "3.8",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Solder mask ink thickness",
+        "≥ 10μm",
+        ""
+      ]
+    },
+    {
+      "cells": [
+        "Features",
+        "Capability",
+        "Description",
+        "Patterns"
+      ]
+    },
+    {
+      "cells": [
+        "Minimum Line Width",
+        "≥0.15mm",
+        "Characters width less than 0.15mm will be unidentifiable."
+      ]
+    },
+    {
+      "cells": [
+        "Minimum text height",
+        "40 mil (1.0mm)",
+        "Characters height less than 40 mil(1.0mm) will be unidentifiable."
+      ]
+    },
+    {
+      "cells": [
+        "Character width to height ratio",
+        "1:6",
+        "The preferred ratio of width to height is 1:6."
+      ]
+    },
+    {
+      "cells": [
+        "Hollow-carved Character width to height ratio",
+        "1:6",
+        "The preferred ratio of width to height is 1:6"
+      ]
+    },
+    {
+      "cells": [
+        "Pad To Silkscreen",
+        "0.15mm",
+        "The Minimum Distance Between Pad and Silkscreen is 0.15mm."
+      ]
+    },
+    {
+      "cells": [
+        "Features",
+        "Capability",
+        "Description",
+        "Patterns"
+      ]
+    },
+    {
+      "cells": [
+        "Routed",
+        "0.2mm",
+        "① Copper clearance from routed board edges: ≧0.2 mm ② Copper clearance from routed slots: ≧0.2 mm ③ Dimension tolerance for routed board edges: ±0.2 mm (regular precision); ±0.1 mm (high precision) ④ Minimum dimension 50*50mm for high precision, and at least 3 tooling holes with minimum 1.5mm diameter on different corners. ⑤ Minimum slot width for aluminum/copper core PCB: 1.6mm."
+      ]
+    },
+    {
+      "cells": [
+        "V-Cut",
+        "0.4mm",
+        "① Copper clearance from V-cut board edges: ≧0.4 mm ② Dimension tolerance for V-cut board edges: ±0.4 mm. PCB thickness ≥ 0.6 mm ③ Zero panel board spacing by default. Alternatively, V-cut along one direction with no spacing and route along the other direction with 1.6 or 2 mm board spacing. ④ Min. panel dimensions: 70 × 70 mm; max. panel dimensions: 475 × 475 mm ⑤ V-cut groove angle: 25° ⑥Minimum spacing between two v-cuts: 2mm(3mm is recommended)"
+      ]
+    },
+    {
+      "cells": [
+        "Mouse bites Panel",
+        "0.2mm",
+        "① Copper clearance from non-mouse-bite board edges: ≧0.2 mm ② Dimension tolerance for non-mouse-bite board edges: ±0.2 mm (regular precision); ±0.1 mm (high precision) ③ Panel board spacing: 1.6 or 2 mm ④ Serrated edges will remain after depanelization ⑤ Minimum tooling edge width: 3 mm. For SMT assembly at JLCPCB, use 5 mm tooling edges, 2 mm tooling holes, and 1 mm fiducials centered at 3.85 mm from the panel edges. ⑥ Recommended diameter of mouse bite is 0.5mm-0.8mm; Recommended distance between the two mouse-bites is 0.2-0.3mm. The minimum width of breakaway tab is 4mm. For breakaway with mouse-bites, the minimum width is 5mm."
+      ]
+    },
+    {
+      "cells": [
+        "Panelization with space",
+        "2mm",
+        "The spacing between boards should be ≥ 2 mm, as narrow spacing results in difficulties for routing and V-cut."
+      ]
+    }
+  ]
+}

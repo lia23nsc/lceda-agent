@@ -1,0 +1,338 @@
+# 交接文件（HANDOFF）
+
+> **给下一个接手的人/Agent 看的第一份文件。**
+> 每次有实质性改动就追加到「更新记录」，并同步修改上面的状态区。
+> 最后更新：2026-12-05（第二次）
+
+---
+
+## 一、当前状态（一句话）
+
+**智能层已接到 A 路径，AgentLoop 接真模型跑通完整闭环：搜器件 → 放置 → 连线 → 自查 → 导出。**
+实跑能产出一张干净可读的 3.3V LDO 原理图（3 器件、3 网络、0 重叠）。
+
+---
+
+## 二、最重要的一个事实
+
+官方文档 `https://prodocs.lceda.cn/docs/cli-for-ai.md` 明确写：
+
+> **Do not have the AI read or write the `.eprj3` files directly**: the editor keeps them in two-way sync, so concurrent disk edits can race the editor and corrupt the project.
+
+**所以：不要再往「手拼 eprj3」方向加功能。** 那条路已经踩过坑（元件空壳、uuid 长度、引用悬空），且官方不推荐。
+
+正确姿势是 `invoke` 执行 JS，调扩展 API。
+
+---
+
+## 三、环境事实（实测）
+
+| 项 | 值 |
+|---|---|
+| 客户端路径 | `E:\lcEDA\lceda-pro\lceda-pro.exe` |
+| 版本 | `JLCEDA Pro 4.1.126.e878aa07` |
+| CLI 可用性 | ✅（`--help` 首行是版本；`mode query` 返回当前模式） |
+| 运行模式 | **HALF_OFFLINE（半离线）**——免登录依赖、工程存本地；ONLINE 模式无法用 `mode switch` 切换（官方限制），需 GUI 手动切 |
+| **工程落盘位置** | `E:\OneDrive\文档\LCEDA-Pro\projects\`（folder 工程，双向同步：编辑器保存落盘、磁盘编辑重载） |
+| 4.1.60 及更早 | ❌ 无 CLI：`--help` 落到内嵌 node，输出 `Usage: node [options]` |
+| `--version` | 返回 `v24.14.1`（Electron 的 Node 版本）**不能用来判断客户端版本** |
+| 官方 CLI 仓库 | [easyeda/easyeda-client-cli](https://github.com/easyeda/easyeda-client-cli)（Apache-2.0），公告明确 `--code-file`（绕 Windows 32KB 限制）与 `--timeout` |
+
+---
+
+## 四、A 路径：已验证的能力
+
+全部在 `src/lceda/workflow.ts`，全部本机实测过。
+
+### ★ 主线：`wish agent`（模型自主编排）
+
+```bash
+node src/cli.ts agent "做一个3.3V稳压电路：LDO 5V→3.3V，输入输出电容，电源地连好" projects/e1
+```
+
+实跑结果（模型自己决定每一步）：
+
+```
+✔ ✅ 已完成 3.3V LDO 稳压电路设计：
+- U1: PT5108-33 LDO (C9900012741) SOT-23-5
+- C1: 100nF 输入电容 (C9900014224) 0603
+- C2: 10uF 输出电容 (C9900020910) 0805
+连接：VBUS_5V → U1.1 & C1.1
+      VCC_3V3 → U1.5 & C2.1
+      GND     → U1.2 & C1.2 & C2.2
+未把握：U1.3(CE) 需外部上拉到 5V
+  · eda_wiring: {"wires":8,"labels":8,"powerFlags":3,"issues":[]}
+  · eda_inspect: {"components":48, ...}
+  · eda_snapshot: {"bytes":477682}
+```
+
+**5 个 EDA 工具**（模型可自由编排）：
+
+| 工具 | 作用 |
+|---|---|
+| `eda_search(keyword)` | 搜官方综合库拿**真实 C 码**（防编造） |
+| `eda_project(boardName?, fresh?)` | 建/复用工程与图页；**`fresh:true` 新建原理图与图页**（隔离历史） |
+| `eda_place(lcsc, x, y, designator?)` | 放元件 + 写位号 + 回读真实引脚 |
+| `eda_wiring(nets)` | 短路 + 网络标签 + 电源符号 |
+| `eda_check()` | **自查**：`sch_Drc.check()` + `checkComponentOverlaps()`，只报本次放置的器件 |
+| `eda_inspect()` / `eda_snapshot(path?)` | 回读核对 / 导出 PNG 目视检查 |
+
+**干净输出实证**（`projects/agent-v2`，P2 页）：
+
+```
+eda_check: {"drcOk":false,"checkedCount":3,"overlapCount":0,"overlaps":[]}
+eda_inspect: {"pageName":"P2","components":4,"componentList":["","U1","C1","C2"]}
+导出: 3 器件 / 3 网络（VBUS_5V / GND / VCC_3V3）/ 0 重叠
+```
+
+### 底层函数（`workflow.ts`）
+
+| `locateCli` / `doctor` | 探测 CLI（含"版本不含 CLI"识别） | ✅ |
+| `openProject` | 拿 sessionId；空路径开空白编辑器 | ✅ |
+| `ensureProject` | create → open → waitForReady；失败时复用就绪工程 | ✅ |
+| `ensureBoard` | 建原理图 + 板 + 图页（PCB 随 Board 自动创建） | ✅ |
+| `searchDevice` | 官方综合库搜器件，返回 uuid + libraryUuid | ✅ |
+| `activatePage` | `openDocument(pageUuid)`，放元件前必须做 | ✅ |
+| `placeComponent` | `sch_PrimitiveComponent.create` 放实体元件 | ✅ |
+| `getPinGeometry` | 读引脚 x/y/side/length/bodyBBox | ✅ |
+| `drawWire` | `sch_SourcePrimitiveWire.add` 画折线导线 | ✅ |
+| `listWires` / `listComponents` | 回读验证 | ✅ |
+| `findDeviceByLcsc` | **按 supplierId 精确**找库器件（模糊搜索会返回无关项） | ✅ |
+| `getDesignator` | 回读位号（返回可能是 `U?`，见第五节） | ✅ |
+
+### 智能层接 A 路径（`src/agents/abuild.ts`）
+
+```bash
+node src/cli.ts a-build "做一个USB-C供电的桌面氛围灯，触摸调光，40x30mm" --board BoardWish
+```
+
+实跑输出：
+
+```
+✔ 工程: Schematic2 / P1
+  器件 3 个：
+    U1     C5446      XC6206P332MR-G_C5446      3 引脚
+    U2     C5346354   CH32V003J4M6_C5346354     8 引脚
+    LED1   C114586    WS2812B-B/W               4 引脚
+  网络 5 个 / 导线 6 段
+    VBUS_5V      U1.3
+    VCC_3V3      U1.2 U2.4
+    GND          U1.1 U2.2 LED1.3
+    LED_DATA_IN  U2.7 LED1.4
+    LED_VDD_5V   LED1.1
+```
+
+编辑器里回读：18 段导线，网络 `VIN_5V / VCC_3V3 / GND / LED_DATA_IN` 全部成网。
+
+**流程顺序是刻意的**：先放器件拿**真实位号+引脚几何**，再调 wirer。
+如果先用自己编的 refdes 生成网络表再映射，映射错一次整张图就废了。
+
+### 原理图可读性（`src/lceda/schematic-layout.ts`）
+
+**三个版本，前两个都不对：**
+
+| 版本 | 做法 | 问题 |
+|---|---|---|
+| v1 | 拉水平主干 + 每引脚竖线 | 主干横穿画布，线互相叠压 |
+| v2 | 每引脚一根短线 + 一个标签 | 干净了，但**同一网络被标注多次**（U1 的 VIN 和 CE 都接 VBUS_5V → 两个 VBUS_5V 标签） |
+| **v3（当前）** | **一网络一主干一标签** | ✅ |
+
+v3 的规则（`planNetLayout`）：
+
+1. 主干取在**引脚最密集的那一行**（按 y 分桶取最大桶）；
+2. 不同 y 的引脚用竖线下垂到主干；
+3. **标签只放在主干左端外侧，每个网络一个**；
+4. 单引脚网络才允许单独出一个短线 + 标签；
+5. 电源/地符号同样每网络一个。
+
+| 参数 | 值 | 说明 |
+|---|---|---|
+| 元件间距 | `MIN_GAP_X=220, MIN_GAP_Y=160` | `eda_place` **自动避让**，模型给重叠坐标也会被推开 |
+| 布局起点 | `originY=520` | A4 幅面约 1170×830（0.01inch） |
+| 短线长度 | 20 | `STUB_LENGTH` |
+| 标签偏移 | `y + 12` | 防压住引脚名 |
+| 自检 | `auditLayout()` | 检查标签重复、标签重叠、主干过长 |
+
+**导出 PNG 自检**（改完务必看一眼）：
+
+```bash
+node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
+```
+
+或用底层 `eda.sch_ManufactureData.getPngFile(name,{width})` + FileReader 转 Base64。
+
+**端到端实跑输出**（`scripts/_a-demo.ts`）：
+
+```
+复用已就绪 session: 47eec4e7
+工程: db443f92c910… (复用) | state ready
+板/图: BoardA | Schematic2 / P1 (新建)
+器件: ME6211-18 | LCSC C9900015251
+放置: 327c3774e6ceaa67
+引脚: 1:VIN@(160,110) 2:GND@(160,100) 3:CE@(160,90) 4:NC@(240,95) 5:VOUT@(240,105)
+导线: d1734b1ce2ccfef0 | 网络 VIN_5V
+页面元件: 2 | 导线: VIN_5V
+```
+
+---
+
+## 五、踩过的坑（照着做能省时间）
+
+### A 路径的 API 坑
+
+| 现象 | 原因 | 正确做法 |
+|---|---|---|
+| `getReadyState()` 一直 `notLoaded` | 只 `createProject` 没 `openProject` + `waitForReady` | create → open → waitForReady |
+| 所有查询返回 `null` | 工程未就绪 | 同上 |
+| `createProject` 在新 session 返回空 | ONLINE 模式 + 新空白 session 下不稳定 | **复用已 ready 的 session**（`ensureProject(reuse:true)`） |
+| `createSchematic` 返回 `undefined` | 返回值不可靠 | **创建后回读 `getAllSchematicsInfo()`** 定位实际文档 |
+| `getAllProjectsUuid()` 返回 `[]` | 它是工作区级 API，不是"当前工程" | 用 `getAllSchematicsInfo` / `getAllBoardsInfo` 查内容 |
+| 文档查 `dmt_Project` 报不存在 | 文档里类名是 `DMT_Project`（大写） | `doc api --class-name DMT_Project` |
+| `sch_PrimitiveComponent.getAll()` 报 `DOCUMENT_NOT_ACTIVE` | 没激活图页 | 先 `dmt_EditorControl.openDocument(pageUuid)` |
+| `getGeometry` 报 `PARAM_REQUIRED: primitiveId` | 参数名是 `primitiveId` 不是 `componentId` | 传 `{projectId, schematicName, pageName, primitiveId}` |
+| `drawWire` 报 `line 不能为空` | 传了 `points` | 参数名是 `line`，且格式是**坐标数组** `[[x,y],…]` |
+| `drawWire` 报 `line 的坐标必须是有限数字` | 传了对象数组 `[{x,y}]` | 必须 `[[60,110],[40,110]]` |
+| 导线连通不了 | Source API 不吸附端点 | 端点必须**精确等于**引脚坐标 |
+| 元件位号显示 `U?`、`LED?` | 放置后编辑器**不自动标注** | **已解决**：`sch_PrimitiveComponent.modify(id, { designator })` 显式写入，实测 `U?` → `U1` |
+| 多个元件都叫 `U`，连线全失败 | 位号不唯一导致 `U.1` 这类引脚引用撞车 | 必须保证位号全局唯一 |
+| `lib_Device.search('C2286')` 返回无关器件 | 模糊搜索按名字排，不保证 supplierId 命中 | 必须 `hits.find(h => h.supplierId === code)`；找不到就明确跳过 |
+| 元件全挤在左下角、严重重叠 | 布局 `stepX=180` 在 0.01inch 单位下只有 1.8 英寸 | `stepX=340, stepY=240, originY=520`；**导出 PNG 看一眼** |
+| 同名板反复 build 会累积旧元件 | `ensureBoard` 复用同名板 | 每次用新 `--board` 名；或后续加 `--fresh` |
+| `getCurrentRenderedAreaImage()` 返回空对象 | 序列化不了 | 用 `sch_ManufactureData.getPngFile` + FileReader 转 Base64 |
+
+### Agent 层的坑
+
+| 现象 | 原因 | 修法 |
+|---|---|---|
+| `this.registry.list is not a function` | `AgentLoop` 构造参数是 `(registry, provider, session, opts)`，我传成了 `(provider, registry, …)` | 顺序别记反 |
+| 模型编造 C 码（C1234/C8734/C2230） | 没有"查器件"的工具，它只能猜 | 加 `eda_search`，prompt 明令"C 码只能来自搜索结果" |
+| 模型搜 "power symbol" / "VCC symbol" 空转 | 它不知道电源符号由 `eda_wiring` 自动放 | prompt 明确"不要搜符号，只搜元器件" |
+| 20 步不够用 | 搜索关键词太宽（搜 "5V" 返回一堆无关件） | 提高 maxSteps 到 30；prompt 教它搜 `LDO 3.3V SOT-23` 这种具体词 |
+| `eda_wiring` 报"缺少必填参数 nets" | 模型传数组或 `netList` 别名 | 工具层做参数容错（数组 / nets / netList 都接受） |
+| 图面累积历史元件（48 个） | `ensureBoard` 复用了同名板 | `eda_project({fresh:true})` 生成带时间戳的板名 |
+| 重叠数 164 条，全是历史无关器件 | 按位号过滤无效——历史元件也叫 `U1`/`C1` | **`fresh:true` 新建原理图与图页**（`ensureBoard(...,{fresh:true})`），从根上隔离 |
+| `eda_check` 查不出版面问题 | 用错命名空间：`eda.SCH_Drc` 不存在 | 调用是小写 `eda.sch_Drc.check()` / `eda.sch_Document.checkComponentOverlaps()` |
+| 导出的 PNG 打不开（其实是 ZIP） | 工程有多个图页时 `getPngFile` 返回 zip（魔数 `504b0304`） | 用 `src/lceda/zip-image.ts` 的 `extractImage(buf, pageName)` 抽图片；按页名优先选条目 |
+| `eda_wiring` 一直报"缺少必填参数 nets" | **schema 层**的 `required:['nets']` 先拦了，没进 handler | schema 去掉 required，由 `coerceNets` 宽松解析 |
+| 模型传的 nets 解析失败（`__raw`） | 模型给出**转义但缺外层引号**的 JSON：`{\"nets\": [...]}`，`JSON.parse` 必失败 | `coerceNets()` 四层兜底：直接 parse → 剥字符串 → 去转义 → **正则抠 `{"name","pins"}` 片段** |
+| 标签同一网络重复 3 次 | v2 给每个引脚都放标签 | `planNetLayout` 一网络一主干一标签 |
+| 元件坐标挤在一起（x=160/80/240） | 模型自己算坐标不可靠 | `eda_place` 内 `avoidCollision()` 自动推开 |
+| **intent 检查全部误报 missing**（declared:3, actual:0） | 两个叠加：① `planNetLayout` 改版后画线**没传 net**，`wire.net` 全空；② `eda_check` 的 `listWires` 读"当前激活页"，而线画在别的页（实测 P1/P2 差 31 条） | ① 每段线 `drawWire(c, seg, l.net)`（官方语义：net 写入导线组）；② state 记 `pageUuid`，check 读线前先 `activatePage` |
+| wire/component 对象调 `getState_Net()` 全空 | **对象没有 getState_* 方法**，`net`/`designator`/`primitiveId` 是直接属性（keys: async/primitiveType/line/net/color/…） | 属性优先、方法兜底（`listWires`/`listComponents`/`getDesignator`） |
+| `invoke` 长 JS 失败且**没有 JSON envelope** | Windows 命令行 ~32KB 限制在 spawn 前拒绝（官方公告明确） | `invoke()` >24KB 自动写临时文件走 `--code-file` |
+| 内层 invoke 超时错位（外层 120s 内层 60s） | 官方 `--timeout` 默认 60s | `invoke()` 把外层预算透传给 `--timeout` |
+| 想切半离线 `mode switch` 失败 | **ONLINE 模式无法切换**（官方限制：neither as target nor while current） | GUI 里手动切换；半离线无需登录、工程存本地 |
+| `drcOk` 一直 false（假阴性） | `sch_Drc.check()` **必须先激活 SCH 文档**，否则抛 `doctype(0) not support check sch drc`，错误被 try/catch 吞成 false | `eda_check` 开头统一 `activatePage(pageUuid)`；修复后空页 true、NC 悬空 false（真实反映设计状态） |
+| `sch_SourceDrc.check()` 报"尚未实现" | alpha 接口**未实装**（4.1.126 实测 `SYS_ApiError: SCH_SourceDrc.check 尚未实现`） | DRC 明细只能用 `sch_Drc.check()` 的 boolean；悬空引脚等提示靠模型结合图面解读 |
+| `format validate` 验磁盘产物 | —— | **闭环已达成**：agent 在编辑器画 → 落盘 `.esch2` → 官方校验器 `ok:true`（实测 P1.esch2 90 记录通过） |
+
+### B 路径的坑（已降级，但记录下来）
+
+| 现象 | 原因 | 修法 |
+|---|---|---|
+| 工程能导入但元件是空壳，报「符号属性有误」 | 文档 uuid 用了 16 位，编辑器按 32 位索引 | `stableUuid()` 生成 32 位；COMPONENT 引用同步对齐 |
+| 板外焊盘被当"距离充足" | `padBoardEdgeDistance` 越界时返回了正数 | 越界返回负距离 |
+| 变更比对误报 3 处改动 | 指纹 key 缺 `docUuid`，单例（META/CANVAS）跨文档碰撞 | key 加 `docUuid` |
+| 选型候选池为空 | `allowed` 按功能块分类收窄，`mcu` 分类为空 | 放宽到整个器件池 |
+
+---
+
+## 六、代码地图
+
+### A 路径（当前主线）
+
+```
+src/lceda/cli.ts           CLI 适配器：探测/执行/envelope 解析
+src/lceda/workflow.ts      工作流封装：上面第四节那些底层函数
+src/lceda/schematic-layout.ts  连线布局：短线 + 网络标签 + 可读性自检
+src/tools/eda.ts           ★ 5 个 EDA 工具（agent 的双手）
+src/agents/eda-agent.ts    ★ AgentLoop 封装 + EDA 系统提示词
+src/agents/abuild.ts       确定性流程（不走 LLM 决策的那条）
+src/cli.ts                 `wish agent` / `wish a-build` 入口
+scripts/_shot.ts           原理图导出 PNG
+scripts/_a-demo.ts         A 路径底层 demo
+```
+
+### 智能层（已完成，待接 A 路径）
+
+```
+src/agents/wisher.ts       一句话 → ProductSpec（带错误码重试）
+src/agents/architect.ts    Spec → 器件选型（只能从真实 C 码池里挑）
+src/agents/wirer.ts        选型 → 网络表（引脚级，含电气冲突检查）
+src/agents/supplement.ts   配套无源件补齐（去耦/限流/上拉，规则驱动）
+src/agents/repair.ts       ERC 报错 → 改连线 → 重验（闭环）
+src/agents/key-source.ts   凭据解析：DEEPSEEK_API_KEY → WISH_OPENAI_* → 本机 ~/.dsh
+src/agents/deepseek.ts     OpenAI 兼容 provider（DeepSeek/Qwen 通用）
+```
+
+### 工程内核（大部分可复用）
+
+```
+src/kernel/checker/erc.ts  5 条电气规则（网表级）
+src/kernel/checker/drc.ts  焊盘间距/板边/线宽（几何级）
+src/kernel/checker/dfm.ts  嘉立创工艺表判定（needsReview 不参与判定）
+src/kernel/netlist/        从图元反推网表（union-find）
+src/kernel/selection/      剪枝/兼容性/帕累托
+src/lib/partlib/           器件池（402 个）、LCSC 客户端、价格层
+```
+
+### B 路径遗留（离线备用，不必再增强）
+
+```
+src/kernel/emitter/sch.ts      eprj3 原理图 emitter
+src/kernel/emitter/pcb.ts/pcbgen.ts
+src/kernel/emitter/wiring.ts
+src/lib/eprj3/epro2.ts         zip 打包
+src/lib/eprj3/precheck.ts      导入前自检（实测能复现"空壳"错误）
+```
+
+> `precheck.ts` 即使 B 路径降级也值得留：它能提前发现格式问题。
+
+---
+
+## 七、测试状态
+
+```
+node --test tests/*.test.ts   → 147 pass / 0 fail
+node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning）
+```
+
+**注意**：这 147 个测试覆盖的是 B 路径内核 + 智能层。
+`src/lceda/*` 没有单元测试——它依赖真实客户端，只能集成验证。
+
+---
+
+## 八、下一步（优先级顺序）
+
+1. **`fresh` 设为默认**：现在靠 prompt 要求模型传。应该在 `wish agent` 入口强制 `fresh:true`，避免模型忘记
+2. **`drcOk:false` 没解释**：`sch_Drc.check()` 只返回 boolean，查不到具体违规项。需要找带明细的接口或对比 `sch_SourceDrc`
+3. **步数经济学**：30 步里相当一部分花在搜索。可以给一份"常用器件速查"（LDO/电容/电阻的常用 C 码）
+4. **布局分区**：模型自己算坐标容易乱。可给 `eda_place` 加 `zone`（power/mcu/io）参数
+5. **PCB 侧**：`dmt_Pcb` 已随 Board 自动创建，但还没放封装/走线
+6. **落盘确认**：改完的工程存到哪了？ONLINE 模式下可能在云端
+
+---
+
+## 九、关键约束（不要违反）
+
+1. **不读用户本地工程**（`.epro2` / `.epru`）——只从公开 API 和官方库取数据
+2. **SKIP ≠ PASS**——检查器没实现就明确写 `skip`，不许静默当通过
+3. **模型只做选择，不做事实**——C 码是否存在、引脚是否真实、DRC 是否通过，全部由工程侧判定
+4. **没实测的不说通**——`src/lceda/*` 里凡是没跑过的，注释里标清楚
+5. **凭据只读不写**——日志只显示指纹，不打印密钥
+
+---
+
+## 十、更新记录
+
+| 时间 | 改动 |
+|---|---|
+| 2026-12-05 | 建文件。A 路径端到端跑通（demo 输出见第四节）；`workflow.ts` 封装 10 个函数；确认客户端 4.1.126 才有 CLI；记录 11 条 API 坑 |
+| 2026-12-05(2) | **智能层接上 A 路径**：新增 `src/agents/abuild.ts` + `wish a-build`；`workflow.ts` 加 `findDeviceByLcsc` / `getDesignator`；修位号不唯一导致的连线失败；记录 3 条新坑（位号 `U?`、search 不保证精确、多器件同名） |
+| 2026-12-05(3) | **可读性重做**：连线从"拉主干"改为**短线+网络标签**（`src/lceda/schematic-layout.ts`）；位号用 `modify(id,{designator})` 真写入（`U?`→`U1`）；布局间距 `stepX 180→340`、起点 `originY 100→520`；新增 PNG 导出自检 `scripts/_shot.ts`；记录 3 条新坑（布局过密、同名板累积、图像 API 需转 Base64） |
+| 2026-12-05(4) | **AgentLoop 首次接真模型跑通**：新增 `src/tools/eda.ts`（5 个 EDA 工具）+ `src/agents/eda-agent.ts`（系统提示词）+ `wish agent` 命令。模型自主完成"搜器件→放置→连线→自检→给结论"，实跑输出见第四节。修 6 条 agent 层坑（构造参数顺序、编造 C 码、搜符号空转、步数不够、参数格式、图面累积） |
+| 2026-12-05(5) | **agent 闭环补齐**：新增 `eda_check`（`sch_Drc` + 重叠检测，只报本次器件）；`fresh:true` 改为**新建原理图与图页**（彻底隔离历史）；新增 `src/lceda/zip-image.ts` 处理"导出是 zip 不是 PNG"；实跑产出干净原理图（3 器件/3 网络/0 重叠，见 `ui/shots/agent-p2.png`）；工具总数 19，测试 147 全绿 |
+| 2026-12-05(6) | **修标签重复 + 参数解析**：`planNetLayout` 改为一网络一主干一标签（v2 给每引脚放标签导致 VBUS_5V 出现 3 次）；`coerceNets` 四层兜底解决模型畸形 JSON（转义缺引号、双重编码、残缺）；`eda_wiring` schema 去掉 required；`eda_place` 加 `avoidCollision` 自动避让；`parseToolArguments` 三种畸形输入覆盖；测试 148 全绿 |
+| 2026-12-07 | **运行历史 + GitHub 参考落地**：① `TranscriptStore`（`src/agent/transcript.ts`）决策链落盘 JSONL，`wish transcripts` 查看、`--resume` 续跑注入上下文（6 个测试）；② 调研同类项目（akcli/fragua MIT、pcb-agent GPL 只看概念，见 `docs/11-参考项目调研.md`），落地三点：**intent-vs-actual 一致性检查**（eda_wiring 声明的网 vs eda_check 实际的网，missing 即没画成）、**context budget**（eda_inspect 默认摘要 full:true 才全量）、**capabilities 自描述**（`wish capabilities` 输出 19 工具+schema+环境状态）；③ `eda_search` 冷启动 1.5s 重试。测试 154 全绿。⚠️ 客户端登录态过期需重新登录（`username` 读不到） |
+| 2026-12-07(2) | **官方公告对接 + intent 闭环打通**：① 调研官方新仓库 [easyeda/easyeda-client-cli](https://github.com/easyeda/easyeda-client-cli)（**Apache-2.0**），落地 `invoke` 两项官方能力：`--code-file`（>24KB 自动落临时文件，绕 Windows 32KB 限制，实测 24KB 通过）与 `--timeout` 透传（内层预算与外层对齐）；确认 ONLINE 模式**无法** `mode switch`（官方限制），半离线需 GUI 手动切；② **修 intent 误报 bug（两个叠加原因）**：画线没传 `net`（wire.net 全空）+ `eda_check` 读线不激活页（读的是别的页，实测 P1/P2 差 31 条线）——修复后真跑验证 `intentCheck:{"declared":3,"actual":3,"consistent":true}` ✔；③ `listWires`/`listComponents`/`getDesignator` 改属性优先（对象无 getState_* 方法，net/designator/primitiveId 是直接属性）；④ `drcOk:false` 无明细仍待解（sch_SourceDrc 是 alpha 接口）。测试 154 全绿 |
+| 2026-12-07(3) | **半离线生效 + 三层闭环全部达成**：① 用户切 HALF_OFFLINE：建工程免登录（直接 ready）、**工程落盘本地** `E:\OneDrive\文档\LCEDA-Pro\projects\`（双向同步）；② 官方校验器验磁盘产物 `P1.esch2` **ok:true**（90 记录）——"模型决策→invoke 编辑器→落盘→官方校验"全链路闭环；③ 修 `drcOk` 假阴性：`sch_Drc.check()` 需先激活 SCH 文档（不激活抛 `doctype(0) not support` 被吞成 false），`eda_check` 开头统一激活后，空页 true / NC 悬空 false（真实反映）；④ 确认 `sch_SourceDrc.check` alpha 未实装（"尚未实现"）。测试 154 全绿 |
