@@ -20,6 +20,7 @@ import { precheckForImport } from '../lib/eprj3/precheck.ts';
 import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, edaCheck } from './eda.ts';
 import { edaFab } from './eda-fab.ts';
 import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
+import { edaPcbRoute } from './eda-route.ts';
 import { edaRemove, edaReplace } from './eda-change.ts';
 import { edaReview } from './eda-review.ts';
 import { parseRecords } from '../lib/eprj3/record.ts';
@@ -790,6 +791,26 @@ export function createRegistry(): ToolRegistry {
     implemented: true,
     handler: async (i: { timeoutMs?: number; engine?: 'grid' | 'auto'; gap?: number }, ctx: ToolContext) =>
       edaPcbLayout(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_pcb_route',
+    title: 'PCB 布线（飞线驱动）',
+    description:
+      '按飞线（ratline）画走线，不依赖官方 autoRouting（它在缺板框时拒绝启动）。默认 L 形折线。返回布线前后飞线数。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        style: { type: 'string', enum: ['L', 'straight'], description: 'L=先水平再垂直（默认）；straight=直线（可能压焊盘）' },
+        layer: { type: 'number', description: '走线层，默认 1（顶层）' },
+        widthMil: { type: 'number', description: '线宽 mil，默认 10' },
+        maxTraces: { type: 'number', description: '最多画多少段，默认 200' },
+      },
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { style?: 'L' | 'straight'; layer?: number; widthMil?: number; maxTraces?: number }, ctx: ToolContext) =>
+      edaPcbRoute(i, ctx),
   });
 
   reg.register({
