@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(27) | **多电路类型验证，挖出选型链的 4 个真 bug**。试 LED 指示灯和电阻分压两个场景，暴露：① **`blockKind` 是模型自己编的**——Spec 里 `f-r-limit [blockKind=other] 限流电阻`，只按 blockKind 匹配必然 0 候选；② **候选纯按库存排序会挤掉常用值**——池里 185 个电阻，库存 top10 全是 10kΩ/4.7kΩ，10mA 限流要的 330Ω（C23138，库存212万）排第 20 名开外；③ **候选只显示型号让模型算错值**——`0603WAF3300T5E` 被读成 3.3kΩ（实际 330Ω），于是写「候选无300Ω」报缺口；④ **重复补件**（两因叠加：led-limit 没查已有电阻 + `prePlaced` 只收本地库有的件，本地库缺的件没进 existing）。修完：候选按量程取黄金值 + 直接显示「330Ω/100nF」+ blockKind 三处文本兜底 + existing 判定。**遗留**：LED 场景模型仍会给 f-led 填电阻的 C 码（候选清单和 `allowedByFunction` 都是对的，模型违反约束且校验未拦住），待查。单测 169 全绿。 |
 | 2026-12-07(26) | **丝印补齐，制造文件四要素齐了**。新增 `eda_pcb_silkscreen`（工具总数 **30**）：实测从原理图同步过来的 PCB **丝印层完全空白**（`pcb_PrimitiveString.getAll()` 返回 0 条），意味着贴片时不知道哪个料放哪、极性器件分不清方向——**没有丝印的板没法装配**。实现：位号放焊盘包围盒上方（GAP 25mil，alignMode=CENTER_BOTTOM 让底边居中）、可选板名标题放板框左下角内侧、幂等跳过、底层自动镜像。提示词补到 **18/18** 工具全覆盖，e2e 加丝印步骤后 **16/0**。**Gerber 从 13769B 涨到 34581B**——丝印文本确实进了 GTO/GBO 层。 |
 | 2026-12-07(25) | **agent 端到端 verdict=pass（首次全绿）**。新增 `eda_pcb_pour`（铺铜，工具总数 **29**）+ 布线 `skipNets`：GND 不拉走线改铺铜，**走线从 17 段降到 4 段（-76%）**，DRC 仍 0 错误。铺铜加幂等`replace`（不替换的话重复调用会叠出「GND@层1, GND@层1」）。提示词补板框/铺铜，覆盖 **17/17** 个 EDA 工具，流程改专业顺序（sync→layout→**outline**→**route(skipNets:GND)**→**pour**→fab→review）。修两个 bug：① `eda_project` 直接用工程里存的旧 sessionId，**模式切换后必然失效**（agent 第一步就报 `session does not exist` 然后中止），加 `resolveSessionId()` 探活；② `eda_snapshot` 直写项目目录在 ONLINE 沙箱下静默失败，改 Temp 中转。agent 实跑完整设计：**verdict=pass、mustFix []、blocked []、DRC 0 错误、板框 24 段、4 段走线 + GND 铺铜**。单测 169 全绿，ONLINE e2e 15/0。 |
 | 2026-12-07(24) | **布线改 A\* 网格寻路，DRC 归零**。四处修复：① 新增 `src/lceda/router.ts`（A\* 网格布线：8 邻域+转角罚分、二叉堆、起终点吸附、找不到路如实返回 null）；② **修 DRC 度量**——`lineLineDistance` 只算端点距离，**交叉线段测不出来**（对角线交叉时端点都很远，算出几十 mil 而真实为 0），新增 `segmentsIntersect()` 相交直接返回 0；③ **修路径简化穿障碍**——`simplifyPath` 只判共线，把绕障碍的锯齿拉直会穿过去，新增 `simplifyPathSafe()` 最远可达点贪心 + 障碍校验；④ **修 `extractPcbGeometry` 读走线坐标的字段名**（决定性）——PCB 的 Line 用 `startX/startY/endX/endY` 不是 `x1/y1/x2/y2`，读错导致所有走线坐标变 (0,0) 全堆原点，DRC 那 111 处「间距 0.000mm」全是假报。实测 ONLINE 全链路 14/0：A\* 布线 17 段、飞线 6→0、**DRC 0 错误**、板框 8 段、Gerber 含 GKO。单测 **169** 全绿（新增 14 项路由/几何测试）。 |
@@ -334,6 +335,10 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | ONLINE 下 `eda_snapshot` 报「导出落盘失败」 | 和 fab 一样的问题：编辑器只能写 EDA 文档目录/Temp | 先写 Temp 暂存，再用 Node 的 `copyFileSync` 搬到目标 |
 | 重复调用铺铜会叠加 | 不删旧铺铜就每调一次多一层，实测跑两遍得到「GND@层1, GND@层1」 | `eda_pcb_pour` 默认 `replace:true`，先删同网络同层的旧铺铜 |
 | **同步过来的 PCB 丝印层是空的** | `pcb_PrimitiveString.getAll()` 返回 0 条——封装自带的位号没有随 importChanges 一起过来，实测如此 | 必须显式 `eda_pcb_silkscreen` 标位号；层 ID `TOP_SILKSCREEN=3`，`BOTTOM_SILKSCREEN=4` |
+| **某个功能块报「候选 0 个」** | `blockKind` 是模型自己编的，实测把电阻块标成 `other`。只按 blockKind 精确匹配必然 0 候选 | `matchesBlock` 要同时看 **blockKind + 功能块名字 + 描述**；「限流电阻」「分压」「去耦电容」里线索足够 |
+| **模型说「候选里没有合适阻值」但池里明明有** | 候选纯按库存排序：185 个电阻里库存 top10 全是大阻值，330Ω（库存212万）排第 20 名开外 | 取样改成「先按量程取黄金值（100Ω→330Ω→1kΩ→10kΩ），再按库存补齐」 |
+| **模型把 330Ω 读成 3.3kΩ** | 候选只显示型号 `0603WAF3300T5E`，让模型自己解析编码 | 候选里直接写值：`C23138(0603/330Ω/库存2121589)`。电阻 4 位码、电容 3 位码都要转 |
+| **同一个功能块被补了两个同类件** | 两因叠加：led-limit 只查 LED 不看已有电阻；`prePlaced` 只收本地库存在的件，本地库缺的那个没进 existing 集合 | 规则加 `existing` 判定；本地库缺的件也要用 pool 的 category 造 stub 传给 supplement |
 | **autoRouting 一秒返回但 0 段走线** | `startAutoRouting` 明确报「自动布线作业启动失败（引擎拒绝或画布未就绪）」——**没有板框时布线引擎拒绝工作** | 板框是布线的硬前置。先解决板框再验布线 |
 | 官方 `autoLayout` 后焊盘仍重叠 | 它**不做间距优化**：3 个器件也能让 U1 与 C2 中心距 47mil，而焊盘半宽和 39.5 + 半高和 46.3 → 真重叠（DRC 报 0.006mm） | `eda_pcb_layout` 默认改网格引擎（包围盒 + 60mil gap）；`engine:'auto'` 才用官方算法 |
 | 模型不知道能做 PCB / 导出制造文件 | 提示词只列了 10 个工具，实际注册 14 个 | 提示词必须与实际工具清单同步——这是"能力存在但模型不知道"的典型盲区，改工具后要检查提示词 |
