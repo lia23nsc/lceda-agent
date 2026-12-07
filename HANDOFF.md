@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(20) | **板框结论定案：不是模式限制，是 4.1.126 的 API 缺陷**。用户登录到 **ONLINE** 后重跑全部入口，结果与 HALF_OFFLINE **完全一致**：`createPolygon`（扁平/嵌套）→ `undefined`、`createComplexPolygon` → `undefined`、`PrimitiveLine.create(layer 11)` → 内部错误、回读 layer 11 图元数 = 0。**顺带确认两件事**：① `mode switch` 明确拒绝 ONLINE（`online is not switchable`），ONLINE 只能靠界面登录进入；② ONLINE 下 `createProject` 的 `projectName` **只允许 a-zA-Z0-9-**（带下划线会报一个误导性的 `reading username` 错），且 `createSchematic` 返回值是 `undefined` 但**副作用成功**（schCount/boardCount 从 0 变 1）——又一个"返回空但实际生效"的例子。**下一步只能靠人工**：在 PCB 上手画一次板框，再用 `dmt_Board.copyBoard` 复制成模板。 |
 | 2026-12-07(19) | **板框：穷尽全部路径后判定为环境阻塞**。本轮又排除两条新思路：① `dmt_Board.copyBoard` 理论上可复制带板框的模板板（用户手画一次即可长期复用），但前提是工程里**先**有一个带板框的板，而现有 PCB 的 `outlineCount` 全是 0；② 用 B 路径生成带 `BOARD` 图元的 .eprj3 当模板——图元格式已确认（`path:[["L",0,0],...]`），但编辑器打开后 `getReadyState` 返回 `notLoaded`、所有查询为 null，**工程加载失败**。在文档完全就绪（`ready:true`）的前提下，`createPolygon`/`createComplexPolygon`/`PrimitiveLine.create(layer 11)` 三条入口仍全部失败。**结论：需要用户把 EDA 切到 ONLINE 模式，或手动绘制一次板框作为模板。** |
 | 2026-12-07(18) | **选型与无源件补齐修好（产品核心）**：① 选型改**按功能块限定候选**——原来把 402 个器件全丢给模型，「LDO」被选成 XC61（电压检测 IC）；修时又发现 `BLOCK_TO_CATEGORY` 写的是官方分类全名、而池里是简化名（ldo/dcdc/mcu），**永远匹配不上**，改关键词匹配后候选质量正常（power_ldo → XC6206/AMS1117/78L05/HT7533；mcu → STM32F030/CH32V003/ESP32-C3）；② **无源件补齐三个 bug 叠加**导致一直补不上：`isActiveIc` 要求引脚≥5（SOT-223 的 3 脚 LDO 全被排除）、`hasPowerPin` 只认 VCC/VDD（LDO 引脚叫 VIN/VOUT）、cli.ts 里本地库缺件时 `if (!lp) continue` **静默丢弃**。修后实测：补上 100nF+10uF，**ERC 0 error 0 warning**（原来是 3 个单引脚网络）。 |
 | 2026-12-07(17) | **agent 全链路自主验证 + 实战手册**：① agent 自主跑完整链路 **13 个工具 / 19 步 / 顺序全对**（project→search×4→place×3→wiring→check→inspect×2→review→pcb_sync→pcb_layout→pcb_status→pcb_route→fab→review→snapshot），并如实报告了板框缺失与走线间距两项限制；② 新增 `docs/12-嘉立创EDA-CLI实战手册.md`（11 章），把 16 轮踩的坑整理成独立文档，每条注明「怎么发现的/错了会怎样」；③ 布线改逐条评分（几何实时更新），诚实记录效果有限（20→20）与原因是单层固有限制。 |
@@ -102,7 +103,7 @@ agent 能自主跑完整链路并**诚实区分 blocked / mustFix**。
 | 客户端路径 | `E:\lcEDA\lceda-pro\lceda-pro.exe` |
 | 版本 | `JLCEDA Pro 4.1.126.e878aa07` |
 | CLI 可用性 | ✅（`--help` 首行是版本；`mode query` 返回当前模式） |
-| 运行模式 | **HALF_OFFLINE（半离线）**——免登录依赖、工程存本地；ONLINE 模式无法用 `mode switch` 切换（官方限制），需 GUI 手动切 |
+| 运行模式 | **ONLINE（已登录）**——2026-12-07 用户登录后进入。ONLINE 无法用 `mode switch` 切换（官方：`online is not switchable`），只能靠界面登录/登出。HALF_OFFLINE 免登录、工程存本地；ONLINE 工程在云端，API 响应明显更慢（单次建工程+建板可能超 200s，要拆小步） |
 | **工程落盘位置** | `E:\OneDrive\文档\LCEDA-Pro\projects\`（folder 工程，双向同步：编辑器保存落盘、磁盘编辑重载） |
 | 4.1.60 及更早 | ❌ 无 CLI：`--help` 落到内嵌 node，输出 `Usage: node [options]` |
 | `--version` | 返回 `v24.14.1`（Electron 的 Node 版本）**不能用来判断客户端版本** |
@@ -313,7 +314,7 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | **PCB/SCH API 全都静默失败**（返回 null / undefined，不报错） | 文档未就绪。官方原文：「避免在文档未就绪时发起读写导致**静默失败**或 `create` 挂起」。用 `setTimeout` 硬等不可靠 | 一律 `openDocument(uuid)` + `waitForDocumentReady(uuid, 20000)` |
 | `importChanges` 返回 false 且 0 个元件 | 原理图与 PCB 不在同一个 Board 下（没有三方关联） | 先查 `getAllBoardsInfo` 找同时有 `schematic` 和 `pcb` 的 board |
 | 新建工程后 `getReadyState` 一直 `notLoaded` | `createProject` 在已有 session 里不稳定；轮询 8 次仍不就绪 | 复用已就绪的 session + 现有工程，不要每次新建 |
-| **板框画不上**（全部 API 路径失败） | HALF_OFFLINE + 4.1.126 实测：`createPolygon` 试扁平/嵌套/{x,y}/L+坐标 四种入参 + `createComplexPolygon` **全部 undefined**（文档已就绪 ready:true，不是时序问题）；`PrimitiveLine.create` 任意 net 值都抛 `Cannot read properties of undefined (reading 'primitiveId')`；`PrimitiveRegion.create` 报 `this.complexPolygon.getSource is not a function`（它要 IPCB_ComplexPolygon **对象**，而 createComplexPolygon 返回 undefined，链断了） | **必须切 ONLINE 模式验证是否半离线限制**，或升级客户端。文档：板框层 = 11 且必须用 Polyline（Line 不适用） |
+| **板框画不上**（全部 API 路径失败） | **已在 ONLINE 模式复验，结论是 4.1.126 的 API 缺陷、不是模式限制**。ONLINE 登录后重跑，结果与 HALF_OFFLINE 完全一致：`createPolygon`（扁平/嵌套）与 `createComplexPolygon` 全 `undefined`；`PrimitiveLine.create(layer 11)` 任意 net 都抛 `Cannot read properties of undefined (reading 'primitiveId')`；`PrimitiveRegion.create` 要 `IPCB_ComplexPolygon` 对象而造不出；回读 layer 11 图元数 = 0。文档已就绪（`ready:true`、`docReady:true`），不是时序问题 | **只能人工**：在 EDA 界面手画一次矩形板框保存，之后用 `dmt_Board.copyBoard(模板板名)` 复制成新板（新板继承板框），一次手工长期复用。文档：板框层 = 11 且必须用 Polyline（Line 不适用） |
 | **autoRouting 一秒返回但 0 段走线** | `startAutoRouting` 明确报「自动布线作业启动失败（引擎拒绝或画布未就绪）」——**没有板框时布线引擎拒绝工作** | 板框是布线的硬前置。先解决板框再验布线 |
 | 官方 `autoLayout` 后焊盘仍重叠 | 它**不做间距优化**：3 个器件也能让 U1 与 C2 中心距 47mil，而焊盘半宽和 39.5 + 半高和 46.3 → 真重叠（DRC 报 0.006mm） | `eda_pcb_layout` 默认改网格引擎（包围盒 + 60mil gap）；`engine:'auto'` 才用官方算法 |
 | 模型不知道能做 PCB / 导出制造文件 | 提示词只列了 10 个工具，实际注册 14 个 | 提示词必须与实际工具清单同步——这是"能力存在但模型不知道"的典型盲区，改工具后要检查提示词 |
