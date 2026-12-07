@@ -11,6 +11,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { Session } from '../agent/session.ts';
 import { collectReportData } from '../report/collect.ts';
@@ -90,7 +91,9 @@ export async function runReport(opts: ReportOptions): Promise<ReportResult> {
   let built = false;
   if (!opts.dataOnly) {
     // 构建脚本读 examples/report-data/demo.json；这里通过环境变量指向真实数据
-    const repoRoot = resolve(dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../..');
+    // 注意：必须用 fileURLToPath，new URL().pathname 会把空格编码成 %20，
+    // 导致 "找不到 .../DeepSeek%20Harness/..." 这种假路径错误。
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
     const res = buildHtml(repoRoot, dataPath);
     if (res.ok) {
       htmlPath = resolve(opts.htmlOut ?? 'ui/report.html');
