@@ -82,16 +82,23 @@ function main(): void {
   } else {
     git(['add', '-A']);
 
-    // 暂存之后、提交之前剔除临时脚本（`scripts/_xxx` 这类一次性文件）
+    // 暂存之后、提交之前剔除**新增**的临时脚本（`scripts/_xxx`）。
+    // 注意：只拦新增（A），删除（D）必须放行——否则清理临时文件的提交永远进不来。
     const tempPattern = /^scripts\/_/;
-    const staged = git(['diff', '--cached', '--name-only'])
+    const staged = git(['diff', '--cached', '--name-status'])
       .split('\n')
       .map((x) => x.trim())
-      .filter((x) => x && tempPattern.test(x));
+      .filter(Boolean)
+      .map((line) => {
+        const parts = line.split('\t');
+        return { status: parts[0] ?? '', path: parts[1] ?? '' };
+      })
+      .filter((x) => (x.status.startsWith('A') || x.status === '?') && tempPattern.test(x.path));
+
     if (staged.length > 0 && !process.argv.includes('--force-temp')) {
-      console.log('\n⚠ 检测到临时脚本，已从暂存区剔除（加 --force-temp 可强制提交）：');
-      for (const f of staged) console.log('   ', f);
-      tryGit(['reset', '-q', 'HEAD', '--', ...staged]);
+      console.log('\n⚠ 检测到新增的临时脚本，已从暂存区剔除（加 --force-temp 可强制提交）：');
+      for (const f of staged) console.log('   ', f.path);
+      tryGit(['reset', '-q', 'HEAD', '--', ...staged.map((x) => x.path)]);
     }
 
     const commit = tryGit(['commit', '-m', message]);
