@@ -107,8 +107,20 @@ export function validateWiring(
     // **信号网络则必须阻断**——那通常意味着某个器件有一端忘了连，
     // 实测分压器只连了一端，两个电阻各有 1 脚悬空，板上根本不能工作。
     if (pinsRaw.length === 1) {
-      if (isPowerOrGroundNet(name)) {
+      // **NC（未连接）网络本来就是单引脚**：模型常用 NC_xxx 标记不用到的脚，
+      // 这是正确的做法，不该当成"电路不通"。实测 U1.4/U1.5 被标 NC_U1_4/NC_U1_5
+      // 时被我的规则拦住，导致整个连线规划失败。
+      if (/(^|_)NC(_|$)/i.test(String(name ?? '').trim())) {
+        notes.push(`nets[${i}](${name}) 是 NC（未连接）标记，允许单引脚`);
+      } else if (isPowerOrGroundNet(name)) {
         notes.push(`nets[${i}](${name}) 只有 1 个引脚（电源入口，可接受）`);
+      } else if (/(^|_)(HIGH|LOW|TIED|PULLUP|PULLDOWN)(_|$)/i.test(String(name ?? '').trim())) {
+        // 名字已经写明"接固定电平"（CE_HIGH / EN_LOW / TIED_HIGH），
+        // 电气上等价于并到电源网络，但单引脚仍不是好写法。
+        // 判 warning 不阻断，并在提示里给出正解。
+        notes.push(
+          `nets[${i}](${name}) 单引脚但名字表示接固定电平——建议直接并进 VCC/VBUS/GND 网络而不是单独建网`,
+        );
       } else {
         issues.push(
           `nets[${i}](${name}) 是信号网络但只有 1 个引脚（${pinsRaw[0]}）` +
@@ -175,6 +187,8 @@ const SYSTEM_PROMPT = `你是硬件连接工程师。给定器件清单与它们
 
 硬规则：
 1. pins 里的每个条目必须是形如 "REFDES.引脚号" 的字符串，且**必须来自给定引脚清单**。
+   **绝对不能编造位号**：清单里没有 R1 就不能写 R1.1。位号是 D1 / R1 / C1 / U1 这类，
+   但具体有哪些必须照抄清单——实测模型编了个 R1.1，而板上根本没有 R1，整轮连线作废。
 2. 每个引脚最多出现在一个网络里。
 3. 信号网络至少 2 个引脚；电源/地网络允许只有 1 个引脚（如板上只有一个器件接 VBUS）。
 4. 不要把两个输出脚放在同一个网络；不要在同一网络里混电源与地。
@@ -193,6 +207,11 @@ const SYSTEM_PROMPT = `你是硬件连接工程师。给定器件清单与它们
 - π 型滤波 / RC 滤波：电阻与电容之间的节点单独成网。
 - 串联限流（LED + R）：R 的一端接电源、另一端接 LED 阳极，LED 阴极接 GND。
 - 三极管/MOS 驱动：基极/栅极经电阻接控制信号，中间节点单独成网。
+- **使能脚接高/接低要并到电源网络，不要单独建网**：
+  LDO 的 CE/EN 接高电平 → 直接放进 VCC/VBUS 那个网络（和输入脚同一网络），
+  不能写成 'CE_HIGH: ["U1.3"]' 这种只有一个脚的网络——那等于没连。
+  同理 PULLUP/PULLDOWN 也要把电阻另一端并进目标电源网络。
+- 真正不用的脚才写 NC（命名成 NC 或 xxx_NC），NC 允许只有 1 个引脚。
 
 **所有器件引脚都必须出现在某个网络里**。确实不用的（NC、悬空脚）写成独立网络名
 或在 concerns 里逐条说明——不允许悄悄留一个只含 1 个引脚的信号网络，
@@ -230,7 +249,9 @@ export async function planWiring(
   placed: PlacedPart[],
   opts: WirerOptions = {},
 ): Promise<WiringResult> {
-  const maxAttempts = opts.maxAttempts ?? 3;
+  // 连线是不稳定环节（模型要同时照顾位数、极性、NC 标记），
+  // 3 次经常不够；实测同一条需求有时 3 次全挂、有时 1 次过。
+  const maxAttempts = opts.maxAttempts ?? 5;
   const digest = buildPinDigest(placed, spec);
   let feedback = '';
   let lastRaw = '';

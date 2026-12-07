@@ -244,6 +244,23 @@ export function candidatesByFunction(
   const lines: string[] = [];
 
   for (const f of functions) {
+    // **用户点名的器件直接锁定候选**：不参与选型、不许被替换。
+    // 需求里写「LDO 用 C9900012741」时，选型把 LDO 换成别的型号 = 静默违背用户意图。
+    const fixed = (f as { fixedLcsc?: string }).fixedLcsc?.trim().toUpperCase();
+    if (fixed && /^C\d+$/i.test(fixed)) {
+      allowedByFunction.set(f.id, new Set([fixed]));
+      const pooled = pool.find((p) => p.lcsc.toUpperCase() === fixed);
+      lines.push(`### ${f.id} [${f.blockKind}] ${f.name}`);
+      lines.push(`用途：${f.description}`);
+      lines.push(
+        `候选（**用户指定，唯一**）：${fixed}` +
+          (pooled
+            ? `(${pooled.package}/${(pooled.model || pooled.name).slice(0, 24)}/库存${pooled.stock})`
+            : '（池里没有这个料，仍按用户指定使用）'),
+      );
+      lines.push('');
+      continue;
+    }
     // 把功能块的名字和描述一起交给匹配器：模型经常把 blockKind 填成 other，
     // 但 name（如「限流电阻」「分压」）里带足了类别线索
     const extra = `${f.name ?? ''} ${f.description ?? ''}`;

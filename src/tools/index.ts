@@ -70,6 +70,29 @@ const RES: SymbolDef = {
   ],
 };
 
+/** 位号前缀：按器件类别取标准前缀（R/C/D/Q/Y/U），未知才用型号首字母 */
+function refdesPrefix(category: string, modelOrTitle: string): string {
+  const cat = category.toLowerCase();
+  if (cat === 'resistor') return 'R';
+  if (cat === 'capacitor') return 'C';
+  if (cat === 'led' || cat === 'diode') return 'D';
+  if (cat === 'bjt' || cat === 'mosfet') return 'Q';
+  if (cat === 'crystal' || cat === 'oscillator') return 'Y';
+  if (cat === 'inductor') return 'L';
+  if (cat === 'connector' || cat === 'usb') return 'J';
+  if (cat === 'switch') return 'SW';
+  if (cat === 'ldo' || cat === 'dcdc' || cat === 'mcu' || cat === 'ic') return 'U';
+  // 池里查不到类别时（比如立创自编码器件 C99000xxxxx），按型号/标题关键词兜底，
+  // 直接取首字母会得到 I1/C1 这种不规范的位号
+  const t = (modelOrTitle ?? '').toUpperCase();
+  if (/LDO|REGULATOR|CONVERTER|MCU|CHIP|SENSOR|DRIVER|AMPLIFIER|OPAMP|LOGIC/.test(t)) return 'U';
+  if (/CONN|HEADER|USB|SOCKET|TERMINAL/.test(t)) return 'J';
+  if (/CRYSTAL|OSCILLATOR|XTAL/.test(t)) return 'Y';
+  if (/INDUCTOR|FERRITE/.test(t)) return 'L';
+  const m = (modelOrTitle ?? '').match(/^[A-Za-z]+/);
+  return (m?.[0]?.slice(0, 1) ?? 'U').toUpperCase();
+}
+
 function outDir(ctx: ToolContext): string {
   const dir = join(ctx.session.state.projectDir, 'build');
   mkdirSync(dir, { recursive: true });
@@ -145,6 +168,13 @@ async function genSchematic(input: { parts?: string[]; nets?: Array<{ name: stri
   const sheetKey = `sheet/${PROJECT_ID}/1`;
   const parts = (input?.parts ?? []).filter((p) => /^C\d+$/i.test(p));
   const nets = input?.nets ?? [];
+  // 位号前缀要按器件类别取，需要器件池。加载失败就退化为型号首字母。
+  let partPool: Array<{ lcsc: string; category: string }> = [];
+  try {
+    partPool = (await loadPool()) as unknown as Array<{ lcsc: string; category: string }>;
+  } catch {
+    /* 池子读不到就用兜底 */
+  }
   let wireStats: { wires: number; segments: number; skipped: string[] } = { wires: 0, segments: 0, skipped: [] };
   const notes: string[] = [];
 
@@ -168,7 +198,13 @@ async function genSchematic(input: { parts?: string[]; nets?: Array<{ name: stri
           const used = new Set(Object.values(layout0).map((l) => l.refdes));
           const usedSlots = new Set(Object.values(layout0).map((l) => `${l.x},${l.y}`));
           let n = 1;
-          const prefix = (local.title.slice(0, 3).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'U');
+          // **位号前缀按器件类别取，不能取型号前几个字符。**
+          // 之前是 `title.slice(0,3)`，于是 KT-0603R → KT1、0603WAF2200T5E → 0601，
+          // 原理图上出现「KT1」「0601」这种不可读的位号，也没法按位号找料。
+          // 标准做法：电阻 R、电容 C、LED/二极管 D、三极管 Q、晶振 Y、IC U。
+          // 类别从器件池查（PartMeta 只有 Basic/Extended 供应类别，不是器件类别）。
+          const catL = (partPool.find((p) => p.lcsc.toUpperCase() === code.toUpperCase())?.category ?? '').toLowerCase();
+          const prefix = refdesPrefix(catL, local.title);
           while (used.has(`${prefix}${n}`)) n++;
           let idx = 0; let x = 40; let y = -50;
           while (usedSlots.has(`${x},${y}`)) { idx++; x = 40 + (idx % 4) * 60; y = -50 - Math.floor(idx / 4) * 60; }
@@ -224,27 +260,8 @@ async function genSchematic(input: { parts?: string[]; nets?: Array<{ name: stri
         // 原理图上出现「KT1」「0601」这种不可读的位号，也没法按位号找料。
         // 标准做法：电阻 R、电容 C、LED/二极管 D、三极管 Q、晶振 Y、IC U。
         // 类别要从器件池查（PartMeta 只有 Basic/Extended 这种供应类别，不是器件类别）。
-        let cat = '';
-        try {
-          const poolNow = await loadPool();
-          cat = (poolNow.find((p) => p.lcsc.toUpperCase() === code.toUpperCase())?.category ?? '').toLowerCase();
-        } catch {
-          /* 池子读不到就用兜底 */
-        }
-        const prefix = (() => {
-          if (cat === 'resistor') return 'R';
-          if (cat === 'capacitor') return 'C';
-          if (cat === 'led' || cat === 'diode') return 'D';
-          if (cat === 'bjt' || cat === 'mosfet') return 'Q';
-          if (cat === 'crystal' || cat === 'oscillator') return 'Y';
-          if (cat === 'inductor') return 'L';
-          if (cat === 'connector' || cat === 'usb') return 'J';
-          if (cat === 'switch') return 'SW';
-          if (cat === 'ldo' || cat === 'dcdc' || cat === 'mcu' || cat === 'ic') return 'U';
-          // 兜底：型号首字母（比取前 3 位可读）
-          const m = (src.meta.mpn ?? '').match(/^[A-Za-z]+/);
-          return (m?.[0]?.slice(0, 1) ?? 'U').toUpperCase();
-        })();
+        const cat = (partPool.find((p) => p.lcsc.toUpperCase() === code.toUpperCase())?.category ?? '').toLowerCase();
+        const prefix = refdesPrefix(cat, src.meta.mpn ?? '');
         while (used.has(`${prefix}${n}`)) n++;
         // 找一个没被占用的网格位
         let idx = 0;

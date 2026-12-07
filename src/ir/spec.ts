@@ -55,6 +55,17 @@ export type FunctionReq = {
     | 'other';
   description: string;
   required: boolean;
+  /**
+   * 用户**明确指定**的器件 C 码。
+   *
+   * 需求里写了「LDO 用 C9900012741」这种时，必须原样锁进这里：
+   *  - architect 不再为该功能块做选型，直接用这个 C 码
+   *  - 选不出来/池里没有也不许替换成别的料
+   *
+   * 踩过的坑：用户点名 3 个 C 码，Spec 只生成 1 个功能块，architect 还把
+   * LDO 换成了另一个型号——用户的选择被静默丢弃了。
+   */
+  fixedLcsc?: string;
 };
 
 /** 对外接口需求 */

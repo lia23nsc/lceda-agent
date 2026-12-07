@@ -89,18 +89,29 @@ export function runErc(netlist: Netlist): Diagnostic[] {
       const powerNet = /^(GND|AGND|DGND|PGND|EARTH|VSS|VCC|VDD|AVDD|DVDD|VDDIO|VBUS|VBAT|VSYS|VIN|VOUT|VREG|\+\d|3V3|5V|12V|1V8|2V5)/i.test(
         net.name.replace(/[^A-Za-z0-9+]/g, ''),
       );
-      // 其余（真正的信号网络只有一个脚）→ **error**：
-      // 这基本等于电路不通。之前一律 warning，导致「连线完全失败、
-      // 每个引脚各自成网」时报告仍显示 0 error —— 产物是废的却看起来成功。
+      // NC（未连接）标记：模型常用 NC_U1_4 / U1_PIN5_NC 表示"这个脚不用"，
+      // 单引脚是它的正常形态，不是电路不通
+      const ncNet = /(^|_)NC(_|$)/i.test(String(net.name ?? '').trim());
+      // 名字写明接固定电平（CE_HIGH / EN_LOW / TIED_HIGH / PULLUP）：
+      // 电气上等价于接电源，单引脚不理想但不该判 error。
+      // 实测 LDO 的 CE 脚接高，模型写成 CE_HIGH 单独成网，被误判为电路不通。
+      const tiedLevel = /(^|_)(HIGH|LOW|TIED|PULLUP|PULLDOWN)(_|$)/i.test(String(net.name ?? '').trim());
+      const tolerated = powerNet || ncNet || tiedLevel;
+      const why = powerNet
+        ? '（电源入口，可接受）'
+        : ncNet
+          ? '（NC 未连接标记）'
+          : tiedLevel
+            ? '（接固定电平；建议并进电源网络）'
+            : '（信号网络必须至少两端相连）';
       out.push(
         diag(
           'ERC_SINGLE_PIN_NET',
-          powerNet ? 'warning' : 'error',
-          `网络 ${net.name} 只有 1 个引脚：${fmtPin(p)}（${p.pinName}）` +
-            (powerNet ? '（电源入口，可接受）' : '（信号网络必须至少两端相连）'),
+          tolerated ? 'warning' : 'error',
+          `网络 ${net.name} 只有 1 个引脚：${fmtPin(p)}（${p.pinName}）${why}`,
           { net: net.name, refdes: p.refdes },
           { pin: fmtPin(p), pinType: p.pinType },
-          powerNet ? '确认是否为测试点' : '补上这一端的连线；多器件拓扑的中间节点两边都要接',
+          tolerated ? '确认是否为测试点或未连接标记' : '补上这一端的连线；多器件拓扑的中间节点两边都要接',
         ),
       );
       continue;
