@@ -18,6 +18,7 @@ import { validateSourceFile } from '../lib/eprj3/validate.ts';
 import { writeEpro2 } from '../lib/eprj3/epro2.ts';
 import { precheckForImport } from '../lib/eprj3/precheck.ts';
 import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, edaCheck } from './eda.ts';
+import { edaFab } from './eda-fab.ts';
 import { parseRecords } from '../lib/eprj3/record.ts';
 import { emitComponent, emitSymbol, emitWire, type SymbolDef } from '../kernel/emitter/sch.ts';
 import { emitWiring, absolutePin } from '../kernel/emitter/wiring.ts';
@@ -730,6 +731,27 @@ export function createRegistry(): ToolRegistry {
     idempotent: true,
     implemented: true,
     handler: async (i: unknown, ctx: ToolContext) => edaCheck(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_fab',
+    title: '导出制造文件',
+    description:
+      '把 PCB 导出成可下单的制造文件：Gerber（制版）、BOM（物料）、PickAndPlace（贴片坐标）。全走官方 API，格式即嘉立创要求。会报告 PCB 元件数与板框状态，识别"导出成功但空板"。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        formats: {
+          type: 'array',
+          items: { type: 'string', enum: ['gerber', 'bom', 'pickplace', 'netlist'] },
+          description: '要导出的类型，默认 gerber+bom+pickplace',
+        },
+        outDir: { type: 'string', description: '相对工程目录的输出目录，默认 build/fab' },
+      },
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { formats?: never; outDir?: string }, ctx: ToolContext) => edaFab(i, ctx),
   });
 
   reg.register({

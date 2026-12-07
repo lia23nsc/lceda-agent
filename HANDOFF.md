@@ -27,6 +27,7 @@
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(5) | **fab 导出打通**：新增 `src/tools/eda-fab.ts` + `eda_fab` 工具（工具总数 20）。全走官方 `pcb_ManufactureData`：Gerber / BOM / PickAndPlace / 网表。实测导出 `gerber.zip`（9 个标准层文件，含板框 `.GKO`）、`bom.xlsx`（有效 ZIP）、`pick-and-place.csv`（UTF-16LE + TAB）。关键坑：BOM 的 fileName **不能带扩展名**（传 `bom.xlsx` 得 `bom.xlsx.xlsx`）、Gerber 返回的 name **不带 .zip** 但内容是 ZIP。同时加了诚实性检查：报告 PCB 元件数与板框状态，识别「导出成功但空板」。 |
 | 2026-12-07(4) | **原理图设计规则优化 + GitHub 私有仓库**：① **GND/电源改用符号直连**，不再放网络标签（`createNetFlag` 引脚就在锚点，把锚点放引出线末端即电气连通；实测符号无 `getState_*` 方法，`net` 是直接属性）；② **丝印防堆叠**：新增 `layoutSilkscreen()`，位号移到元件上方、长器件名默认隐藏（`updateAttribute` 支持 key/x/y/valueVisible，属性名 `Designator`/`Name`）；③ **原理图名唯一**：`createSchematic(name)` 的 name 被忽略（变成 parentBoardName），固定生成 `Schematic1/2…`，导致 Source API 报「原理图名称不唯一」——新增 `ensureUniqueSchematicName()` 创建后改名；④ 两个假成功改为诚实失败：`DEVICE_NO_PINS`（库器件符号无引脚）、`WIRING_NO_SEGMENTS`（一条线都没画成）；⑤ GitHub 私有仓库 `eda_mxrsphj/lceda-agent`：`.gitignore`、首次提交、`scripts/sync.ts` 一键同步；本机无认证凭据待用户处理。真跑验证 `intentCheck consistent:true`、原理图名 `3V3_LDO_Regulator_..._7ac4bc`。测试 154 全绿 |
 | 2026-12-07(3) | **半离线生效 + 三层闭环全部达成**：① 用户切 HALF_OFFLINE：建工程免登录（直接 ready）、**工程落盘本地** `E:\OneDrive\文档\LCEDA-Pro\projects\`（双向同步）；② 官方校验器验磁盘产物 `P1.esch2` **ok:true**（90 记录）——"模型决策→invoke 编辑器→落盘→官方校验"全链路闭环；③ 修 `drcOk` 假阴性：`sch_Drc.check()` 需先激活 SCH 文档（不激活抛 `doctype(0) not support` 被吞成 false），`eda_check` 开头统一激活后，空页 true / NC 悬空 false（真实反映）；④ 确认 `sch_SourceDrc.check` alpha 未实装（"尚未实现"）。测试 154 全绿 |
 | 2026-12-07(2) | **官方公告对接 + intent 闭环打通**：① 调研官方新仓库 [easyeda/easyeda-client-cli](https://github.com/easyeda/easyeda-client-cli)（**Apache-2.0**），落地 `invoke` 两项官方能力：`--code-file`（>24KB 自动落临时文件，绕 Windows 32KB 限制，实测 24KB 通过）与 `--timeout` 透传（内层预算与外层对齐）；确认 ONLINE 模式**无法** `mode switch`（官方限制），半离线需 GUI 手动切；② **修 intent 误报 bug（两个叠加原因）**：画线没传 `net`（wire.net 全空）+ `eda_check` 读线不激活页（读的是别的页，实测 P1/P2 差 31 条线）——修复后真跑验证 `intentCheck:{"declared":3,"actual":3,"consistent":true}` ✔；③ `listWires`/`listComponents`/`getDesignator` 改属性优先（对象无 getState_* 方法，net/designator/primitiveId 是直接属性）；④ `drcOk:false` 无明细仍待解（sch_SourceDrc 是 alpha 接口）。测试 154 全绿 |
@@ -42,8 +43,9 @@
 
 ## 二、当前状态（一句话）
 
-**A 路径全链路可用**：一句话需求 → 模型自主搜器件/放置/连线/自查 → 工程落盘 → 官方校验器通过。
-原理图设计规则已定稿（GND 符号直连、丝印不堆叠、原理图名唯一、intent 一致）。
+**A 路径全链路可用，制造文件已能导出**：一句话需求 → 模型自主搜器件/放置/连线/自查 →
+工程落盘 → 官方校验器通过 → Gerber/BOM/坐标可下单。
+原理图设计规则已定稿；**PCB 布局尚未实现**（PCB 文档已随板自动创建，但上面还没有元件和板框）。
 代码已入 GitHub 私有仓库，闭源开发中。
 
 ---
@@ -111,6 +113,7 @@ node src/cli.ts agent "做一个3.3V稳压电路：LDO 5V→3.3V，输入输出�
 | `eda_wiring(nets)` | 短路 + 网络标签 + 电源符号 |
 | `eda_check()` | **自查**：`sch_Drc.check()` + `checkComponentOverlaps()`，只报本次放置的器件 |
 | `eda_inspect()` / `eda_snapshot(path?)` | 回读核对 / 导出 PNG 目视检查 |
+| `eda_fab(formats?, outDir?)` | **导出制造文件**：Gerber / BOM / PickAndPlace / 网表 |
 
 **干净输出实证**（`projects/agent-v2`，P2 页）：
 
@@ -267,6 +270,10 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | 连线 0 条却返回成功 | 引脚引用全解析不到时，旧代码仍返回 `ok:true` | `eda_wiring` 检测 `wires.length === 0` → 报 `WIRING_NO_SEGMENTS` |
 | 丝印属性怎么改位置 | 属性名是 `Designator` / `Name` / `Footprint`（`getAllPropertyNames` 可查全量），改位置用 `sch_SourcePrimitiveComponent.updateAttribute({projectId,schematicName,pageName,primitiveId,key,x,y,valueVisible})` | 见 `layoutSilkscreen()`：位号放上方、长器件名 `valueVisible:false` |
 | 多个 `waitForReady` 串起来超 60s | `invoke` 默认预算 60s，多步组合会 `REQUEST_TIMEOUT`（服务端可能仍在跑） | 显式传 `--timeout 100000`，或拆成多次 invoke |
+| BOM 文件名变成 `bom.xlsx.xlsx` | `getBomFile` 的 fileName **会自动加扩展名**，传 `bom.xlsx` 就重复了 | 传不带扩展名的 `bom` |
+| Gerber 没有 `.zip` 后缀但打不开 | `getGerberFile` 返回的 `file.name` 就是传入的 name（不带扩展名），内容是 ZIP | 落盘前补 `.zip`（见 `eda-fab.ts`） |
+| PnP 的 csv 读出来乱码 | `getPickAndPlaceFile(...,'csv')` 实际是 **UTF-16LE + TAB 分隔**（`fffe` BOM 魔数） | 按魔数判定编码，不要当 UTF-8 解析 |
+| 制造文件导出成功但没法下单 | 空 PCB 也能导出（Gerber 只有板框/钻孔） | `eda_fab` 报告 `pcbContent.components` 与 `hasOutline`，为 0/false 时给警告 |
 
 ### B 路径的坑（已降级，但记录下来）
 
@@ -346,12 +353,12 @@ node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning�
 
 ## 九、下一步（优先级顺序）
 
-1. **`fresh` 设为默认**：现在靠 prompt 要求模型传。应该在 `wish agent` 入口强制 `fresh:true`，避免模型忘记
-2. **`drcOk:false` 没解释**：`sch_Drc.check()` 只返回 boolean，查不到具体违规项。需要找带明细的接口或对比 `sch_SourceDrc`
-3. **步数经济学**：30 步里相当一部分花在搜索。可以给一份"常用器件速查"（LDO/电容/电阻的常用 C 码）
-4. **布局分区**：模型自己算坐标容易乱。可给 `eda_place` 加 `zone`（power/mcu/io）参数
-5. **PCB 侧**：`dmt_Pcb` 已随 Board 自动创建，但还没放封装/走线
-6. **落盘确认**：改完的工程存到哪了？ONLINE 模式下可能在云端
+1. **PCB 布局**（当前最高优先）：PCB 文档已随板自动创建，但上面**还没有元件和板框**。
+   需要：原理图 → PCB 的元件同步（Convert to PCB / Update PCB）、板框绘制、布局。
+   完成后 `eda_fab` 才能导出可下单的 Gerber。
+2. **增量改版接入 A 路径**：现在 `wish_change` 还是 B 路径文件级 diff。
+3. **DRC 明细**：`sch_SourceDrc` 是 alpha 未实装，只有 boolean。
+4. **仿真 / 指标复验**：`wish_verify` 的 metrics 层仍 skip。
 
 ---
 
