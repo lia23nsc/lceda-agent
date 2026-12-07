@@ -313,7 +313,38 @@ node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning�
 
 ---
 
-## 九、关键约束（不要违反）
+## 九、代码同步（GitHub 私有仓库）
+
+**状态：闭源开发中，完工并经所有者确认后才转开源。**
+
+| 项 | 值 |
+|---|---|
+| 仓库 | `https://github.com/eda_mxrsphj/lceda-agent.git`（私有） |
+| 分支 | `main` |
+| 首次提交 | `77656af` |
+| 第三方资产 | 只有 `vendor/easyeda-format-skill-main`（MIT，保留原 LICENSE） |
+
+### 每次改动后的同步
+
+```bash
+node scripts/sync.ts "feat: 这次改了什么"    # 提交 + 推送
+node scripts/sync.ts --status               # 只看状态
+```
+
+### 已配置的忽略项
+
+`.gitignore` 排除：`node_modules`、`.wish/`（运行时）、`projects/*/build/`（产物）、
+`projects/*`（测试工程，只留 `demo-minimal`）、`ui/shots/`、`research/easyeda-format-skill/`（与 vendor 重复）。
+
+### 认证（本机当前缺失）
+
+本机**无 SSH key、无 credential helper、无 gh CLI**，首次 push 需要用户二选一：
+1. 自己终端跑一次 `git push -u origin main`（弹窗输入后自动保存）
+2. 提供 PAT 后用 `git remote set-url` 带 token
+
+---
+
+## 十、关键约束（不要违反）
 
 1. **不读用户本地工程**（`.epro2` / `.epru`）——只从公开 API 和官方库取数据
 2. **SKIP ≠ PASS**——检查器没实现就明确写 `skip`，不许静默当通过
@@ -323,7 +354,7 @@ node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning�
 
 ---
 
-## 十、更新记录
+## 十一、更新记录
 
 | 时间 | 改动 |
 |---|---|
