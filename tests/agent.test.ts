@@ -38,7 +38,7 @@ function part(over: Partial<PartCandidate> = {}): PartCandidate {
 test('工具清单完整且有实现状态', () => {
   const reg = createRegistry();
   const names = reg.list().map((t) => t.name);
-  const EDA_TOOLS = ['eda_search', 'eda_project', 'eda_place', 'eda_wiring', 'eda_inspect', 'eda_snapshot', 'eda_check', 'eda_fab', 'eda_pcb_sync', 'eda_pcb_layout', 'eda_pcb_status'];
+  const EDA_TOOLS = ['eda_search', 'eda_project', 'eda_place', 'eda_wiring', 'eda_inspect', 'eda_snapshot', 'eda_check', 'eda_fab', 'eda_pcb_sync', 'eda_pcb_layout', 'eda_pcb_status', 'eda_remove', 'eda_replace'];
   assert.equal(names.length, 12 + EDA_TOOLS.length, `应为 12 个原有 + ${EDA_TOOLS.length} 个 EDA 工具`);
   for (const n of EDA_TOOLS) assert.ok(names.includes(n), `缺少 EDA 工具 ${n}`);
   for (const n of [
@@ -183,7 +183,7 @@ test('MCP：initialize / tools/list / tools/call 正常', async () => {
 
   const list = await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const tools = (list!.result as { tools: unknown[] }).tools;
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 25);
 
   await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'wish_gen_schematic', arguments: {} } });
   const verify = await server.handle({

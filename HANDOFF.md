@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(9) | **增量改版打通**：新增 `src/tools/eda-change.ts` 与 2 个工具（`eda_remove` / `eda_replace`），工具总数 25。实测：删除器件**连带清理其引脚所在导线**（7 段→2 段，释放 NET_A/NET_B）；替换器件**保留位号与坐标**（U1 从 PT5108 5 脚换成 10uF 2 脚）。顺带修 `getPinGeometry` 健壮性：它依赖**完整 projectId**，传截断值会静默返回空数组，导致误判「器件没有引脚定义」（`DEVICE_NO_PINS`）——已加图元 API 二级回退（不需要 projectId）。 |
 | 2026-12-07(8) | **PCB 环节打通一半**：新增 `src/tools/eda-pcb.ts` 与 3 个工具（`eda_pcb_sync` / `eda_pcb_layout` / `eda_pcb_status`），工具总数 23。实测 **原理图→PCB 同步可用**（`importChanges` 导入后 PCB 出现 U1 + 5 个焊盘）、`autoLayout` 可调用。**发现关键规则**：所有 PCB/SCH API 前必须 `openDocument` + `waitForDocumentReady`，否则静默失败（官方明确警告）——之前用 `setTimeout` 硬等是错的。**板框仍不可用**：`pcb_MathPolygon.createPolygon` 各种入参都返回 undefined，`pcb_PrimitivePolyline/Line.create` 抛内部错误，故 Gerber 缺外形层。 |
 | 2026-12-07(7) | **提交纪律成文**：把「较大功能改动必须提交」写进第〇节，给出判断标准表（必提/可并）、提交时机（可验证通过后立即提）、信息格式（type + 要点）。同时修 `sync.ts` 拦截逻辑 bug：之前把**删除**操作也拦了，导致两个临时脚本删了却没提交——现在只拦新增（A），删除（D）放行。 |
 | 2026-12-07(6) | **历史记录体系完善**：① 新增 `scripts/history.ts` 合并三套记录（Git 提交 / agent transcript / 工程快照），支持 `--agent`、`--all`、`--commit <sha>`；② `sync.ts` 加临时脚本拦截（`scripts/_` 前缀提交前自动剔除——曾把 `_handoff-fab.mjs` 误提交进 f63e84a）；③ 清理误提交的两个临时脚本，`_a-demo.ts` 转正为 `demo-workflow.ts`；④ 提交粒度收紧：完成一个小步骤就提交，不再攒。当前 8 个提交、87 步 agent 工具调用全程可查。 |
@@ -64,10 +65,10 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 二、当前状态（一句话）
 
-**A 路径全链路可用，PCB 已能同步与布局，但板框 API 不可用**：
-一句话需求 → 模型自主搜器件/放置/连线/自查 → 工程落盘 → 官方校验通过 →
-原理图同步到 PCB（含封装焊盘）→ 导出 Gerber/BOM/坐标。
-**缺口**：板框画不了，Gerber 缺外形层，还不能真正下单。
+**A 路径主干全通，只剩板框**：
+一句话需求 → 模型搜器件/放置/连线/自查 → 工程落盘 → 官方校验 → 同步 PCB → 导出 Gerber/BOM/坐标；
+需求变更可**增量改版**（删器件连带清线、替换器件保留位号坐标）。
+**唯一缺口**：板框 API 不可用，Gerber 缺外形层，还不能真正下单。
 代码已入 GitHub 私有仓库，闭源开发中。
 
 ---
@@ -139,6 +140,8 @@ node src/cli.ts agent "做一个3.3V稳压电路：LDO 5V→3.3V，输入输出�
 | `eda_pcb_sync(schematicUuid?)` | **原理图 → PCB**：官方 `importChanges`，含封装与焊盘 |
 | `eda_pcb_layout(timeoutMs?)` | **PCB 自动布局**：官方 `autoLayout`（阻塞） |
 | `eda_pcb_status()` | PCB 状态：元件/焊盘/板框/飞线 |
+| `eda_remove(designators, cleanWires?)` | **删除器件**：连带清理其引脚所在导线，释放网络 |
+| `eda_replace(designator, newLcsc)` | **替换器件**：删旧放新，保留位号与坐标 |
 
 **干净输出实证**（`projects/agent-v2`，P2 页）：
 
@@ -300,6 +303,10 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | 新建工程后 `getReadyState` 一直 `notLoaded` | `createProject` 在已有 session 里不稳定；轮询 8 次仍不就绪 | 复用已就绪的 session + 现有工程，不要每次新建 |
 | **板框画不上**（`createPolygon` → undefined，`Polyline.create` → 内部错误） | 4.1.126 实测：`pcb_MathPolygon.createPolygon` 试过扁平/嵌套/{x,y} 数组全部返回 undefined；`pcb_PrimitiveLine.create` 抛 `Cannot read properties of undefined (reading 'primitiveId')` | 暂不可用。文档说板框层 = 11 且**必须用 Polyline**（Line 不适用）。待换 ONLINE 模式或升级客户端再验 |
 | `autoLayout` 返回成功但元件没动 | 元件太少（≤1）或没有板框作参照 | 多放元件 + 先有板框；`eda_pcb_layout` 会返回 `movedCount` 与警告 |
+| 放置报 `DEVICE_NO_PINS`，但器件其实有引脚 | `getPinGeometry` 走 Source API，**依赖完整 projectId**；传截断 uuid 时它不报错、静默返回空数组 | 已加二级回退到 `getAllPinsByPrimitiveId`（图元 API 不需要 projectId），side 用相对元件中心推断 |
+| `eda_wiring` 报 `WIRING_NO_SEGMENTS` 但引脚解析正常 | `drawWire` 用 Source API，同样依赖完整 projectId；截断值会让画线全部失败 | session 里的 `projectId` 必须存**完整 64 位 uuid**，不要 slice |
+| 删器件后留下悬空线 | `sch_PrimitiveComponent.delete` **不会**连带删导线 | `eda_remove` 默认先按引脚坐标匹配删导线再删器件 |
+| `sch_PrimitiveWire` 没有 `remove` 方法 | 方法名是 `delete` | 用 `sch_PrimitiveWire.delete(ids)` |
 | BOM 文件名变成 `bom.xlsx.xlsx` | `getBomFile` 的 fileName **会自动加扩展名**，传 `bom.xlsx` 就重复了 | 传不带扩展名的 `bom` |
 | Gerber 没有 `.zip` 后缀但打不开 | `getGerberFile` 返回的 `file.name` 就是传入的 name（不带扩展名），内容是 ZIP | 落盘前补 `.zip`（见 `eda-fab.ts`） |
 | PnP 的 csv 读出来乱码 | `getPickAndPlaceFile(...,'csv')` 实际是 **UTF-16LE + TAB 分隔**（`fffe` BOM 魔数） | 按魔数判定编码，不要当 UTF-8 解析 |
@@ -383,12 +390,11 @@ node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning�
 
 ## 九、下一步（优先级顺序）
 
-1. **PCB 布局**（当前最高优先）：PCB 文档已随板自动创建，但上面**还没有元件和板框**。
-   需要：原理图 → PCB 的元件同步（Convert to PCB / Update PCB）、板框绘制、布局。
-   完成后 `eda_fab` 才能导出可下单的 Gerber。
-2. **增量改版接入 A 路径**：现在 `wish_change` 还是 B 路径文件级 diff。
-3. **DRC 明细**：`sch_SourceDrc` 是 alpha 未实装，只有 boolean。
-4. **仿真 / 指标复验**：`wish_verify` 的 metrics 层仍 skip。
+1. **板框**（唯一阻塞下单的缺口）：`createPolygon` 与 `Polyline/Line.create` 在 4.1.126 + HALF_OFFLINE 下都失败。
+   下一步试：切回 ONLINE 模式验证是否模式限制，或升级客户端。
+2. **DRC 明细**：`sch_SourceDrc` 是 alpha 未实装，只有 boolean。
+3. **仿真 / 指标复验**：`wish_verify` 的 metrics 层仍 skip。
+4. **板框打通后**：PCB 自动布线（`autoRouting`，900s 硬上限）+ 真实下单验证。
 
 ---
 

@@ -20,6 +20,7 @@ import { precheckForImport } from '../lib/eprj3/precheck.ts';
 import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, edaCheck } from './eda.ts';
 import { edaFab } from './eda-fab.ts';
 import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
+import { edaRemove, edaReplace } from './eda-change.ts';
 import { parseRecords } from '../lib/eprj3/record.ts';
 import { emitComponent, emitSymbol, emitWire, type SymbolDef } from '../kernel/emitter/sch.ts';
 import { emitWiring, absolutePin } from '../kernel/emitter/wiring.ts';
@@ -792,6 +793,43 @@ export function createRegistry(): ToolRegistry {
     idempotent: true,
     implemented: true,
     handler: async (i: unknown, ctx: ToolContext) => edaPcbStatus(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_remove',
+    title: '删除器件',
+    description:
+      '按位号删除原理图器件，并清理其引脚所在导线（增量改版用）。返回剩余元件数与被释放的网络名。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        designators: { type: 'array', items: { type: 'string' }, description: '位号列表，如 ["U1","C2"]' },
+        cleanWires: { type: 'boolean', description: '是否连带删除关联导线，默认 true' },
+      },
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { designators?: string[]; cleanWires?: boolean }, ctx: ToolContext) =>
+      edaRemove(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_replace',
+    title: '替换器件',
+    description:
+      '删旧放新并保留位号与坐标（如把 LDO 换成另一款）。原连线会被清理，需要重新 eda_wiring。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        designator: { type: 'string', description: '要替换的位号，如 U1' },
+        newLcsc: { type: 'string', description: '新器件 C 码，如 C1234' },
+      },
+      required: ['designator', 'newLcsc'],
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { designator: string; newLcsc: string }, ctx: ToolContext) =>
+      edaReplace(i, ctx),
   });
 
   reg.register({

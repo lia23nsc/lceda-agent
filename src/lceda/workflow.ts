@@ -338,9 +338,20 @@ export async function placeComponent(
   return run(ctx, code);
 }
 
-/** 读引脚几何（含 side / length / bodyBBox） */
+/**
+ * 读引脚几何（含 side / length / bodyBBox）。
+ *
+ * 实测坑：`sch_SourcePin.getGeometry` 依赖**完整且正确**的 `projectId`
+ * （传截断的 uuid 它不报错，直接返回空数组）。空数组会被上层误判成
+ * "这个器件没有引脚定义"，从而错误地拒绝放置。
+ *
+ * 所以这里做两级回退：
+ *  1. Source API（信息最全，有 side/length/bodyBBox）；
+ *  2. 图元 API `getAllPinsByPrimitiveId`（不需要 projectId，只有 x/y/名称）；
+ *     side 用引脚相对元件中心的位置推断。
+ */
 export async function getPinGeometry(ctx: LcedaContext, primitiveId: string): Promise<PinGeometry[]> {
-  const code = `
+  const sourceCode = `
     const r = await eda.sch_SourcePin.getGeometry({
       projectId: ${JSON.stringify(ctx.projectId)},
       schematicName: ${JSON.stringify(ctx.schematicName)},
@@ -353,7 +364,37 @@ export async function getPinGeometry(ctx: LcedaContext, primitiveId: string): Pr
       x: p.x, y: p.y, side: p.side, length: p.length, bodyBBox: p.bodyBBox
     }));
   `;
-  return run(ctx, code);
+
+  const fromSource = await run<PinGeometry[]>(ctx, sourceCode).catch(() => [] as PinGeometry[]);
+  if (fromSource.length > 0) return fromSource;
+
+  // 回退：图元 API，不依赖 projectId
+  const fallbackCode = `
+    const comps = await eda.sch_PrimitiveComponent.getAll();
+    const comp = (comps || []).find(c => String(c.primitiveId) === ${JSON.stringify(primitiveId)});
+    const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(${JSON.stringify(primitiveId)}).catch(() => []);
+    if (!pins || pins.length === 0) return [];
+    const cx = comp ? Number(comp.x) : null;
+    const cy = comp ? Number(comp.y) : null;
+    const xs = pins.map(p => Number(p.x));
+    const minX = Math.min(...xs), maxX = Math.max(...xs);
+    return pins.map(p => {
+      const x = Number(p.x), y = Number(p.y);
+      // 没有任何 side 信息时，用相对元件中心的方位推断
+      let side = 'left';
+      if (cx !== null && Math.abs(x - cx) > 1) side = x < cx ? 'left' : 'right';
+      else if (cy !== null && Math.abs(y - cy) > 1) side = y > cy ? 'top' : 'bottom';
+      return {
+        pinId: String(p.pinNumber ?? ''),
+        pinNumber: String(p.pinNumber ?? ''),
+        pinName: String(p.pinName ?? ''),
+        x, y, side,
+        length: Number(p.pinLength ?? 10),
+      };
+    });
+  `;
+
+  return run<PinGeometry[]>(ctx, fallbackCode).catch(() => [] as PinGeometry[]);
 }
 
 /** 画一条折线导线（坐标数组格式），返回组 id 与网络名 */
