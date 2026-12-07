@@ -1,19 +1,54 @@
 # 交接文件（HANDOFF）
 
 > **给下一个接手的人/Agent 看的第一份文件。**
-> 每次有实质性改动就追加到「更新记录」，并同步修改上面的状态区。
-> 最后更新：2026-12-05（第二次）
 
 ---
 
-## 一、当前状态（一句话）
+## 〇、怎么读这个文件（**先读本节**）
 
-**智能层已接到 A 路径，AgentLoop 接真模型跑通完整闭环：搜器件 → 放置 → 连线 → 自查 → 导出。**
-实跑能产出一张干净可读的 3.3V LDO 原理图（3 器件、3 网络、0 重叠）。
+**读取顺序：**
+
+1. **先看「最近改动」** —— 最新在最上面，一眼知道上次做到哪
+2. **再看「当前状态」** —— 一句话概括
+3. 然后按需查：坑表（第五节）、代码地图（第六节）、下一步（第八节）
+
+**写入纪律（每次完成一个部分就执行，不要攒）：**
+
+1. 完成一个可验证的部分后，**立刻**在「最近改动」**顶部**加一行（倒序，最新在最上面）
+2. 同步更新「当前状态」那一句
+3. 新踩的坑**立刻**进第五节的表（现象 / 原因 / 修法）——这是这个文件最值钱的部分
+4. 有实质改动就跑一次 `node scripts/sync.ts "docs: ..."` 推送到私有仓库
+
+**为什么倒序**：这个文件会越来越长，正序需要滚到底才知道最新进展，倒序则永远第一屏可见。
 
 ---
 
-## 二、最重要的一个事实
+## 一、最近改动（**倒序，最新在上**）
+
+| 时间 | 改动 |
+|---|---|
+| 2026-12-07(4) | **原理图设计规则优化 + GitHub 私有仓库**：① **GND/电源改用符号直连**，不再放网络标签（`createNetFlag` 引脚就在锚点，把锚点放引出线末端即电气连通；实测符号无 `getState_*` 方法，`net` 是直接属性）；② **丝印防堆叠**：新增 `layoutSilkscreen()`，位号移到元件上方、长器件名默认隐藏（`updateAttribute` 支持 key/x/y/valueVisible，属性名 `Designator`/`Name`）；③ **原理图名唯一**：`createSchematic(name)` 的 name 被忽略（变成 parentBoardName），固定生成 `Schematic1/2…`，导致 Source API 报「原理图名称不唯一」——新增 `ensureUniqueSchematicName()` 创建后改名；④ 两个假成功改为诚实失败：`DEVICE_NO_PINS`（库器件符号无引脚）、`WIRING_NO_SEGMENTS`（一条线都没画成）；⑤ GitHub 私有仓库 `eda_mxrsphj/lceda-agent`：`.gitignore`、首次提交、`scripts/sync.ts` 一键同步；本机无认证凭据待用户处理。真跑验证 `intentCheck consistent:true`、原理图名 `3V3_LDO_Regulator_..._7ac4bc`。测试 154 全绿 |
+| 2026-12-07(3) | **半离线生效 + 三层闭环全部达成**：① 用户切 HALF_OFFLINE：建工程免登录（直接 ready）、**工程落盘本地** `E:\OneDrive\文档\LCEDA-Pro\projects\`（双向同步）；② 官方校验器验磁盘产物 `P1.esch2` **ok:true**（90 记录）——"模型决策→invoke 编辑器→落盘→官方校验"全链路闭环；③ 修 `drcOk` 假阴性：`sch_Drc.check()` 需先激活 SCH 文档（不激活抛 `doctype(0) not support` 被吞成 false），`eda_check` 开头统一激活后，空页 true / NC 悬空 false（真实反映）；④ 确认 `sch_SourceDrc.check` alpha 未实装（"尚未实现"）。测试 154 全绿 |
+| 2026-12-07(2) | **官方公告对接 + intent 闭环打通**：① 调研官方新仓库 [easyeda/easyeda-client-cli](https://github.com/easyeda/easyeda-client-cli)（**Apache-2.0**），落地 `invoke` 两项官方能力：`--code-file`（>24KB 自动落临时文件，绕 Windows 32KB 限制，实测 24KB 通过）与 `--timeout` 透传（内层预算与外层对齐）；确认 ONLINE 模式**无法** `mode switch`（官方限制），半离线需 GUI 手动切；② **修 intent 误报 bug（两个叠加原因）**：画线没传 `net`（wire.net 全空）+ `eda_check` 读线不激活页（读的是别的页，实测 P1/P2 差 31 条线）——修复后真跑验证 `intentCheck:{"declared":3,"actual":3,"consistent":true}` ✔；③ `listWires`/`listComponents`/`getDesignator` 改属性优先（对象无 getState_* 方法，net/designator/primitiveId 是直接属性）；④ `drcOk:false` 无明细仍待解（sch_SourceDrc 是 alpha 接口）。测试 154 全绿 |
+| 2026-12-07 | **运行历史 + GitHub 参考落地**：① `TranscriptStore`（`src/agent/transcript.ts`）决策链落盘 JSONL，`wish transcripts` 查看、`--resume` 续跑注入上下文（6 个测试）；② 调研同类项目（akcli/fragua MIT、pcb-agent GPL 只看概念，见 `docs/11-参考项目调研.md`），落地三点：**intent-vs-actual 一致性检查**（eda_wiring 声明的网 vs eda_check 实际的网，missing 即没画成）、**context budget**（eda_inspect 默认摘要 full:true 才全量）、**capabilities 自描述**（`wish capabilities` 输出 19 工具+schema+环境状态）；③ `eda_search` 冷启动 1.5s 重试。测试 154 全绿。⚠️ 客户端登录态过期需重新登录（`username` 读不到） |
+| 2026-12-05(6) | **修标签重复 + 参数解析**：`planNetLayout` 改为一网络一主干一标签（v2 给每引脚放标签导致 VBUS_5V 出现 3 次）；`coerceNets` 四层兜底解决模型畸形 JSON（转义缺引号、双重编码、残缺）；`eda_wiring` schema 去掉 required；`eda_place` 加 `avoidCollision` 自动避让；`parseToolArguments` 三种畸形输入覆盖；测试 148 全绿 |
+| 2026-12-05(5) | **agent 闭环补齐**：新增 `eda_check`（`sch_Drc` + 重叠检测，只报本次器件）；`fresh:true` 改为**新建原理图与图页**（彻底隔离历史）；新增 `src/lceda/zip-image.ts` 处理"导出是 zip 不是 PNG"；实跑产出干净原理图（3 器件/3 网络/0 重叠，见 `ui/shots/agent-p2.png`）；工具总数 19，测试 147 全绿 |
+| 2026-12-05(4) | **AgentLoop 首次接真模型跑通**：新增 `src/tools/eda.ts`（5 个 EDA 工具）+ `src/agents/eda-agent.ts`（系统提示词）+ `wish agent` 命令。模型自主完成"搜器件→放置→连线→自检→给结论"，实跑输出见第四节。修 6 条 agent 层坑（构造参数顺序、编造 C 码、搜符号空转、步数不够、参数格式、图面累积） |
+| 2026-12-05(3) | **可读性重做**：连线从"拉主干"改为**短线+网络标签**（`src/lceda/schematic-layout.ts`）；位号用 `modify(id,{designator})` 真写入（`U?`→`U1`）；布局间距 `stepX 180→340`、起点 `originY 100→520`；新增 PNG 导出自检 `scripts/_shot.ts`；记录 3 条新坑（布局过密、同名板累积、图像 API 需转 Base64） |
+| 2026-12-05(2) | **智能层接上 A 路径**：新增 `src/agents/abuild.ts` + `wish a-build`；`workflow.ts` 加 `findDeviceByLcsc` / `getDesignator`；修位号不唯一导致的连线失败；记录 3 条新坑（位号 `U?`、search 不保证精确、多器件同名） |
+| 2026-12-05 | 建文件。A 路径端到端跑通（demo 输出见第四节）；`workflow.ts` 封装 10 个函数；确认客户端 4.1.126 才有 CLI；记录 11 条 API 坑 |
+
+---
+
+## 二、当前状态（一句话）
+
+**A 路径全链路可用**：一句话需求 → 模型自主搜器件/放置/连线/自查 → 工程落盘 → 官方校验器通过。
+原理图设计规则已定稿（GND 符号直连、丝印不堆叠、原理图名唯一、intent 一致）。
+代码已入 GitHub 私有仓库，闭源开发中。
+
+---
+
+## 三、最重要的一个事实
 
 官方文档 `https://prodocs.lceda.cn/docs/cli-for-ai.md` 明确写：
 
@@ -25,7 +60,7 @@
 
 ---
 
-## 三、环境事实（实测）
+## 四、环境事实（实测）
 
 | 项 | 值 |
 |---|---|
@@ -40,7 +75,7 @@
 
 ---
 
-## 四、A 路径：已验证的能力
+## 五、已验证的能力
 
 全部在 `src/lceda/workflow.ts`，全部本机实测过。
 
@@ -176,7 +211,7 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 
 ---
 
-## 五、踩过的坑（照着做能省时间）
+## 六、踩过的坑（照着做能省时间）
 
 ### A 路径的 API 坑
 
@@ -225,6 +260,13 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | `drcOk` 一直 false（假阴性） | `sch_Drc.check()` **必须先激活 SCH 文档**，否则抛 `doctype(0) not support check sch drc`，错误被 try/catch 吞成 false | `eda_check` 开头统一 `activatePage(pageUuid)`；修复后空页 true、NC 悬空 false（真实反映设计状态） |
 | `sch_SourceDrc.check()` 报"尚未实现" | alpha 接口**未实装**（4.1.126 实测 `SYS_ApiError: SCH_SourceDrc.check 尚未实现`） | DRC 明细只能用 `sch_Drc.check()` 的 boolean；悬空引脚等提示靠模型结合图面解读 |
 | `format validate` 验磁盘产物 | —— | **闭环已达成**：agent 在编辑器画 → 落盘 `.esch2` → 官方校验器 `ok:true`（实测 P1.esch2 90 记录通过） |
+| **原理图名称不唯一** → Source API 全废 | `createSchematic(name)` 的 name **不会**成为原理图名（变成 `parentBoardName`），原理图固定叫 `Schematic1/2…`。多个工程同名一撞，所有需要 `schematicName` 的 API 报 `INTERNAL_ERROR: 原理图名称不唯一` | 创建后立刻 `dmt_Schematic.modifySchematicName(uuid, 唯一名)`（见 `ensureUniqueSchematicName`），名字带 uuid 前 6 位 |
+| 电源/地符号的引脚在哪 | `createNetFlag(type, net, x, y)` 的**引脚就在锚点 (x,y)** | 把锚点放在导线端点即可电气连通（GND 直连就是这么实现的） |
+| `createNetFlag` 参数错位 | 官方签名 `(identification, net, x, y)`，**net 必填**。曾写「net 为空就省略参数」→ x/y 前移到 net 位置 | 永远传 net（空则退回 `GND`/`VCC`） |
+| 器件放置成功但 `pins: []` | 库里确实有**符号无引脚定义**的占位件，静默放上去会让后续连线全部落空 | `eda_place` 检测 `pins.length === 0` → 报 `DEVICE_NO_PINS`，提示换器件 |
+| 连线 0 条却返回成功 | 引脚引用全解析不到时，旧代码仍返回 `ok:true` | `eda_wiring` 检测 `wires.length === 0` → 报 `WIRING_NO_SEGMENTS` |
+| 丝印属性怎么改位置 | 属性名是 `Designator` / `Name` / `Footprint`（`getAllPropertyNames` 可查全量），改位置用 `sch_SourcePrimitiveComponent.updateAttribute({projectId,schematicName,pageName,primitiveId,key,x,y,valueVisible})` | 见 `layoutSilkscreen()`：位号放上方、长器件名 `valueVisible:false` |
+| 多个 `waitForReady` 串起来超 60s | `invoke` 默认预算 60s，多步组合会 `REQUEST_TIMEOUT`（服务端可能仍在跑） | 显式传 `--timeout 100000`，或拆成多次 invoke |
 
 ### B 路径的坑（已降级，但记录下来）
 
@@ -237,7 +279,7 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 
 ---
 
-## 六、代码地图
+## 七、代码地图
 
 ### A 路径（当前主线）
 
@@ -290,7 +332,7 @@ src/lib/eprj3/precheck.ts      导入前自检（实测能复现"空壳"错误�
 
 ---
 
-## 七、测试状态
+## 八、测试状态
 
 ```
 node --test tests/*.test.ts   → 147 pass / 0 fail
@@ -302,7 +344,7 @@ node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning�
 
 ---
 
-## 八、下一步（优先级顺序）
+## 九、下一步（优先级顺序）
 
 1. **`fresh` 设为默认**：现在靠 prompt 要求模型传。应该在 `wish agent` 入口强制 `fresh:true`，避免模型忘记
 2. **`drcOk:false` 没解释**：`sch_Drc.check()` 只返回 boolean，查不到具体违规项。需要找带明细的接口或对比 `sch_SourceDrc`
@@ -313,7 +355,7 @@ node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning�
 
 ---
 
-## 九、代码同步（GitHub 私有仓库）
+## 十、代码同步（GitHub 私有仓库）
 
 **状态：闭源开发中，完工并经所有者确认后才转开源。**
 
@@ -344,7 +386,7 @@ node scripts/sync.ts --status               # 只看状态
 
 ---
 
-## 十、关键约束（不要违反）
+## 十一、关键约束（不要违反）
 
 1. **不读用户本地工程**（`.epro2` / `.epru`）——只从公开 API 和官方库取数据
 2. **SKIP ≠ PASS**——检查器没实现就明确写 `skip`，不许静默当通过
@@ -354,16 +396,3 @@ node scripts/sync.ts --status               # 只看状态
 
 ---
 
-## 十一、更新记录
-
-| 时间 | 改动 |
-|---|---|
-| 2026-12-05 | 建文件。A 路径端到端跑通（demo 输出见第四节）；`workflow.ts` 封装 10 个函数；确认客户端 4.1.126 才有 CLI；记录 11 条 API 坑 |
-| 2026-12-05(2) | **智能层接上 A 路径**：新增 `src/agents/abuild.ts` + `wish a-build`；`workflow.ts` 加 `findDeviceByLcsc` / `getDesignator`；修位号不唯一导致的连线失败；记录 3 条新坑（位号 `U?`、search 不保证精确、多器件同名） |
-| 2026-12-05(3) | **可读性重做**：连线从"拉主干"改为**短线+网络标签**（`src/lceda/schematic-layout.ts`）；位号用 `modify(id,{designator})` 真写入（`U?`→`U1`）；布局间距 `stepX 180→340`、起点 `originY 100→520`；新增 PNG 导出自检 `scripts/_shot.ts`；记录 3 条新坑（布局过密、同名板累积、图像 API 需转 Base64） |
-| 2026-12-05(4) | **AgentLoop 首次接真模型跑通**：新增 `src/tools/eda.ts`（5 个 EDA 工具）+ `src/agents/eda-agent.ts`（系统提示词）+ `wish agent` 命令。模型自主完成"搜器件→放置→连线→自检→给结论"，实跑输出见第四节。修 6 条 agent 层坑（构造参数顺序、编造 C 码、搜符号空转、步数不够、参数格式、图面累积） |
-| 2026-12-05(5) | **agent 闭环补齐**：新增 `eda_check`（`sch_Drc` + 重叠检测，只报本次器件）；`fresh:true` 改为**新建原理图与图页**（彻底隔离历史）；新增 `src/lceda/zip-image.ts` 处理"导出是 zip 不是 PNG"；实跑产出干净原理图（3 器件/3 网络/0 重叠，见 `ui/shots/agent-p2.png`）；工具总数 19，测试 147 全绿 |
-| 2026-12-05(6) | **修标签重复 + 参数解析**：`planNetLayout` 改为一网络一主干一标签（v2 给每引脚放标签导致 VBUS_5V 出现 3 次）；`coerceNets` 四层兜底解决模型畸形 JSON（转义缺引号、双重编码、残缺）；`eda_wiring` schema 去掉 required；`eda_place` 加 `avoidCollision` 自动避让；`parseToolArguments` 三种畸形输入覆盖；测试 148 全绿 |
-| 2026-12-07 | **运行历史 + GitHub 参考落地**：① `TranscriptStore`（`src/agent/transcript.ts`）决策链落盘 JSONL，`wish transcripts` 查看、`--resume` 续跑注入上下文（6 个测试）；② 调研同类项目（akcli/fragua MIT、pcb-agent GPL 只看概念，见 `docs/11-参考项目调研.md`），落地三点：**intent-vs-actual 一致性检查**（eda_wiring 声明的网 vs eda_check 实际的网，missing 即没画成）、**context budget**（eda_inspect 默认摘要 full:true 才全量）、**capabilities 自描述**（`wish capabilities` 输出 19 工具+schema+环境状态）；③ `eda_search` 冷启动 1.5s 重试。测试 154 全绿。⚠️ 客户端登录态过期需重新登录（`username` 读不到） |
-| 2026-12-07(2) | **官方公告对接 + intent 闭环打通**：① 调研官方新仓库 [easyeda/easyeda-client-cli](https://github.com/easyeda/easyeda-client-cli)（**Apache-2.0**），落地 `invoke` 两项官方能力：`--code-file`（>24KB 自动落临时文件，绕 Windows 32KB 限制，实测 24KB 通过）与 `--timeout` 透传（内层预算与外层对齐）；确认 ONLINE 模式**无法** `mode switch`（官方限制），半离线需 GUI 手动切；② **修 intent 误报 bug（两个叠加原因）**：画线没传 `net`（wire.net 全空）+ `eda_check` 读线不激活页（读的是别的页，实测 P1/P2 差 31 条线）——修复后真跑验证 `intentCheck:{"declared":3,"actual":3,"consistent":true}` ✔；③ `listWires`/`listComponents`/`getDesignator` 改属性优先（对象无 getState_* 方法，net/designator/primitiveId 是直接属性）；④ `drcOk:false` 无明细仍待解（sch_SourceDrc 是 alpha 接口）。测试 154 全绿 |
-| 2026-12-07(3) | **半离线生效 + 三层闭环全部达成**：① 用户切 HALF_OFFLINE：建工程免登录（直接 ready）、**工程落盘本地** `E:\OneDrive\文档\LCEDA-Pro\projects\`（双向同步）；② 官方校验器验磁盘产物 `P1.esch2` **ok:true**（90 记录）——"模型决策→invoke 编辑器→落盘→官方校验"全链路闭环；③ 修 `drcOk` 假阴性：`sch_Drc.check()` 需先激活 SCH 文档（不激活抛 `doctype(0) not support` 被吞成 false），`eda_check` 开头统一激活后，空页 true / NC 悬空 false（真实反映）；④ 确认 `sch_SourceDrc.check` alpha 未实装（"尚未实现"）。测试 154 全绿 |
