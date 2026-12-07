@@ -256,10 +256,13 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
   geometry: PcbGeometry;
   layerCount: number;
   outlineSegments: number;
+  /** 诊断用：模板内部各步骤拿到的数量 */
+  debug?: { geomRaw: number; compCount: number; matched: number; keys: string[]; docReady?: boolean };
 }> {
   const cli = ctx.cliPath ?? cliPath();
-  await activate(ctx, pcbUuid);
-
+  // 注意：打开文档 + 等就绪 + 读取必须放在**同一次 invoke** 里。
+  // 拆成两次调用时，文档就绪状态会在两次 invoke 之间丢失（实测 getDocumentReadyState
+  // 返回 notLoaded，getAll 全空），而同一个 invoke 内先 waitForDocumentReady 再读就正常。
   const raw = await invoke<{
     ok: boolean;
     pads: GeomPad[];
@@ -267,26 +270,52 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
     outline: Array<{ x1: number; y1: number; x2: number; y2: number }>;
     layerCount: number;
   }>(ctx.sessionId, `
+    // 必须在同一个 invoke 里先激活再读，否则文档状态丢失、getAll 全空
+    await eda.dmt_EditorControl.openDocument(${JSON.stringify(pcbUuid)});
+    const docReady = await eda.dmt_EditorControl.waitForDocumentReady(${JSON.stringify(pcbUuid)}, 20000);
+
     const pads = [];
-    // 焊盘：优先走元件（带位号与网络）
+    // 焊盘归属的真相（实测）：焊盘 primitiveId = 父元件 id（16 位）+ 3 位后缀，
+    // 例如元件 8403296b3894c933、它的焊盘是 8403296b3894c933e14 / e15 / e16。
+    // 所以用前缀匹配归属，不要用全等（也不是 pad 自己的独立 id）。
+    // 另外 getAllByPrimitiveId(compId) 在文档 notLoaded 时经常返回 0 个，不可靠。
+    const allGeom = [];
+    try {
+      const got = (await eda.pcb_PrimitivePad.getAll()) || [];
+      for (let i = 0; i < got.length; i++) allGeom.push(got[i]);
+    } catch (e) {}
+
+    // pad 数组格式为 [shape, width, height, rotation]
+    const sizeW = function (pad) {
+      return Array.isArray(pad) && pad.length >= 3 ? Number(pad[1]) || 0 : 0;
+    };
+    const sizeH = function (pad) {
+      return Array.isArray(pad) && pad.length >= 3 ? Number(pad[2]) || 0 : 0;
+    };
+    const sizeShape = function (pad) {
+      return Array.isArray(pad) && pad.length >= 1 ? String(pad[0] || 'RECT').toUpperCase() : 'RECT';
+    };
+
     const comps = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
-    for (const c of comps) {
-      let ps = [];
-      try { ps = await eda.pcb_PrimitivePad.getAllByPrimitiveId?.(c.primitiveId) || []; } catch (e) {}
-      if (ps.length === 0 && Array.isArray(c.pads)) ps = c.pads;
+    const debug = { geomRaw: allGeom.length, compCount: comps.length, matched: 0 };
+    for (let ci = 0; ci < comps.length; ci++) {
+      const c = comps[ci];
+      const cid = String(c.primitiveId || '');
       const des = String(c.designator || '');
-      for (const p of ps) {
-        const padNum = String(p.number ?? p.padNumber ?? '');
+      for (let gi = 0; gi < allGeom.length; gi++) {
+        const g = allGeom[gi];
+        const gid = String(g.primitiveId || '');
+        if (cid === '' || gid.indexOf(cid) !== 0) continue;
+        const padNum = String(g.padNumber || '');
         pads.push({
-          // 约定 REFDES.PADNUM —— DRC 靠它跳过同封装内部间距
           num: des ? des + '.' + padNum : padNum,
-          netName: String(p.net ?? ''),
-          layerId: Number(p.layer ?? p.layerId ?? 1),
-          x: Number(p.x), y: Number(p.y),
-          w: Number(p.width ?? p.w ?? 0),
-          h: Number(p.height ?? p.h ?? 0),
-          shape: String(p.shape ?? 'RECT').toUpperCase().includes('ELLIPSE') ? 'ELLIPSE' : 'RECT',
+          netName: String(g.net || ''),
+          layerId: Number(g.layer || 1),
+          x: Number(g.x), y: Number(g.y),
+          w: sizeW(g.pad), h: sizeH(g.pad),
+          shape: sizeShape(g.pad).indexOf('ELLIPSE') >= 0 ? 'ELLIPSE' : 'RECT',
         });
+        debug.matched++;
       }
     }
 
@@ -318,7 +347,7 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
       }
     } catch (e) {}
 
-    return { ok: true, pads, lines, outline, layerCount: 2 };
+    return { ok: true, pads, lines, outline, layerCount: 2, docReady, debug };
   `, { cliPath: cli, timeoutMs: 120_000 });
 
   const v = raw.value;
@@ -334,6 +363,7 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
     },
     layerCount: v.layerCount ?? 2,
     outlineSegments: (v.outline ?? []).length,
+    ...((v as { debug?: unknown }).debug ? { debug: (v as { debug: never }).debug } : {}),
   };
 }
 
