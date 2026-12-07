@@ -48,13 +48,15 @@ export type ReportResult = {
 };
 
 /** 构建 HTML（复用 ui/_src/build.mjs，不重复实现内联逻辑） */
-function buildHtml(repoRoot: string, dataPath: string): { ok: boolean; error?: string } {
+function buildHtml(repoRoot: string, dataPath: string, outPath: string): { ok: boolean; error?: string } {
   const buildScript = resolve(repoRoot, 'ui/_src/build.mjs');
   if (!existsSync(buildScript)) return { ok: false, error: `找不到 ${buildScript}` };
   try {
     execFileSync(process.execPath, [buildScript], {
       cwd: repoRoot,
-      env: { ...process.env, WISH_REPORT_DATA: dataPath },
+      // WISH_REPORT_DATA 指定数据源；WISH_REPORT_OUT 指定输出路径
+      // （不指定输出就会覆盖仓库里的示例报告 ui/report.html）
+      env: { ...process.env, WISH_REPORT_DATA: dataPath, WISH_REPORT_OUT: outPath },
       encoding: 'utf-8',
       stdio: 'pipe',
       timeout: 120_000,
@@ -94,9 +96,11 @@ export async function runReport(opts: ReportOptions): Promise<ReportResult> {
     // 注意：必须用 fileURLToPath，new URL().pathname 会把空格编码成 %20，
     // 导致 "找不到 .../DeepSeek%20Harness/..." 这种假路径错误。
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-    const res = buildHtml(repoRoot, dataPath);
+    // 默认输出到工程目录，**不覆盖**仓库里的示例报告 ui/report.html
+    const outAbs = resolve(opts.dir, opts.htmlOut ?? 'build/report.html');
+    const res = buildHtml(repoRoot, dataPath, outAbs);
     if (res.ok) {
-      htmlPath = resolve(opts.htmlOut ?? 'ui/report.html');
+      htmlPath = outAbs;
       built = true;
     } else {
       warnings.push(`HTML 构建失败：${res.error ?? '未知原因'}`);

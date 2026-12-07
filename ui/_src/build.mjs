@@ -61,8 +61,14 @@ const out = tpl
 
 if (out.includes('/*__')) throw new Error('占位符未全部替换');
 
-fs.writeFileSync(path.join(uiDir, 'report.html'), out, 'utf8');
-console.log(`built ui/report.html  ${(Buffer.byteLength(out) / 1024).toFixed(1)} KB`);
+// 输出路径可用 WISH_REPORT_OUT 覆盖：wish report 会把真实报告写到工程目录，
+// 避免覆盖仓库里的示例报告 ui/report.html（它是 demo 数据构建的）
+const outPath = process.env.WISH_REPORT_OUT
+  ? path.resolve(process.env.WISH_REPORT_OUT)
+  : path.join(uiDir, 'report.html');
+fs.mkdirSync(path.dirname(outPath), { recursive: true });
+fs.writeFileSync(outPath, out, 'utf8');
+console.log(`built ${path.relative(repo, outPath) || outPath}  ${(Buffer.byteLength(out) / 1024).toFixed(1)} KB`);
 console.log(`  data: ${path.relative(repo, dataPath)} (${dataFrom}, ${(Buffer.byteLength(dataRaw) / 1024).toFixed(1)} KB)`);
 console.log(`  keys: ${Object.keys(data).join(', ')}`);
 console.log(`  v2  : review=${data.review ? 'yes' : 'no'}  pcb=${data.pcb ? 'yes' : 'no'}  shots=${Array.isArray(data.shots) ? data.shots.length : 0}` +
