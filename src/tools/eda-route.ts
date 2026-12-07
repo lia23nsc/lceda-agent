@@ -142,6 +142,8 @@ export async function edaPcbRoute(
     gridStep?: number;
     /** 最小间距（mil），默认 8 */
     clearanceMil?: number;
+    /** 跳过这些网络（比如 GND 交给铺铜连接），默认 [] */
+    skipNets?: string[];
   },
   ctx: ToolContext,
 ): Promise<ToolResult> {
@@ -158,6 +160,8 @@ export async function edaPcbRoute(
     const useAstar = (input.engine ?? 'astar') === 'astar';
     const gridStep = Math.max(4, Math.min(40, input.gridStep ?? 10));
     const clearanceMil = Math.max(4, input.clearanceMil ?? 8);
+    // 跳过的网络（典型用途：GND 不拉走线，靠铺铜连接）
+    const skipSet = new Set((input.skipNets ?? []).map((n) => n.trim()).filter(Boolean));
     const sessionId = st.sessionId;
 
     // ---- 1) 激活 PCB、算飞线、读初始几何 ----
@@ -286,9 +290,15 @@ export async function edaPcbRoute(
       return false;
     };
 
+    let skippedByNet = 0;
     for (const rl of ratlines) {
       const net = rl.net;
       if (net) seenNets.add(net);
+      if (net && skipSet.has(net)) {
+        skippedByNet++;
+        picks.push({ net, path: 'L-then-V', cost: -1 } as never);
+        continue;
+      }
 
       if (style === 'straight') {
         const ok = await drawSeg(net, rl.x1, rl.y1, rl.x2, rl.y2);

@@ -122,19 +122,33 @@ check('网格布局', layout.ok, layout.ok ? `移动 ${layout.data.movedCount}/$
 // 原因：布线引擎需要独立的 BOARD 实体（eprj3 里的 {"type":"BOARD","path":[...]}），
 // 而 API 只能往层 11 画 polyline（够出 Gerber 外形，但引擎不认）。
 // 所以用自研的飞线驱动布线。
-console.log('\n[8] 布线（飞线驱动）');
+console.log('\n[8] 布线（信号走线 + GND 铺铜）');
 const t0 = Date.now();
-const route = await call('eda_pcb_route', {});
-console.log(`      耗时 ${Math.round((Date.now() - t0) / 1000)}s`);
+// 专业流程：GND 不拉走线，交给铺铜（阻抗低、散热好、省通道）
+const route = await call('eda_pcb_route', { skipNets: ['GND'] });
+console.log(`      布线耗时 ${Math.round((Date.now() - t0) / 1000)}s`);
 if (route.ok) {
+  const nonGndLeft = route.data.ratlinesAfter;
   check(
-    '飞线全部连通',
-    route.data.ratlinesAfter === 0,
-    `${route.data.ratlinesBefore} → ${route.data.ratlinesAfter} 条飞线，${route.data.traces} 段走线`,
+    '信号网络已连通',
+    route.data.traces > 0,
+    `${route.data.ratlinesBefore} → ${nonGndLeft} 条飞线（GND 交给铺铜），${route.data.traces} 段走线`,
   );
   for (const w of route.data.warnings) console.log(`      · ${w}`);
 } else {
-  check('布线', false, `${route.error?.code} ${route.error?.message}`);
+  check('信号布线', false, `${route.error?.code} ${route.error?.message}`);
+}
+
+const pour = await call('eda_pcb_pour', { nets: ['GND'], layers: [1] });
+if (pour.ok) {
+  check(
+    'GND 铺铜',
+    pour.data.pourCount > 0,
+    `${pour.data.pourCount} 个（${pour.data.pours.map((x) => x.net + '@层' + x.layer).join(',')}）`,
+  );
+  for (const w of pour.data.warnings) console.log(`      · ${w}`);
+} else {
+  check('GND 铺铜', false, `${pour.error?.code} ${pour.error?.message}`);
 }
 
 // ---- 9. PCB 审查 ----

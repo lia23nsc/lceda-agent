@@ -22,6 +22,7 @@ import { edaFab } from './eda-fab.ts';
 import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
 import { edaPcbRoute } from './eda-route.ts';
 import { edaPcbOutline } from './eda-outline.ts';
+import { edaPcbPour } from './eda-pour.ts';
 import { edaRemove, edaReplace } from './eda-change.ts';
 import { edaReview } from './eda-review.ts';
 import { parseRecords } from '../lib/eprj3/record.ts';
@@ -819,6 +820,30 @@ export function createRegistry(): ToolRegistry {
   });
 
   reg.register({
+    name: 'eda_pcb_pour',
+    title: 'PCB 铺铜',
+    description:
+      '在板框范围内给指定网络铺铜（默认 GND 顶层）。GND 用铺铜连接比拉走线更标准：阻抗低、散热好、省走线通道。区域按板框内缩得出，铺完自动重建填充几何。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nets: { type: 'array', items: { type: 'string' }, description: '要铺的网络，默认 ["GND"]' },
+        layers: { type: 'array', items: { type: 'number' }, description: '层号，默认 [1] 顶层；[1,2] 双面铺' },
+        inset: { type: 'number', description: '相对板框内缩 mil，默认 20' },
+        rebuild: { type: 'boolean', description: '铺完是否重建填充几何，默认 true' },
+        replace: { type: 'boolean', description: '替换同网络同层的旧铺铜，默认 true（否则重复调用会叠加）' },
+      },
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (
+      i: { nets?: string[]; layers?: number[]; inset?: number; rebuild?: boolean; replace?: boolean },
+      ctx: ToolContext,
+    ) =>
+      edaPcbPour(i, ctx),
+  });
+
+  reg.register({
     name: 'eda_pcb_route',
     title: 'PCB 布线（飞线驱动）',
     description:
@@ -832,6 +857,7 @@ export function createRegistry(): ToolRegistry {
         widthMil: { type: 'number', description: '线宽 mil，默认 10' },
         gridStep: { type: 'number', description: 'A* 网格步长 mil，默认 10（越小越精细越慢）' },
         clearanceMil: { type: 'number', description: '最小间距 mil，默认 8' },
+        skipNets: { type: 'array', items: { type: 'string' }, description: '跳过这些网络不布线（典型：GND 交给铺铜）' },
         maxTraces: { type: 'number', description: '最多处理多少条飞线，默认 60' },
       },
     },
@@ -846,6 +872,7 @@ export function createRegistry(): ToolRegistry {
         engine?: 'astar' | 'lshape';
         gridStep?: number;
         clearanceMil?: number;
+        skipNets?: string[];
       },
       ctx: ToolContext,
     ) =>
