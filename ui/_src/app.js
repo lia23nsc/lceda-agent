@@ -796,6 +796,41 @@
     return n + ' B';
   }
 
+  /* meta.source 是枚举（契约 v2.1 第 4 条）：a-path / b-path / mixed。
+     mixed 必须一眼看出"两部分不同源"，否则读者会跨块相加读数。 */
+  var SOURCE_CN = {
+    'a-path': { cn: 'A 路径实跑', tone: 'pass', note: 'review / pcb / shots 来自编辑器实跑' },
+    'b-path': { cn: 'B 路径文件', tone: 'info', note: '数据来自报告文件，没有编辑器实跑' },
+    'mixed': { cn: '混合', tone: 'warn', note: 'A 路径实跑与 B 路径文件两部分不同源，不是同一次运行' }
+  };
+
+  function sourceOf(meta) {
+    var m = meta || {};
+    var s = String(m.source == null ? '' : m.source).toLowerCase();
+    if (!s) return null;
+    var x = SOURCE_CN[s];
+    return { key: s, cn: x ? x.cn : s, tone: x ? x.tone : 'soft', note: x ? x.note : '未定义的来源枚举' };
+  }
+
+  /* 报告头部徽标：数据来源 + （mixed 时）不同源标记 */
+  function sourceBadge(meta) {
+    var x = sourceOf(meta);
+    if (!x) return '';
+    var mixed = x.key === 'mixed';
+    return '<span class="srctag sr-' + esc(x.key) + '" data-source="' + esc(x.key) + '"' +
+      (mixed ? ' data-source-mixed="1"' : '') + ' title="' + esc(x.note) + '">' +
+      '<span class="sr-k">数据来源</span>' +
+      '<span class="sr-v">' + esc(x.cn) + '</span>' +
+      (mixed ? '<span class="sr-x">A+B 不同源</span>' : '') +
+    '</span>';
+  }
+
+  function sourceLine(meta) {
+    var x = sourceOf(meta);
+    if (!x) return '数据来源未标注（meta.source 缺失）';
+    return '数据来源 ' + x.cn + ' · ' + x.note;
+  }
+
   function reviewObj() { return (D.review && typeof D.review === 'object') ? D.review : null; }
   function pcbObj() { return (D.pcb && typeof D.pcb === 'object') ? D.pcb : null; }
   /* 只有拿到内联 data URI 的截图才算可渲染；只有路径的条目不上屏（保持零外链） */
@@ -1070,7 +1105,7 @@
         '<div class="vleft">' +
           '<div class="vtag">' + dot(vi.tone) + '<span class="vval">' + esc(stCn(vi.v)) + '</span></div>' +
           '<div class="vcn">' + esc(vi.cn) + '</div>' +
-          '<div class="vsrc">A 路径实跑 · source ' + esc(pick(meta, 'source', '—')) +
+          '<div class="vsrc">' + esc(sourceLine(meta)) +
             ' · schema ' + esc(pick(meta, 'schema', '—')) + '</div>' +
         '</div>' +
         '<div class="vcells">' +
@@ -1132,10 +1167,19 @@
       '<div class="pb flush"><div class="shots">' +
         list.map(function (s, i) {
           var kind = s.kind || ('shot' + (i + 1));
+          var w = Number(s.width), h = Number(s.height);
+          var hasDim = s.width != null && s.height != null && !isNaN(w) && !isNaN(h) && w > 0 && h > 0;
+          /* width/height 是像素值：给 <img> 定死宽高比，图没解码完也不跳版；
+             CSS 上再 max-width:100% + height:auto，保证不溢出容器 */
           return '<figure class="shot" data-shot="' + esc(kind) + '">' +
-            '<div class="shot-fr"><img src="' + esc(s.dataUri) + '" alt="' + esc(kind + ' 截图') + '"></div>' +
+            '<div class="shot-fr"><img src="' + esc(s.dataUri) + '" alt="' + esc(kind + ' 截图') + '"' +
+              (hasDim ? ' width="' + w + '" height="' + h + '"' : '') +
+              ' loading="lazy" decoding="async"></div>' +
             '<figcaption><span class="sn-k">' + esc(kind) + '</span>' +
               '<span class="sn-p">' + esc(pick(s, 'path', '—')) + '</span>' +
+              (hasDim
+                ? '<span class="sn-d" data-shot-size="' + w + 'x' + h + '">' + w + '×' + h + 'px</span>'
+                : '<span class="sn-d dim" title="数据里没有 width/height，加载时可能跳版">尺寸未给</span>') +
               (s.bytes != null ? '<span class="sn-b">' + esc(fmtBytes(s.bytes)) + '</span>' : '') +
             '</figcaption></figure>';
         }).join('') +
@@ -1163,17 +1207,19 @@
     var meta = D.meta || {};
 
     if (rv) {
+      var idxMap = buildFixIndex(rv.mustFix);
+      var linked = linkedRefSet(rv, idxMap);
       out.push(verdictPanel(rv));
       /* 核心分区：可修 / 环境限制，两块并排但彻底分开 */
       out.push('<div class="grid g12">' +
         '<div class="c7">' + zoneShell('mustfix', '可修（按提示修改后重跑）',
-          '工具或模型能直接处理 · 重跑后应消失', arr(rv.mustFix).length, mustFixBody(arr(rv.mustFix))) + '</div>' +
+          '工具或模型能直接处理 · 重跑后应消失', arr(rv.mustFix).length, mustFixBody(arr(rv.mustFix), linked)) + '</div>' +
         '<div class="c5">' + zoneShell('blocked', '环境限制（重画无用，需换环境或人工处理）',
           '不是画错 · 重跑不会变', arr(rv.blocked).length, blockedBody(arr(rv.blocked))) + '</div>' +
       '</div>');
       checkKeys(rv).forEach(function (k) {
-        if (k === 'erc') out.push(checkBlock('erc', rv.schematic.erc, schExtra(rv.schematic)));
-        else out.push(checkBlock(k, rv[k]));
+        if (k === 'erc') out.push(checkBlock('erc', rv.schematic.erc, schExtra(rv.schematic), idxMap));
+        else out.push(checkBlock(k, rv[k], '', idxMap));
       });
       if (arr(rv.notes).length) out.push(notesPanel(rv.notes));
     }
@@ -1181,10 +1227,10 @@
     if (pcb) out.push(pcbPanel(pcb));
     if (shots.length) out.push(shotsPanel(shots));
 
-    out.push('<div class="foot"><span>review ← ' + esc(pick(meta, 'source', '—')) + '</span>' +
+    out.push('<div class="foot"><span>' + esc(sourceLine(meta)) + '</span>' +
       '<span class="sep">/</span><span>schema ' + esc(pick(meta, 'schema', '—')) + '</span>' +
       '<span class="sep">/</span><span>可修与 blocked 分开计数，避免"重画能解决"的误判</span>' +
-      '<span class="sep">/</span><span>截图内联，无外链</span></div>');
+      '<span class="sep">/</span><span>同一 ref 只展开一次提示 · 截图内联无外链</span></div>');
 
     return '<div class="stack">' + out.join('') + '</div>';
   }
@@ -1310,6 +1356,7 @@
           '<span class="tb-desc">' + esc(DESCS[key] || '') + '</span>' +
         '</div>' +
         '<div class="tb-right">' +
+          sourceBadge(meta) +
           '<div class="mini-gate" aria-hidden="true">' + mini + '</div>' +
           '<span class="rev">rev <b>' + esc(pick(p, 'rev', '—')) + '</b></span>' +
           (key ? '<span class="chip ' + (badge.t || '') + '">' + esc(badge.n) + '</span>' : '') +

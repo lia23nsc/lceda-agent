@@ -11,7 +11,7 @@
 | `#/spec` | Spec | 功能块、指标表（容差、`assumed` + 依据）、假设、未决问题、工艺结构成本 |
 | `#/select` | 选型 | 每槽位：帕累托散点（内联 SVG）/ 三档对照 / `tradeoff` / 可折叠淘汰列表（stage+rule+detail） |
 | `#/verify` | 校验 | 各层门禁、状态色、诊断（code / loc / evidence / fixHint），失败层默认展开 |
-| `#/review` | 审查（A 路径） | verdict / **可修 mustFix vs 环境限制 blocked 分区** / ERC·PCB DRC·DFM（含 `skipped`）/ PCB 板级状态 / 内联截图 |
+| `#/review` | 审查（A 路径） | verdict / **可修 mustFix vs 环境限制 blocked 分区** / ERC·PCB DRC·DFM（含 `skipped` + 双态 `checked`）/ PCB 板级状态 / 内联截图（带 width/height） |
 | `#/diff` | 改版 | 意图、变更原子表、锁定约束（hard 醒目 + `touched`）、`untouchedAtomCount` 大字证明 |
 | `#/artifacts` | 产物 | 文件表（类型/大小/SHA/校验）+ 一键复制 `meta.reproduce` |
 

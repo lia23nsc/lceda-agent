@@ -145,13 +145,36 @@ ok((await evalJs('document.querySelectorAll("[data-blocked]").length')) === 1, '
 ok((await evalJs('!!document.querySelector(\'[data-zone="blocked"] .blk-why\')')) === true, 'blocked 醒目展示 reason 块');
 ok((await evalJs('document.querySelectorAll("[data-check]").length')) === 3, 'ERC / PCB DRC / DFM 三块');
 ok((await evalJs('document.querySelectorAll("[data-skipped]").length')) === 4, '4 条未检查项显式列出');
-ok((await evalJs('document.querySelectorAll("[data-checked]").length')) === 1, 'dfm.checked 列出');
+ok((await evalJs('document.querySelectorAll("[data-checked]").length')) === 2, 'dfm.checked 两条都列出');
 ok((await evalJs('document.querySelectorAll("[data-pcb-stat]").length')) === 4, 'PCB 读数 4 项');
 ok((await evalJs('!!document.querySelector(\'[data-pcb-warn="no-outline"]\')')) === true, '无板框告警醒目');
-ok((await evalJs('document.querySelector("[data-verdict]").classList.contains("v-warn")')) === true, 'verdict 用状态色（v-warn）');
+ok((await evalJs('document.querySelector("[data-verdict]").classList.contains("v-fail")')) === true, 'verdict 用状态色（v-fail）');
 await waitFor('(() => { const i = document.querySelector("[data-shot] img"); return !!i && i.complete && i.naturalWidth > 0; })()', 8000);
 ok((await evalJs('document.querySelectorAll("[data-shot]").length')) === 2, '2 张内联截图');
 ok((await evalJs('(() => { const i = document.querySelector("[data-shot] img"); return !!i && i.naturalWidth; })()')) > 0, 'data URI 真正解码成图（naturalWidth > 0）');
+
+/* ---- 契约 v2.1 四条跟进项 ---- */
+console.log('\n=== 契约 v2.1（ref 去重 / checked 双态 / 图片尺寸 / 来源徽标）===');
+ok((await evalJs('document.querySelectorAll("[data-mustfix-ref]").length')) === 1, 'mustFix 条目带 ref');
+ok((await evalJs('document.querySelectorAll("[data-issue-linked]").length')) === 1, '同 ref 的 issue 只留一条弱化副本');
+ok((await evalJs('document.querySelectorAll(".diag.linked").length')) === 1, '弱化样式 .diag.linked 生效');
+ok((await evalJs('document.querySelector(".diag.linked").innerText.includes("已列入可修")')) === true, '弱化条目显示「↑ 已列入可修」');
+ok((await evalJs('!!document.querySelector(".diag.linked .diag-fix")')) === false, '弱化条目不再展开第二份 FIX 提示');
+ok((await evalJs('document.querySelectorAll(".fix-hint").length')) === 1, '同一条 fixHint 全页只出现一次');
+ok((await evalJs('document.querySelectorAll("[data-issue]:not([data-issue-linked])").length')) === 1, '未被收录的 issue 仍完整展示（不丢条目）');
+ok((await evalJs('document.querySelectorAll(".ck.ok").length')) === 1, 'dfm.checked ok=true → 绿');
+ok((await evalJs('document.querySelectorAll(".ck.ng").length')) === 1, 'dfm.checked ok=false → 红');
+ok((await evalJs('document.querySelector(".ck.ng").getAttribute(`data-checked-ok`)')) === '0', '红态数据标记 ok=0');
+ok((await evalJs('document.querySelector(".ck.ng").innerText.includes("minTraceWidth")')) === true, '红的是该检查项本身，不是笼统"已检查"');
+ok((await evalJs('!!document.querySelector(".checked .ck-sum.ng")')) === true, 'checked 有「x/y 通过」汇总');
+ok((await evalJs('document.querySelector("[data-shot] img").getAttribute(`width`)')) === '400', 'img width 属性 = 数据值 400');
+ok((await evalJs('document.querySelector("[data-shot] img").getAttribute(`height`)')) === '250', 'img height 属性 = 数据值 250');
+ok((await evalJs('(() => { const i = document.querySelector("[data-shot] img"); return Number(i.getAttribute(`width`)) === i.naturalWidth && Number(i.getAttribute(`height`)) === i.naturalHeight; })()')) === true, 'width/height 属性 = 图片真实像素（不是编的数字）');
+ok((await evalJs('(() => { const i = document.querySelector("[data-shot] img"); const b = i.getBoundingClientRect(); return b.height > 0 && Math.abs(b.width / b.height - 400 / 250) < 0.02; })()')) === true, '渲染后宽高比仍是 400:250（height:auto 生效）');
+ok((await evalJs('(() => { const i = document.querySelector("[data-shot] img"); return i.getBoundingClientRect().width <= i.parentElement.getBoundingClientRect().width + 0.5; })()')) === true, '图片不溢出容器（max-width:100%）');
+ok((await evalJs('document.querySelectorAll("[data-source]").length')) === 1, '头部有 1 个来源徽标');
+ok((await evalJs('document.querySelector("[data-source]").getAttribute(`data-source`)')) === 'mixed', '徽标显示 meta.source = mixed');
+ok((await evalJs('document.querySelector(".srctag .sr-x").innerText.includes("不同源")')) === true, 'mixed 标出「两部分不同源」');
 
 /* 复制 */
 await evalJs('location.hash="#/artifacts"');
@@ -168,6 +191,7 @@ await evalJs('document.dispatchEvent(new KeyboardEvent("keydown",{key:"6",bubble
 await sleep(250);
 ok((await evalJs('location.hash')) === '#/diff', '快捷键 6 → 改版视图');
 ok((await evalJs('document.querySelectorAll("[data-lock]").length')) === 5, '5 条锁定约束');
+ok((await evalJs('document.querySelectorAll("[data-source]").length')) === 1, '来源徽标跨视图常驻（不只审查视图有）');
 ok((await evalJs('document.querySelector(".zero-n").textContent')) === '0', 'untouchedAtomCount 大字 = 0');
 await evalJs('document.dispatchEvent(new KeyboardEvent("keydown",{key:"5",bubbles:true}))');
 await sleep(250);
@@ -196,6 +220,25 @@ const v2patched = await evalJs(`(() => {
   return seen;
 })()`);
 ok(v2patched === true, '数据驱动（v2）：改 review.verdict 颜色跟着变');
+
+/* 去重只认 ref：给 dfm 的 issue 补一条同 ref 的 mustFix，重绘后应多一条弱化、提示不翻倍 */
+const dedupProbe = await evalJs(`(() => {
+  const d = window.__WISH__;
+  const keep = d.review.mustFix.slice();
+  d.review.mustFix = keep.concat([{
+    area: 'dfm', code: 'minTraceWidth_below_process_limit', message: 'probe',
+    fixHint: 'PROBE-HINT', ref: 'dfm#minTraceWidth_below_process_limit@0'
+  }]);
+  const html = window.__WISH_APP__.views.review();
+  const out = {
+    linked: (html.match(/data-issue-linked="1"/g) || []).length,
+    hints: html.split('PROBE-HINT').length - 1
+  };
+  d.review.mustFix = keep;
+  return out;
+})()`);
+ok(dedupProbe.linked === 2 && dedupProbe.hints === 1,
+  `ref 驱动去重：跨块补 ref 后弱化 ${dedupProbe.linked} 条、提示仍 ${dedupProbe.hints} 次`);
 
 console.log(`\n${allPass ? '交互全部通过' : '存在失败项'}\n`);
 

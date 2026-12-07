@@ -732,6 +732,59 @@ details > summary{list-style:none}
 .sn-p{color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sn-b{margin-left:auto;color:var(--ink-4);flex:none}
 
+/* ---- v2.1：来源徽标 / ref 去重 / checked 双态 / 截图尺寸 ---- */
+.srctag{
+  display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:2px;
+  border:1px solid var(--line-2);font-family:var(--mono);font-size:9.5px;letter-spacing:.04em;
+  color:var(--ink-3);background:rgba(0,0,0,.22);white-space:nowrap;
+}
+.sr-k{color:var(--ink-4);font-size:9px;letter-spacing:.1em}
+.sr-v{color:var(--accent)}
+.sr-x{color:var(--warn-t);border:1px dashed var(--warn-ln);border-radius:2px;padding:0 4px;font-size:9px}
+.srctag.sr-a-path{border-color:var(--pass-ln);background:var(--pass-bg)}
+.srctag.sr-a-path .sr-v{color:var(--pass-t)}
+.srctag.sr-b-path{border-color:var(--info-ln);background:var(--info-bg)}
+.srctag.sr-b-path .sr-v{color:var(--info-t)}
+.srctag.sr-mixed{border-color:var(--warn-ln);background:var(--warn-bg)}
+.srctag.sr-mixed .sr-v{color:var(--warn-t)}
+
+.fix-ref{
+  margin-left:auto;font-family:var(--mono);font-size:9px;letter-spacing:.02em;color:var(--ink-4);
+  border:1px solid var(--line);border-radius:2px;padding:1px 5px;word-break:break-all;
+}
+.zone-mustfix .fix-ref{color:var(--ink-3);border-color:var(--line-2)}
+.fix-note{
+  margin-top:7px;font-size:10.5px;color:var(--ink-4);line-height:1.6;
+  border-left:2px solid var(--line-2);padding-left:8px;
+}
+
+/* 已被 mustFix 收录的 issue：弱化，且不再展开第二份 FIX 提示 */
+.diag.linked{background:rgba(0,0,0,.2)}
+.diag.linked::before{opacity:.45}
+.diag.linked .diag-code{color:var(--ink-3);border-color:var(--line);background:transparent}
+.diag.linked .diag-sev{color:var(--ink-4)}
+.diag.linked .diag-msg{color:var(--ink-3)}
+.mk-linked{
+  margin-left:auto;flex:none;font-family:var(--mono);font-size:9px;letter-spacing:.06em;
+  color:var(--ink-3);border:1px dashed var(--line-3);border-radius:2px;padding:1px 6px;
+}
+.diag-nolink{
+  margin-top:6px;font-family:var(--mono);font-size:10px;letter-spacing:.02em;color:var(--ink-4);
+}
+.diag-nolink code{color:var(--ink-3);font-size:9.5px}
+
+/* dfm.checked 双态：绿=通过，红=检查了没通过，虚线=没有结论 */
+.ck-ic{font-style:normal;margin-right:4px;font-size:9px;line-height:1}
+.ck.ok{color:var(--pass-t);border-color:var(--pass-ln);background:var(--pass-bg)}
+.ck.ng{color:var(--fail-t);border-color:var(--fail-ln);background:var(--fail-bg)}
+.ck.na{color:var(--ink-3);border-color:var(--line-2);background:transparent;border-style:dashed}
+.ck-sum{font-family:var(--mono);font-size:9px;letter-spacing:.04em;color:var(--ink-4)}
+.ck-sum.ok{color:var(--pass-t)}
+.ck-sum.ng{color:var(--fail-t)}
+
+.sn-d{font-family:var(--mono);font-size:9.5px;color:var(--ink-4)}
+.sn-d.dim{font-style:italic}
+
 @media (max-width:1180px){
   .vleft{border-right:0;border-bottom:1px solid var(--line);flex:1 1 100%}
 }

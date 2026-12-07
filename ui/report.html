@@ -739,6 +739,59 @@ details > summary{list-style:none}
 .sn-p{color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sn-b{margin-left:auto;color:var(--ink-4);flex:none}
 
+/* ---- v2.1：来源徽标 / ref 去重 / checked 双态 / 截图尺寸 ---- */
+.srctag{
+  display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:2px;
+  border:1px solid var(--line-2);font-family:var(--mono);font-size:9.5px;letter-spacing:.04em;
+  color:var(--ink-3);background:rgba(0,0,0,.22);white-space:nowrap;
+}
+.sr-k{color:var(--ink-4);font-size:9px;letter-spacing:.1em}
+.sr-v{color:var(--accent)}
+.sr-x{color:var(--warn-t);border:1px dashed var(--warn-ln);border-radius:2px;padding:0 4px;font-size:9px}
+.srctag.sr-a-path{border-color:var(--pass-ln);background:var(--pass-bg)}
+.srctag.sr-a-path .sr-v{color:var(--pass-t)}
+.srctag.sr-b-path{border-color:var(--info-ln);background:var(--info-bg)}
+.srctag.sr-b-path .sr-v{color:var(--info-t)}
+.srctag.sr-mixed{border-color:var(--warn-ln);background:var(--warn-bg)}
+.srctag.sr-mixed .sr-v{color:var(--warn-t)}
+
+.fix-ref{
+  margin-left:auto;font-family:var(--mono);font-size:9px;letter-spacing:.02em;color:var(--ink-4);
+  border:1px solid var(--line);border-radius:2px;padding:1px 5px;word-break:break-all;
+}
+.zone-mustfix .fix-ref{color:var(--ink-3);border-color:var(--line-2)}
+.fix-note{
+  margin-top:7px;font-size:10.5px;color:var(--ink-4);line-height:1.6;
+  border-left:2px solid var(--line-2);padding-left:8px;
+}
+
+/* 已被 mustFix 收录的 issue：弱化，且不再展开第二份 FIX 提示 */
+.diag.linked{background:rgba(0,0,0,.2)}
+.diag.linked::before{opacity:.45}
+.diag.linked .diag-code{color:var(--ink-3);border-color:var(--line);background:transparent}
+.diag.linked .diag-sev{color:var(--ink-4)}
+.diag.linked .diag-msg{color:var(--ink-3)}
+.mk-linked{
+  margin-left:auto;flex:none;font-family:var(--mono);font-size:9px;letter-spacing:.06em;
+  color:var(--ink-3);border:1px dashed var(--line-3);border-radius:2px;padding:1px 6px;
+}
+.diag-nolink{
+  margin-top:6px;font-family:var(--mono);font-size:10px;letter-spacing:.02em;color:var(--ink-4);
+}
+.diag-nolink code{color:var(--ink-3);font-size:9.5px}
+
+/* dfm.checked 双态：绿=通过，红=检查了没通过，虚线=没有结论 */
+.ck-ic{font-style:normal;margin-right:4px;font-size:9px;line-height:1}
+.ck.ok{color:var(--pass-t);border-color:var(--pass-ln);background:var(--pass-bg)}
+.ck.ng{color:var(--fail-t);border-color:var(--fail-ln);background:var(--fail-bg)}
+.ck.na{color:var(--ink-3);border-color:var(--line-2);background:transparent;border-style:dashed}
+.ck-sum{font-family:var(--mono);font-size:9px;letter-spacing:.04em;color:var(--ink-4)}
+.ck-sum.ok{color:var(--pass-t)}
+.ck-sum.ng{color:var(--fail-t)}
+
+.sn-d{font-family:var(--mono);font-size:9.5px;color:var(--ink-4)}
+.sn-d.dim{font-style:italic}
+
 @media (max-width:1180px){
   .vleft{border-right:0;border-bottom:1px solid var(--line);flex:1 1 100%}
 }
@@ -765,7 +818,7 @@ details > summary{list-style:none}
     "generatedAt": "2026-12-05T01:30:00+08:00",
     "seed": 42,
     "schema": "wish-report/v2",
-    "source": "a-path",
+    "source": "mixed",
     "reproduce": "wish gen --spec spec.json --seed 42 --out ."
   },
   "project": {
@@ -954,13 +1007,14 @@ details > summary{list-style:none}
     { "name": "verify.md", "kind": "report", "sizeKb": 9, "sha256": "5d0a2f...9e13", "verified": "—" }
   ],
   "review": {
-    "verdict": "warn",
+    "verdict": "fail",
     "mustFix": [
       {
         "area": "pcb",
         "code": "PCB_COMPONENTS_NOT_PLACED",
         "message": "原理图 3 个器件里只有 U1 放置到了 PCB，R1 / D1 尚未放置；飞线 0 条说明网络也没有同步过来，PCB 上的连接关系还是空的",
-        "fixHint": "把 R1、D1 从原理图同步到 PCB，再重跑 eda_pcb_status 与 eda_review；同步完成前不要出 Gerber 下单"
+        "fixHint": "把 R1、D1 从原理图同步到 PCB，再重跑 eda_pcb_status 与 eda_review；同步完成前不要出 Gerber 下单",
+        "ref": "pcbDrc#PCB_COMPONENTS_NOT_PLACED@0"
       }
     ],
     "blocked": [
@@ -1000,17 +1054,25 @@ details > summary{list-style:none}
     },
     "dfm": {
       "checked": [
-        "layerCount"
+        { "key": "layerCount", "ok": true },
+        { "key": "minTraceWidth", "ok": false }
       ],
       "skipped": [
         "boardThickness（缺输入数据）",
         "outerCopper（缺输入数据）"
       ],
-      "issues": []
+      "issues": [
+        {
+          "code": "minTraceWidth_below_process_limit",
+          "severity": "warning",
+          "message": "最小线宽 0.1mm 低于该厂 0.127mm 常规工艺下限：能出板但不保证良率，先按 0.15mm 重画再出制造件",
+          "fixHint": "把线宽下限设成 0.15mm 后重跑布线规则检查，再看 DFM 的 minTraceWidth 是否转绿"
+        }
+      ]
     },
     "notes": [
-      "DRC 阈值：间距 0.15mm / 边距 0.3mm / 线宽 0.1mm",
-      "A 路径实跑读数取自编辑器当前状态，与概览里的 B 路径合成报告不是同一次运行，器件数不能跨块相加"
+      "v1 与 v2 来自不同运行，器件数不可跨块相加：概览 / 校验来自 B 路径合成报告（USB-C 桌面氛围灯），review / pcb / 截图来自 A 路径实跑（3 器件）",
+      "DRC 阈值：间距 0.15mm / 边距 0.3mm / 线宽 0.1mm"
     ]
   },
   "pcb": {
@@ -1032,12 +1094,16 @@ details > summary{list-style:none}
       "kind": "schematic",
       "path": "build/schematic.png",
       "bytes": 1503,
+      "width": 400,
+      "height": 250,
       "dataUri": "data:image/png;base64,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"
     },
     {
       "kind": "pcb",
       "path": "build/pcb.png",
       "bytes": 1303,
+      "width": 400,
+      "height": 250,
       "dataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAZAAAAD6BAMAAAB9iQx3AAAAMFBMVEXO1dyPs8nmlY7Yj4mzd3N/V1dJV2dGVGNCTl09RlNIPkUpMTsaIy4ZHCMPFBsMERjcEE0sAAAEoklEQVR42u2cUWhbVRzGfze9DUupaaiooGvN8EF8mA3DBV9cIpoKLdM+tH2ojI46Wt8s+FYGK74IClIFQdKtq7C9KS3FF6lI3fBlTBuqFVYUwtaBDKx3TV1repPrw5om4spStyb3pt95SE5yk8v5cb/zP9/533uOcZXaKGZdpCY4cr4auSAIRCACEYhABCIQgQhEIPe38cXqEATGvPW6HthuvTG/PR8ZHvPcZSiCaD4iEIHsF5CSqIWyKJKWQPYHyLD3Wr8uaQmkwiAbyQk7OcFIMnVrFHA+g/PJc9uH7a330eI/Rl04sQIYXPqxdwn/qU8aATbDOC3mc0UQ0xMzRABaL0ePgI/uMaA+Tv7RQ9ee4HTrq7PPvnjhqZv5aOR0aztLM++O13dOR5+cdqO0xgAWVjEhFw+BjQHOoYavwBj4NprihZdPdKcwBua4cWIz2vLTqdTMW9VtfWDHzp78GSCbTAF5gHzIfxx8dZk/LCIYUyfx1Vm0zTvhV344a2Xq3Bq1BgeCZPEPpQE/wHWb58Fg0wfgPzyJAUyHwagfjOO4N/wetlJghAsfr+dTC5DLBSMAt45a5HIhbmCkvwnmUsG8azs7Rz56LJodb98GNa+YUXIT3WebwDeTj5Cb6P2i5bvHr9S/dK49e949YWveKZR3nHuUu4fPlHxzxnFPubNds+83skdqy6KM4sKxXKZRIAJBeS1JSyACUV5L0hKIQAQiryWvpT4iEHkteS2BCEQg8lryWpKWQOS15LUkLfbT+pEHLs3FajDdvMOPgmn3g5S0Mbxjg8OS1u6e1/JWCShqCUQg/yP8Vmr5XvPDG1RK1iFW4Unefw03kpZABOJB97tajEfBaoI8cPRdkddSHxGI8loor1XtLMpW5XbT7aaFY9beDzdmBWxtohLDTSWk9XWtRK2Iwq+b8lqWVRtey5j8vDZG9ob3kt4bR+55/hXA2qssSgVBqpFFkdeSjRfIPsmi4L0sirwWuocoaQlE9xDLtrUPcbjZo3uIZdraFUlLIAIRiLyWpCUQgSivpSzKXVu7usOj2EGvZVFW1NkFgtYhonWIkpZA5LXktSQtgQhEIPJakpZABCKvJWkJRCACkdeS11IfEYi8lryWQAQiEHkteS1JSyDyWvJakpZABCIQeS1JSyACocp7mZaUZ8r83SMpN+5lWlJ+k7QEIpB9BbJWUo9vvd8hPlsT6xDz/9m7DhevQ1zr6cwnXoee44uJXxMn13oX22ExkY4T7+9ijWhi+pfEXHnnmneqWDL9l/+auuhkpi70ZXu+jGWm+rJtTl+2P+bEMk4s4xy1Y2/m3ijnTHZ1r4gzGsnHj0E8tmz+vgFdy2aIZTNdOL5Rx7XX/nTr/lqls6FwsZ+vHyjtIVZh84WG2Wlv5LV8c5dw5i4dtJ9us6DRhoN22N4IFY43bk5STl7LrHZ0OvBpoM+4+Pf7HR+/3QQjnTDSMf59F0aXH4APOj7c7VR32HvrwIvuV1NdgQhEeS1JSyAC0T1ESUsgAhGIvJa8lvqIQOS1dpvXWh8iMMYQXnpVXkudXSDyWvJakpZABCIQgQjEyyP71RoB+QexHNZi1sYG1QAAAABJRU5ErkJggg=="
     }
   ]
@@ -1840,6 +1906,41 @@ details > summary{list-style:none}
     return n + ' B';
   }
 
+  /* meta.source 是枚举（契约 v2.1 第 4 条）：a-path / b-path / mixed。
+     mixed 必须一眼看出"两部分不同源"，否则读者会跨块相加读数。 */
+  var SOURCE_CN = {
+    'a-path': { cn: 'A 路径实跑', tone: 'pass', note: 'review / pcb / shots 来自编辑器实跑' },
+    'b-path': { cn: 'B 路径文件', tone: 'info', note: '数据来自报告文件，没有编辑器实跑' },
+    'mixed': { cn: '混合', tone: 'warn', note: 'A 路径实跑与 B 路径文件两部分不同源，不是同一次运行' }
+  };
+
+  function sourceOf(meta) {
+    var m = meta || {};
+    var s = String(m.source == null ? '' : m.source).toLowerCase();
+    if (!s) return null;
+    var x = SOURCE_CN[s];
+    return { key: s, cn: x ? x.cn : s, tone: x ? x.tone : 'soft', note: x ? x.note : '未定义的来源枚举' };
+  }
+
+  /* 报告头部徽标：数据来源 + （mixed 时）不同源标记 */
+  function sourceBadge(meta) {
+    var x = sourceOf(meta);
+    if (!x) return '';
+    var mixed = x.key === 'mixed';
+    return '<span class="srctag sr-' + esc(x.key) + '" data-source="' + esc(x.key) + '"' +
+      (mixed ? ' data-source-mixed="1"' : '') + ' title="' + esc(x.note) + '">' +
+      '<span class="sr-k">数据来源</span>' +
+      '<span class="sr-v">' + esc(x.cn) + '</span>' +
+      (mixed ? '<span class="sr-x">A+B 不同源</span>' : '') +
+    '</span>';
+  }
+
+  function sourceLine(meta) {
+    var x = sourceOf(meta);
+    if (!x) return '数据来源未标注（meta.source 缺失）';
+    return '数据来源 ' + x.cn + ' · ' + x.note;
+  }
+
   function reviewObj() { return (D.review && typeof D.review === 'object') ? D.review : null; }
   function pcbObj() { return (D.pcb && typeof D.pcb === 'object') ? D.pcb : null; }
   /* 只有拿到内联 data URI 的截图才算可渲染；只有路径的条目不上屏（保持零外链） */
@@ -1865,19 +1966,91 @@ details > summary{list-style:none}
     return out;
   }
 
-  function issueRows(issues) {
+  /* ---------- mustFix ↔ issues 去重（契约 v2.1 第 1 条） ----------
+     mustFix 是各块 issues 的聚合视图，不是独立问题集：每条 ref = "块#code@块内序号"。
+     页面只允许同一个 ref 出现一次 ——「可修」分区里放 mustFix 本体（带 fixHint），
+     块内 issues 里同 ref 的那条只留「↑ 已列入可修」+ 弱化，不再展开第二份提示。
+     匹配只认 ref，不比对 message 文本（文本可能被后端改写，ref 才是稳定键）。 */
+  var REF_BLOCK = {          /* 渲染块 id → 后端可能写进 ref 的块名（含早期别名） */
+    erc: ['schematic.erc', 'sch', 'erc'],
+    pcbDrc: ['pcbDrc', 'pcb', 'drc'],
+    dfm: ['dfm']
+  };
+
+  function parseRef(ref) {
+    if (typeof ref !== 'string' || ref.indexOf('#') < 0) return null;
+    var i = ref.indexOf('#');
+    var block = ref.slice(0, i);
+    var tail = ref.slice(i + 1);
+    var at = tail.lastIndexOf('@');
+    var idx = 0;
+    if (at >= 0) {
+      idx = Number(tail.slice(at + 1));
+      tail = tail.slice(0, at);
+    }
+    if (!block || !tail) return null;
+    return { block: block, code: tail, idx: isNaN(idx) ? 0 : idx, raw: ref };
+  }
+
+  /* mustFix[] → {"块#code@序号": mustFix 条目} */
+  function buildFixIndex(mustFix) {
+    var byKey = {};
+    arr(mustFix).forEach(function (it) {
+      var r = parseRef(it && it.ref);
+      if (r) byKey[r.block + '#' + r.code + '@' + r.idx] = it;
+    });
+    return byKey;
+  }
+
+  /* 某块第 i 条 issue 是否已被 mustFix 收录；命中则返回那条 mustFix */
+  function fixFor(idxMap, blockId, code, i) {
+    if (!idxMap) return null;
+    var names = REF_BLOCK[blockId] || [blockId];
+    for (var k = 0; k < names.length; k++) {
+      var hit = idxMap[names[k] + '#' + code + '@' + i];
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /* 该块该序号的规范 ref 写法（用于 data 属性与提示，便于自检对齐） */
+  function refOf(blockId, code, i) {
+    var names = REF_BLOCK[blockId] || [blockId];
+    return names[0] + '#' + code + '@' + i;
+  }
+
+  /* 已在本页被 mustFix 认领的 ref 集合（用来判断 mustFix 有没有落空的 ref） */
+  function linkedRefSet(rv, idxMap) {
+    var set = {};
+    checkKeys(rv).forEach(function (k) {
+      var d = (k === 'erc') ? ((rv.schematic || {}).erc || {}) : (rv[k] || {});
+      arr(d.issues).forEach(function (it, i) {
+        var f = fixFor(idxMap, k, it.code, i);
+        if (f && typeof f.ref === 'string') set[f.ref] = true;
+      });
+    });
+    return set;
+  }
+
+  function issueRows(issues, blockId, idxMap) {
     var list = arr(issues);
     if (!list.length) return '<div class="zone-empty">无 issue（该块没有报出问题）</div>';
-    return list.map(function (it) {
+    return list.map(function (it, i) {
       var sev = it.severity || 'info';
-      return '<div class="diag ' + esc(sev) + '" data-issue="' + esc(it.code) + '">' +
+      var ref = refOf(blockId, it.code, i);
+      var fix = fixFor(idxMap, blockId, it.code, i);
+      return '<div class="diag ' + esc(sev) + (fix ? ' linked' : '') + '" data-issue="' + esc(it.code) + '"' +
+        ' data-issue-ref="' + esc(ref) + '"' + (fix ? ' data-issue-linked="1"' : '') + '>' +
         '<div class="diag-hd">' +
           '<span class="diag-code">' + esc(it.code) + '</span>' +
           '<span class="diag-sev">' + esc(sevCn(sev)) + '</span>' +
           (it.area ? '<span class="loc"><b>area</b> ' + esc(it.area) + '</span>' : '') +
+          (fix ? '<span class="mk-linked" title="同一条问题已在「可修」分区列出，提示不在这里重复">↑ 已列入可修</span>' : '') +
         '</div>' +
         '<div class="diag-msg">' + esc(it.message) + '</div>' +
-        (it.fixHint ? '<div class="diag-fix"><span class="arw">FIX →</span><span>' + esc(it.fixHint) + '</span></div>' : '') +
+        (fix
+          ? '<div class="diag-nolink">FIX 提示见上区「可修」· 同一 <code>' + esc(ref) + '</code> 只展开一次</div>'
+          : (it.fixHint ? '<div class="diag-fix"><span class="arw">FIX →</span><span>' + esc(it.fixHint) + '</span></div>' : '')) +
         '</div>';
     }).join('');
   }
@@ -1896,13 +2069,32 @@ details > summary{list-style:none}
       '</div>';
   }
 
+  /* dfm.checked = [{key, ok}]（契约 v2.1 第 2 条）：ok=false 是"检查了但没通过"，
+     不能一律显示成"已检查"。v2.0 的 string[] 没有结论字段 → 中性态，不假装通过。 */
   function checkedBox(checked) {
     var list = arr(checked);
     if (!list.length) return '';
-    return '<div class="checked"><span class="ck-hd">已检查</span>' +
-      list.map(function (c) {
-        return '<span class="ck" data-checked="' + esc(c) + '">' + esc(c) + '</span>';
-      }).join('') + '</div>';
+    var ngN = 0, okN = 0, naN = 0;
+    var rows = list.map(function (c) {
+      var isObj = !!c && typeof c === 'object';
+      var key = isObj ? (c.key == null ? '' : c.key) : c;
+      var okv = isObj && c.ok === true;
+      var ng = isObj && c.ok === false;
+      if (ng) ngN++; else if (okv) okN++; else naN++;
+      var tone = ng ? 'ng' : (okv ? 'ok' : 'na');
+      var state = ng ? '0' : (okv ? '1' : '?');
+      var title = ng ? '检查了但没通过 · 对应问题在 issues 里'
+        : (okv ? '检查通过' : '这条没有结论字段（≠ 通过）');
+      return '<span class="ck ' + tone + '" data-checked="' + esc(key) + '" data-checked-ok="' + state + '"' +
+        ' title="' + esc(title) + '"><i class="ck-ic">' + (okv ? '✓' : (ng ? '✕' : '·')) + '</i>' + esc(key) + '</span>';
+    }).join('');
+    var sum = ngN
+      ? '<span class="ck-sum ng" data-checked-sum="' + okN + '/' + list.length + '">' +
+          okN + '/' + list.length + ' 通过 · ' + ngN + ' 项没通过</span>'
+      : (naN ? '<span class="ck-sum na" data-checked-sum="na">' + naN + ' 项无结论</span>'
+             : '<span class="ck-sum ok" data-checked-sum="' + okN + '/' + list.length + '">全部通过</span>');
+    return '<div class="checked">' +
+      '<span class="ck-hd">已检查</span>' + sum + rows + '</div>';
   }
 
   function schExtra(sch) {
@@ -1925,14 +2117,16 @@ details > summary{list-style:none}
       '</div></div>';
   }
 
-  function checkBlock(id, data, extra) {
+  function checkBlock(id, data, extra, idxMap) {
     var d = data || {};
     var ttl = CHECK_TTL[id] || [id, ''];
     var issues = arr(d.issues);
     var skipped = arr(d.skipped);
+    var checked = arr(d.checked);
+    var ckNg = checked.filter(function (c) { return c && typeof c === 'object' && c.ok === false; }).length;
     var errs = d.errors != null ? Number(d.errors) : issues.filter(function (x) { return x.severity === 'error'; }).length;
     var warns = d.warnings != null ? Number(d.warnings) : issues.filter(function (x) { return x.severity === 'warning'; }).length;
-    var tone = errs ? 'fail' : (warns ? 'warn' : (skipped.length ? 'info' : 'pass'));
+    var tone = errs ? 'fail' : (ckNg ? 'fail' : (warns ? 'warn' : (skipped.length ? 'info' : 'pass')));
     return '<div class="panel chk" data-check="' + esc(id) + '">' +
       '<div class="chk-hd">' +
         '<span class="chk-bar s-' + tone + '"></span>' +
@@ -1942,13 +2136,14 @@ details > summary{list-style:none}
           chip(errs + ' error', errs ? 'fail' : 'soft') +
           chip(warns + ' warning', warns ? 'warn' : 'soft') +
           chip(issues.length + ' issue', issues.length ? 'info' : 'soft') +
+          (ckNg ? chip(ckNg + ' 项检查未过', 'fail') : (checked.length ? chip('检查项全通过', 'pass') : '')) +
           (skipped.length ? chip(skipped.length + ' 未检查', 'info') : '') +
         '</span>' +
       '</div>' +
       (extra || '') +
       '<div class="chk-body">' +
-        '<div class="chk-col">' + issueRows(issues) + '</div>' +
-        '<div class="chk-col side">' + checkedBox(d.checked) + skippedBox(skipped) + '</div>' +
+        '<div class="chk-col">' + issueRows(issues, id, idxMap) + '</div>' +
+        '<div class="chk-col side">' + checkedBox(checked) + skippedBox(skipped) + '</div>' +
       '</div>' +
     '</div>';
   }
@@ -1965,16 +2160,28 @@ details > summary{list-style:none}
     '</div>';
   }
 
-  function mustFixBody(list) {
+  function mustFixBody(list, linked) {
     if (!list.length) return '<div class="zone-empty">本次运行的 mustFix 为空 · 没有可修问题</div>';
+    var seen = {};
     return list.map(function (it) {
-      return '<div class="fix" data-mustfix="' + esc(it.code) + '">' +
+      var ref = typeof it.ref === 'string' ? it.ref : '';
+      var dup = !!(ref && seen[ref]);
+      if (ref) seen[ref] = true;
+      var orphan = !!ref && !(linked && linked[ref]);
+      return '<div class="fix" data-mustfix="' + esc(it.code) + '"' +
+        (ref ? ' data-mustfix-ref="' + esc(ref) + '"' : '') +
+        (dup ? ' data-mustfix-dup="1"' : '') +
+        (orphan ? ' data-mustfix-orphan="1"' : '') + '>' +
         '<div class="fix-hd">' +
           '<span class="area">' + esc(areaCn(it.area)) + '</span>' +
           '<span class="fix-code">' + esc(it.code) + '</span>' +
+          (ref ? '<span class="fix-ref" title="来源 issue：块#code@块内序号">' + esc(ref) + '</span>' : '') +
         '</div>' +
         '<div class="fix-msg">' + esc(it.message) + '</div>' +
-        '<div class="fix-hint"><span class="arw">FIX →</span><span>' + esc(it.fixHint == null ? '—' : it.fixHint) + '</span></div>' +
+        (dup
+          ? '<div class="fix-note">同一 ref 已在上一条列出 · 这里不再重复展开 FIX 提示</div>'
+          : '<div class="fix-hint"><span class="arw">FIX →</span><span>' + esc(it.fixHint == null ? '—' : it.fixHint) + '</span></div>') +
+        (orphan ? '<div class="fix-note">这条 ref 在本页没有对应 issue（来源块未渲染），所以不会在检查块里出现第二次</div>' : '') +
       '</div>';
     }).join('');
   }
@@ -2008,7 +2215,7 @@ details > summary{list-style:none}
         '<div class="vleft">' +
           '<div class="vtag">' + dot(vi.tone) + '<span class="vval">' + esc(stCn(vi.v)) + '</span></div>' +
           '<div class="vcn">' + esc(vi.cn) + '</div>' +
-          '<div class="vsrc">A 路径实跑 · source ' + esc(pick(meta, 'source', '—')) +
+          '<div class="vsrc">' + esc(sourceLine(meta)) +
             ' · schema ' + esc(pick(meta, 'schema', '—')) + '</div>' +
         '</div>' +
         '<div class="vcells">' +
@@ -2070,10 +2277,19 @@ details > summary{list-style:none}
       '<div class="pb flush"><div class="shots">' +
         list.map(function (s, i) {
           var kind = s.kind || ('shot' + (i + 1));
+          var w = Number(s.width), h = Number(s.height);
+          var hasDim = s.width != null && s.height != null && !isNaN(w) && !isNaN(h) && w > 0 && h > 0;
+          /* width/height 是像素值：给 <img> 定死宽高比，图没解码完也不跳版；
+             CSS 上再 max-width:100% + height:auto，保证不溢出容器 */
           return '<figure class="shot" data-shot="' + esc(kind) + '">' +
-            '<div class="shot-fr"><img src="' + esc(s.dataUri) + '" alt="' + esc(kind + ' 截图') + '"></div>' +
+            '<div class="shot-fr"><img src="' + esc(s.dataUri) + '" alt="' + esc(kind + ' 截图') + '"' +
+              (hasDim ? ' width="' + w + '" height="' + h + '"' : '') +
+              ' loading="lazy" decoding="async"></div>' +
             '<figcaption><span class="sn-k">' + esc(kind) + '</span>' +
               '<span class="sn-p">' + esc(pick(s, 'path', '—')) + '</span>' +
+              (hasDim
+                ? '<span class="sn-d" data-shot-size="' + w + 'x' + h + '">' + w + '×' + h + 'px</span>'
+                : '<span class="sn-d dim" title="数据里没有 width/height，加载时可能跳版">尺寸未给</span>') +
               (s.bytes != null ? '<span class="sn-b">' + esc(fmtBytes(s.bytes)) + '</span>' : '') +
             '</figcaption></figure>';
         }).join('') +
@@ -2101,17 +2317,19 @@ details > summary{list-style:none}
     var meta = D.meta || {};
 
     if (rv) {
+      var idxMap = buildFixIndex(rv.mustFix);
+      var linked = linkedRefSet(rv, idxMap);
       out.push(verdictPanel(rv));
       /* 核心分区：可修 / 环境限制，两块并排但彻底分开 */
       out.push('<div class="grid g12">' +
         '<div class="c7">' + zoneShell('mustfix', '可修（按提示修改后重跑）',
-          '工具或模型能直接处理 · 重跑后应消失', arr(rv.mustFix).length, mustFixBody(arr(rv.mustFix))) + '</div>' +
+          '工具或模型能直接处理 · 重跑后应消失', arr(rv.mustFix).length, mustFixBody(arr(rv.mustFix), linked)) + '</div>' +
         '<div class="c5">' + zoneShell('blocked', '环境限制（重画无用，需换环境或人工处理）',
           '不是画错 · 重跑不会变', arr(rv.blocked).length, blockedBody(arr(rv.blocked))) + '</div>' +
       '</div>');
       checkKeys(rv).forEach(function (k) {
-        if (k === 'erc') out.push(checkBlock('erc', rv.schematic.erc, schExtra(rv.schematic)));
-        else out.push(checkBlock(k, rv[k]));
+        if (k === 'erc') out.push(checkBlock('erc', rv.schematic.erc, schExtra(rv.schematic), idxMap));
+        else out.push(checkBlock(k, rv[k], '', idxMap));
       });
       if (arr(rv.notes).length) out.push(notesPanel(rv.notes));
     }
@@ -2119,10 +2337,10 @@ details > summary{list-style:none}
     if (pcb) out.push(pcbPanel(pcb));
     if (shots.length) out.push(shotsPanel(shots));
 
-    out.push('<div class="foot"><span>review ← ' + esc(pick(meta, 'source', '—')) + '</span>' +
+    out.push('<div class="foot"><span>' + esc(sourceLine(meta)) + '</span>' +
       '<span class="sep">/</span><span>schema ' + esc(pick(meta, 'schema', '—')) + '</span>' +
       '<span class="sep">/</span><span>可修与 blocked 分开计数，避免"重画能解决"的误判</span>' +
-      '<span class="sep">/</span><span>截图内联，无外链</span></div>');
+      '<span class="sep">/</span><span>同一 ref 只展开一次提示 · 截图内联无外链</span></div>');
 
     return '<div class="stack">' + out.join('') + '</div>';
   }
@@ -2248,6 +2466,7 @@ details > summary{list-style:none}
           '<span class="tb-desc">' + esc(DESCS[key] || '') + '</span>' +
         '</div>' +
         '<div class="tb-right">' +
+          sourceBadge(meta) +
           '<div class="mini-gate" aria-hidden="true">' + mini + '</div>' +
           '<span class="rev">rev <b>' + esc(pick(p, 'rev', '—')) + '</b></span>' +
           (key ? '<span class="chip ' + (badge.t || '') + '">' + esc(badge.n) + '</span>' : '') +

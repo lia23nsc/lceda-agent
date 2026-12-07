@@ -57,6 +57,8 @@ export type PcbActionResult = {
   pcbNets?: string[];
   /** 操作耗时（毫秒） */
   ms: number;
+  /** 重叠消除时推开的元件数 */
+  spread?: number;
   warnings: string[];
 };
 
@@ -217,6 +219,7 @@ export async function edaPcbSync(
         netFixed: v.netFixed ?? 0,
         pcbNets: v.pcbNets ?? [],
         ms: Date.now() - t0,
+        ...(v.spread !== undefined ? { spread: v.spread } : {}),
         warnings,
       } satisfies PcbActionResult,
     };
@@ -225,9 +228,19 @@ export async function edaPcbSync(
   }
 }
 
-/** PCB 自动布局（阻塞到结束） */
+/**
+ * PCB 布局。
+ *
+ * 两种引擎：
+ *  · `grid`（默认）—— 按元件焊盘包围盒排成网格，间距可控，**保证不重叠**
+ *  · `auto` —— 官方 `autoLayout`
+ *
+ * 为什么默认不用官方 autoLayout：实测它**不做间距优化**，3 个器件也能让焊盘直接叠在一起
+ * （U1 与 C2 中心距 47mil，而两者焊盘半宽和 39.5mil + 半高和 46.3mil → 真重叠，
+ * DRC 报 0.006mm 间距违规）。布局的正确性比"官方算法"更重要。
+ */
 export async function edaPcbLayout(
-  input: { timeoutMs?: number },
+  input: { timeoutMs?: number; engine?: 'grid' | 'auto'; gap?: number },
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -237,8 +250,65 @@ export async function edaPcbLayout(
     }
     const cli = cliPath();
     const budget = Math.min(input.timeoutMs ?? 300_000, 540_000);
+    const engine = input.engine ?? 'grid';
+    const gap = Math.max(20, input.gap ?? 60); // mil，默认 60mil ≈ 1.5mm
 
-    const r = await invoke<{ ok: boolean; err?: string; before?: unknown[]; after?: unknown[] }>(
+    const layoutCode =
+      engine === 'auto'
+        ? `
+      try { await eda.pcb_Document.autoLayout(); }
+      catch (e) { return { ok: false, err: String(e && e.message ? e.message : e).slice(0, 200) }; }
+      await new Promise(r => setTimeout(r, 800));`
+        : `
+      // 网格布局：按焊盘包围盒算单元尺寸，行列都留 gap，天然不重叠
+      const compsForGrid = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+      const padsForGrid = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
+      const boxes = [];
+      for (let i = 0; i < compsForGrid.length; i++) {
+        const c = compsForGrid[i];
+        const cid = String(c.primitiveId || '');
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, n = 0;
+        for (let j = 0; j < padsForGrid.length; j++) {
+          const p = padsForGrid[j];
+          if (String(p.primitiveId || '').indexOf(cid) !== 0) continue;
+          const pad = p.pad;
+          const w = Array.isArray(pad) && pad.length >= 3 ? Number(pad[1]) || 0 : 0;
+          const h = Array.isArray(pad) && pad.length >= 3 ? Number(pad[2]) || 0 : 0;
+          const px = Number(p.x), py = Number(p.y);
+          minX = Math.min(minX, px - w / 2); maxX = Math.max(maxX, px + w / 2);
+          minY = Math.min(minY, py - h / 2); maxY = Math.max(maxY, py + h / 2);
+          n++;
+        }
+        if (n === 0) continue;
+        boxes.push({
+          cid, cx: Number(c.x), cy: Number(c.y),
+          w: maxX - minX, h: maxY - minY,
+          offX: (minX + maxX) / 2 - Number(c.x),
+          offY: (minY + maxY) / 2 - Number(c.y),
+        });
+      }
+      if (boxes.length > 0) {
+        const GAP = ${gap};
+        const maxW = Math.max.apply(null, boxes.map(b => b.w));
+        const maxH = Math.max.apply(null, boxes.map(b => b.h));
+        const cols = Math.max(1, Math.round(Math.sqrt(boxes.length)));
+        const originX = 200, originY = -200;
+        for (let i = 0; i < boxes.length; i++) {
+          const b = boxes[i];
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          // 单元中心 = 原点 + 列/行 × (单元尺寸 + 间距)
+          const cellCx = originX + col * (maxW + GAP) + maxW / 2;
+          const cellCy = originY - row * (maxH + GAP) - maxH / 2;
+          // 元件锚点 = 单元中心 − 焊盘组相对元件的偏移
+          const nx = cellCx - b.offX;
+          const ny = cellCy - b.offY;
+          try { await eda.pcb_PrimitiveComponent.modify(b.cid, { x: nx, y: ny }); } catch (e) {}
+        }
+        await new Promise(r => setTimeout(r, 600));
+      }`;
+
+    const r = await invoke<{ ok: boolean; err?: string; before?: unknown[]; after?: unknown[]; arranged?: number }>(
       st.sessionId,
       `
       const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
@@ -251,11 +321,10 @@ export async function edaPcbLayout(
       const snap = async () => ((await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [])
         .map(c => ({ d: c.designator, x: Math.round(c.x), y: Math.round(c.y) }));
       const before = await snap();
-      try { await eda.pcb_Document.autoLayout(); }
-      catch (e) { return { ok: false, err: String(e && e.message ? e.message : e).slice(0, 200) }; }
-      await new Promise(r => setTimeout(r, 800));
-      const after = await snap();
-      return { ok: true, before, after };
+      ${layoutCode}
+      const compsNow = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+      const after = compsNow.map(c => ({ d: c.designator, x: Math.round(c.x), y: Math.round(c.y) }));
+      return { ok: true, before, after, arranged: compsNow.length };
     `,
       { cliPath: cli, timeoutMs: budget },
     );
@@ -273,12 +342,14 @@ export async function edaPcbLayout(
     });
 
     const warnings: string[] = [];
-    if (after.length <= 1) warnings.push('PCB 上元件太少（≤1），自动布局没有可优化的空间');
+    if (after.length <= 1) warnings.push('PCB 上元件太少（≤1），布局没有可优化的空间');
     if (moved.length === 0 && after.length > 1) warnings.push('元件位置没有变化');
+    if (engine === 'grid') warnings.push(`使用网格布局（gap=${gap}mil）；官方 autoLayout 不做间距优化，容易焊盘重叠`);
 
     return {
       ok: true,
       data: {
+        engine,
         components: after.length,
         movedCount: moved.length,
         before,

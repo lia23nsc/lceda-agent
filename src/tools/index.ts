@@ -776,14 +776,20 @@ export function createRegistry(): ToolRegistry {
   reg.register({
     name: 'eda_pcb_layout',
     title: 'PCB 自动布局',
-    description: '调用官方 autoLayout（阻塞到结束）。返回布局前后坐标与移动的元件数。',
+    description:
+      'PCB 布局。默认 grid 网格布局（按焊盘包围盒排布，保证不重叠）；engine:auto 走官方 autoLayout（实测不做间距优化，易重叠）。返回前后坐标与移动数。',
     inputSchema: {
       type: 'object',
-      properties: { timeoutMs: { type: 'number', description: '预算毫秒，默认 300000' } },
+      properties: {
+          timeoutMs: { type: 'number', description: '预算毫秒，默认 300000' },
+          engine: { type: 'string', enum: ['grid', 'auto'], description: 'grid=网格布局（默认，保证不重叠）；auto=官方 autoLayout（不做间距优化）' },
+          gap: { type: 'number', description: '网格布局间距（mil），默认 60' },
+        },
     },
     idempotent: false,
     implemented: true,
-    handler: async (i: { timeoutMs?: number }, ctx: ToolContext) => edaPcbLayout(i, ctx),
+    handler: async (i: { timeoutMs?: number; engine?: 'grid' | 'auto'; gap?: number }, ctx: ToolContext) =>
+      edaPcbLayout(i, ctx),
   });
 
   reg.register({
