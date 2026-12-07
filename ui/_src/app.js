@@ -821,19 +821,91 @@
     return out;
   }
 
-  function issueRows(issues) {
+  /* ---------- mustFix ↔ issues 去重（契约 v2.1 第 1 条） ----------
+     mustFix 是各块 issues 的聚合视图，不是独立问题集：每条 ref = "块#code@块内序号"。
+     页面只允许同一个 ref 出现一次 ——「可修」分区里放 mustFix 本体（带 fixHint），
+     块内 issues 里同 ref 的那条只留「↑ 已列入可修」+ 弱化，不再展开第二份提示。
+     匹配只认 ref，不比对 message 文本（文本可能被后端改写，ref 才是稳定键）。 */
+  var REF_BLOCK = {          /* 渲染块 id → 后端可能写进 ref 的块名（含早期别名） */
+    erc: ['schematic.erc', 'sch', 'erc'],
+    pcbDrc: ['pcbDrc', 'pcb', 'drc'],
+    dfm: ['dfm']
+  };
+
+  function parseRef(ref) {
+    if (typeof ref !== 'string' || ref.indexOf('#') < 0) return null;
+    var i = ref.indexOf('#');
+    var block = ref.slice(0, i);
+    var tail = ref.slice(i + 1);
+    var at = tail.lastIndexOf('@');
+    var idx = 0;
+    if (at >= 0) {
+      idx = Number(tail.slice(at + 1));
+      tail = tail.slice(0, at);
+    }
+    if (!block || !tail) return null;
+    return { block: block, code: tail, idx: isNaN(idx) ? 0 : idx, raw: ref };
+  }
+
+  /* mustFix[] → {"块#code@序号": mustFix 条目} */
+  function buildFixIndex(mustFix) {
+    var byKey = {};
+    arr(mustFix).forEach(function (it) {
+      var r = parseRef(it && it.ref);
+      if (r) byKey[r.block + '#' + r.code + '@' + r.idx] = it;
+    });
+    return byKey;
+  }
+
+  /* 某块第 i 条 issue 是否已被 mustFix 收录；命中则返回那条 mustFix */
+  function fixFor(idxMap, blockId, code, i) {
+    if (!idxMap) return null;
+    var names = REF_BLOCK[blockId] || [blockId];
+    for (var k = 0; k < names.length; k++) {
+      var hit = idxMap[names[k] + '#' + code + '@' + i];
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /* 该块该序号的规范 ref 写法（用于 data 属性与提示，便于自检对齐） */
+  function refOf(blockId, code, i) {
+    var names = REF_BLOCK[blockId] || [blockId];
+    return names[0] + '#' + code + '@' + i;
+  }
+
+  /* 已在本页被 mustFix 认领的 ref 集合（用来判断 mustFix 有没有落空的 ref） */
+  function linkedRefSet(rv, idxMap) {
+    var set = {};
+    checkKeys(rv).forEach(function (k) {
+      var d = (k === 'erc') ? ((rv.schematic || {}).erc || {}) : (rv[k] || {});
+      arr(d.issues).forEach(function (it, i) {
+        var f = fixFor(idxMap, k, it.code, i);
+        if (f && typeof f.ref === 'string') set[f.ref] = true;
+      });
+    });
+    return set;
+  }
+
+  function issueRows(issues, blockId, idxMap) {
     var list = arr(issues);
     if (!list.length) return '<div class="zone-empty">无 issue（该块没有报出问题）</div>';
-    return list.map(function (it) {
+    return list.map(function (it, i) {
       var sev = it.severity || 'info';
-      return '<div class="diag ' + esc(sev) + '" data-issue="' + esc(it.code) + '">' +
+      var ref = refOf(blockId, it.code, i);
+      var fix = fixFor(idxMap, blockId, it.code, i);
+      return '<div class="diag ' + esc(sev) + (fix ? ' linked' : '') + '" data-issue="' + esc(it.code) + '"' +
+        ' data-issue-ref="' + esc(ref) + '"' + (fix ? ' data-issue-linked="1"' : '') + '>' +
         '<div class="diag-hd">' +
           '<span class="diag-code">' + esc(it.code) + '</span>' +
           '<span class="diag-sev">' + esc(sevCn(sev)) + '</span>' +
           (it.area ? '<span class="loc"><b>area</b> ' + esc(it.area) + '</span>' : '') +
+          (fix ? '<span class="mk-linked" title="同一条问题已在「可修」分区列出，提示不在这里重复">↑ 已列入可修</span>' : '') +
         '</div>' +
         '<div class="diag-msg">' + esc(it.message) + '</div>' +
-        (it.fixHint ? '<div class="diag-fix"><span class="arw">FIX →</span><span>' + esc(it.fixHint) + '</span></div>' : '') +
+        (fix
+          ? '<div class="diag-nolink">FIX 提示见上区「可修」· 同一 <code>' + esc(ref) + '</code> 只展开一次</div>'
+          : (it.fixHint ? '<div class="diag-fix"><span class="arw">FIX →</span><span>' + esc(it.fixHint) + '</span></div>' : '')) +
         '</div>';
     }).join('');
   }
@@ -852,13 +924,32 @@
       '</div>';
   }
 
+  /* dfm.checked = [{key, ok}]（契约 v2.1 第 2 条）：ok=false 是"检查了但没通过"，
+     不能一律显示成"已检查"。v2.0 的 string[] 没有结论字段 → 中性态，不假装通过。 */
   function checkedBox(checked) {
     var list = arr(checked);
     if (!list.length) return '';
-    return '<div class="checked"><span class="ck-hd">已检查</span>' +
-      list.map(function (c) {
-        return '<span class="ck" data-checked="' + esc(c) + '">' + esc(c) + '</span>';
-      }).join('') + '</div>';
+    var ngN = 0, okN = 0, naN = 0;
+    var rows = list.map(function (c) {
+      var isObj = !!c && typeof c === 'object';
+      var key = isObj ? (c.key == null ? '' : c.key) : c;
+      var okv = isObj && c.ok === true;
+      var ng = isObj && c.ok === false;
+      if (ng) ngN++; else if (okv) okN++; else naN++;
+      var tone = ng ? 'ng' : (okv ? 'ok' : 'na');
+      var state = ng ? '0' : (okv ? '1' : '?');
+      var title = ng ? '检查了但没通过 · 对应问题在 issues 里'
+        : (okv ? '检查通过' : '这条没有结论字段（≠ 通过）');
+      return '<span class="ck ' + tone + '" data-checked="' + esc(key) + '" data-checked-ok="' + state + '"' +
+        ' title="' + esc(title) + '"><i class="ck-ic">' + (okv ? '✓' : (ng ? '✕' : '·')) + '</i>' + esc(key) + '</span>';
+    }).join('');
+    var sum = ngN
+      ? '<span class="ck-sum ng" data-checked-sum="' + okN + '/' + list.length + '">' +
+          okN + '/' + list.length + ' 通过 · ' + ngN + ' 项没通过</span>'
+      : (naN ? '<span class="ck-sum na" data-checked-sum="na">' + naN + ' 项无结论</span>'
+             : '<span class="ck-sum ok" data-checked-sum="' + okN + '/' + list.length + '">全部通过</span>');
+    return '<div class="checked">' +
+      '<span class="ck-hd">已检查</span>' + sum + rows + '</div>';
   }
 
   function schExtra(sch) {
@@ -881,14 +972,16 @@
       '</div></div>';
   }
 
-  function checkBlock(id, data, extra) {
+  function checkBlock(id, data, extra, idxMap) {
     var d = data || {};
     var ttl = CHECK_TTL[id] || [id, ''];
     var issues = arr(d.issues);
     var skipped = arr(d.skipped);
+    var checked = arr(d.checked);
+    var ckNg = checked.filter(function (c) { return c && typeof c === 'object' && c.ok === false; }).length;
     var errs = d.errors != null ? Number(d.errors) : issues.filter(function (x) { return x.severity === 'error'; }).length;
     var warns = d.warnings != null ? Number(d.warnings) : issues.filter(function (x) { return x.severity === 'warning'; }).length;
-    var tone = errs ? 'fail' : (warns ? 'warn' : (skipped.length ? 'info' : 'pass'));
+    var tone = errs ? 'fail' : (ckNg ? 'fail' : (warns ? 'warn' : (skipped.length ? 'info' : 'pass')));
     return '<div class="panel chk" data-check="' + esc(id) + '">' +
       '<div class="chk-hd">' +
         '<span class="chk-bar s-' + tone + '"></span>' +
@@ -898,13 +991,14 @@
           chip(errs + ' error', errs ? 'fail' : 'soft') +
           chip(warns + ' warning', warns ? 'warn' : 'soft') +
           chip(issues.length + ' issue', issues.length ? 'info' : 'soft') +
+          (ckNg ? chip(ckNg + ' 项检查未过', 'fail') : (checked.length ? chip('检查项全通过', 'pass') : '')) +
           (skipped.length ? chip(skipped.length + ' 未检查', 'info') : '') +
         '</span>' +
       '</div>' +
       (extra || '') +
       '<div class="chk-body">' +
-        '<div class="chk-col">' + issueRows(issues) + '</div>' +
-        '<div class="chk-col side">' + checkedBox(d.checked) + skippedBox(skipped) + '</div>' +
+        '<div class="chk-col">' + issueRows(issues, id, idxMap) + '</div>' +
+        '<div class="chk-col side">' + checkedBox(checked) + skippedBox(skipped) + '</div>' +
       '</div>' +
     '</div>';
   }
@@ -921,16 +1015,28 @@
     '</div>';
   }
 
-  function mustFixBody(list) {
+  function mustFixBody(list, linked) {
     if (!list.length) return '<div class="zone-empty">本次运行的 mustFix 为空 · 没有可修问题</div>';
+    var seen = {};
     return list.map(function (it) {
-      return '<div class="fix" data-mustfix="' + esc(it.code) + '">' +
+      var ref = typeof it.ref === 'string' ? it.ref : '';
+      var dup = !!(ref && seen[ref]);
+      if (ref) seen[ref] = true;
+      var orphan = !!ref && !(linked && linked[ref]);
+      return '<div class="fix" data-mustfix="' + esc(it.code) + '"' +
+        (ref ? ' data-mustfix-ref="' + esc(ref) + '"' : '') +
+        (dup ? ' data-mustfix-dup="1"' : '') +
+        (orphan ? ' data-mustfix-orphan="1"' : '') + '>' +
         '<div class="fix-hd">' +
           '<span class="area">' + esc(areaCn(it.area)) + '</span>' +
           '<span class="fix-code">' + esc(it.code) + '</span>' +
+          (ref ? '<span class="fix-ref" title="来源 issue：块#code@块内序号">' + esc(ref) + '</span>' : '') +
         '</div>' +
         '<div class="fix-msg">' + esc(it.message) + '</div>' +
-        '<div class="fix-hint"><span class="arw">FIX →</span><span>' + esc(it.fixHint == null ? '—' : it.fixHint) + '</span></div>' +
+        (dup
+          ? '<div class="fix-note">同一 ref 已在上一条列出 · 这里不再重复展开 FIX 提示</div>'
+          : '<div class="fix-hint"><span class="arw">FIX →</span><span>' + esc(it.fixHint == null ? '—' : it.fixHint) + '</span></div>') +
+        (orphan ? '<div class="fix-note">这条 ref 在本页没有对应 issue（来源块未渲染），所以不会在检查块里出现第二次</div>' : '') +
       '</div>';
     }).join('');
   }

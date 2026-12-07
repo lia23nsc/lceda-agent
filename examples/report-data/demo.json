@@ -4,7 +4,7 @@
     "generatedAt": "2026-12-05T01:30:00+08:00",
     "seed": 42,
     "schema": "wish-report/v2",
-    "source": "a-path",
+    "source": "mixed",
     "reproduce": "wish gen --spec spec.json --seed 42 --out ."
   },
   "project": {
@@ -193,13 +193,14 @@
     { "name": "verify.md", "kind": "report", "sizeKb": 9, "sha256": "5d0a2f...9e13", "verified": "—" }
   ],
   "review": {
-    "verdict": "warn",
+    "verdict": "fail",
     "mustFix": [
       {
         "area": "pcb",
         "code": "PCB_COMPONENTS_NOT_PLACED",
         "message": "原理图 3 个器件里只有 U1 放置到了 PCB，R1 / D1 尚未放置；飞线 0 条说明网络也没有同步过来，PCB 上的连接关系还是空的",
-        "fixHint": "把 R1、D1 从原理图同步到 PCB，再重跑 eda_pcb_status 与 eda_review；同步完成前不要出 Gerber 下单"
+        "fixHint": "把 R1、D1 从原理图同步到 PCB，再重跑 eda_pcb_status 与 eda_review；同步完成前不要出 Gerber 下单",
+        "ref": "pcbDrc#PCB_COMPONENTS_NOT_PLACED@0"
       }
     ],
     "blocked": [
@@ -239,17 +240,25 @@
     },
     "dfm": {
       "checked": [
-        "layerCount"
+        { "key": "layerCount", "ok": true },
+        { "key": "minTraceWidth", "ok": false }
       ],
       "skipped": [
         "boardThickness（缺输入数据）",
         "outerCopper（缺输入数据）"
       ],
-      "issues": []
+      "issues": [
+        {
+          "code": "minTraceWidth_below_process_limit",
+          "severity": "warning",
+          "message": "最小线宽 0.1mm 低于该厂 0.127mm 常规工艺下限：能出板但不保证良率，先按 0.15mm 重画再出制造件",
+          "fixHint": "把线宽下限设成 0.15mm 后重跑布线规则检查，再看 DFM 的 minTraceWidth 是否转绿"
+        }
+      ]
     },
     "notes": [
-      "DRC 阈值：间距 0.15mm / 边距 0.3mm / 线宽 0.1mm",
-      "A 路径实跑读数取自编辑器当前状态，与概览里的 B 路径合成报告不是同一次运行，器件数不能跨块相加"
+      "v1 与 v2 来自不同运行，器件数不可跨块相加：概览 / 校验来自 B 路径合成报告（USB-C 桌面氛围灯），review / pcb / 截图来自 A 路径实跑（3 器件）",
+      "DRC 阈值：间距 0.15mm / 边距 0.3mm / 线宽 0.1mm"
     ]
   },
   "pcb": {
@@ -271,12 +280,16 @@
       "kind": "schematic",
       "path": "build/schematic.png",
       "bytes": 1503,
+      "width": 400,
+      "height": 250,
       "dataUri": "data:image/png;base64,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"
     },
     {
       "kind": "pcb",
       "path": "build/pcb.png",
       "bytes": 1303,
+      "width": 400,
+      "height": 250,
       "dataUri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAZAAAAD6BAMAAAB9iQx3AAAAMFBMVEXO1dyPs8nmlY7Yj4mzd3N/V1dJV2dGVGNCTl09RlNIPkUpMTsaIy4ZHCMPFBsMERjcEE0sAAAEoklEQVR42u2cUWhbVRzGfze9DUupaaiooGvN8EF8mA3DBV9cIpoKLdM+tH2ojI46Wt8s+FYGK74IClIFQdKtq7C9KS3FF6lI3fBlTBuqFVYUwtaBDKx3TV1repPrw5om4spStyb3pt95SE5yk8v5cb/zP9/533uOcZXaKGZdpCY4cr4auSAIRCACEYhABCIQgQhEIPe38cXqEATGvPW6HthuvTG/PR8ZHvPcZSiCaD4iEIHsF5CSqIWyKJKWQPYHyLD3Wr8uaQmkwiAbyQk7OcFIMnVrFHA+g/PJc9uH7a330eI/Rl04sQIYXPqxdwn/qU8aATbDOC3mc0UQ0xMzRABaL0ePgI/uMaA+Tv7RQ9ee4HTrq7PPvnjhqZv5aOR0aztLM++O13dOR5+cdqO0xgAWVjEhFw+BjQHOoYavwBj4NprihZdPdKcwBua4cWIz2vLTqdTMW9VtfWDHzp78GSCbTAF5gHzIfxx8dZk/LCIYUyfx1Vm0zTvhV344a2Xq3Bq1BgeCZPEPpQE/wHWb58Fg0wfgPzyJAUyHwagfjOO4N/wetlJghAsfr+dTC5DLBSMAt45a5HIhbmCkvwnmUsG8azs7Rz56LJodb98GNa+YUXIT3WebwDeTj5Cb6P2i5bvHr9S/dK49e949YWveKZR3nHuUu4fPlHxzxnFPubNds+83skdqy6KM4sKxXKZRIAJBeS1JSyACUV5L0hKIQAQiryWvpT4iEHkteS2BCEQg8lryWpKWQOS15LUkLfbT+pEHLs3FajDdvMOPgmn3g5S0Mbxjg8OS1u6e1/JWCShqCUQg/yP8Vmr5XvPDG1RK1iFW4Unefw03kpZABOJB97tajEfBaoI8cPRdkddSHxGI8loor1XtLMpW5XbT7aaFY9beDzdmBWxtohLDTSWk9XWtRK2Iwq+b8lqWVRtey5j8vDZG9ob3kt4bR+55/hXA2qssSgVBqpFFkdeSjRfIPsmi4L0sirwWuocoaQlE9xDLtrUPcbjZo3uIZdraFUlLIAIRiLyWpCUQgSivpSzKXVu7usOj2EGvZVFW1NkFgtYhonWIkpZA5LXktSQtgQhEIPJakpZABCKvJWkJRCACkdeS11IfEYi8lryWQAQiEHkteS1JSyDyWvJakpZABCIQeS1JSyACocp7mZaUZ8r83SMpN+5lWlJ+k7QEIpB9BbJWUo9vvd8hPlsT6xDz/9m7DhevQ1zr6cwnXoee44uJXxMn13oX22ExkY4T7+9ijWhi+pfEXHnnmneqWDL9l/+auuhkpi70ZXu+jGWm+rJtTl+2P+bEMk4s4xy1Y2/m3ijnTHZ1r4gzGsnHj0E8tmz+vgFdy2aIZTNdOL5Rx7XX/nTr/lqls6FwsZ+vHyjtIVZh84WG2Wlv5LV8c5dw5i4dtJ9us6DRhoN22N4IFY43bk5STl7LrHZ0OvBpoM+4+Pf7HR+/3QQjnTDSMf59F0aXH4APOj7c7VR32HvrwIvuV1NdgQhEeS1JSyAC0T1ESUsgAhGIvJa8lvqIQOS1dpvXWh8iMMYQXnpVXkudXSDyWvJakpZABCIQgQjEyyP71RoB+QexHNZi1sYG1QAAAABJRU5ErkJggg=="
     }
   ]
