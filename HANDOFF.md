@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(26) | **丝印补齐，制造文件四要素齐了**。新增 `eda_pcb_silkscreen`（工具总数 **30**）：实测从原理图同步过来的 PCB **丝印层完全空白**（`pcb_PrimitiveString.getAll()` 返回 0 条），意味着贴片时不知道哪个料放哪、极性器件分不清方向——**没有丝印的板没法装配**。实现：位号放焊盘包围盒上方（GAP 25mil，alignMode=CENTER_BOTTOM 让底边居中）、可选板名标题放板框左下角内侧、幂等跳过、底层自动镜像。提示词补到 **18/18** 工具全覆盖，e2e 加丝印步骤后 **16/0**。**Gerber 从 13769B 涨到 34581B**——丝印文本确实进了 GTO/GBO 层。 |
 | 2026-12-07(25) | **agent 端到端 verdict=pass（首次全绿）**。新增 `eda_pcb_pour`（铺铜，工具总数 **29**）+ 布线 `skipNets`：GND 不拉走线改铺铜，**走线从 17 段降到 4 段（-76%）**，DRC 仍 0 错误。铺铜加幂等`replace`（不替换的话重复调用会叠出「GND@层1, GND@层1」）。提示词补板框/铺铜，覆盖 **17/17** 个 EDA 工具，流程改专业顺序（sync→layout→**outline**→**route(skipNets:GND)**→**pour**→fab→review）。修两个 bug：① `eda_project` 直接用工程里存的旧 sessionId，**模式切换后必然失效**（agent 第一步就报 `session does not exist` 然后中止），加 `resolveSessionId()` 探活；② `eda_snapshot` 直写项目目录在 ONLINE 沙箱下静默失败，改 Temp 中转。agent 实跑完整设计：**verdict=pass、mustFix []、blocked []、DRC 0 错误、板框 24 段、4 段走线 + GND 铺铜**。单测 169 全绿，ONLINE e2e 15/0。 |
 | 2026-12-07(24) | **布线改 A\* 网格寻路，DRC 归零**。四处修复：① 新增 `src/lceda/router.ts`（A\* 网格布线：8 邻域+转角罚分、二叉堆、起终点吸附、找不到路如实返回 null）；② **修 DRC 度量**——`lineLineDistance` 只算端点距离，**交叉线段测不出来**（对角线交叉时端点都很远，算出几十 mil 而真实为 0），新增 `segmentsIntersect()` 相交直接返回 0；③ **修路径简化穿障碍**——`simplifyPath` 只判共线，把绕障碍的锯齿拉直会穿过去，新增 `simplifyPathSafe()` 最远可达点贪心 + 障碍校验；④ **修 `extractPcbGeometry` 读走线坐标的字段名**（决定性）——PCB 的 Line 用 `startX/startY/endX/endY` 不是 `x1/y1/x2/y2`，读错导致所有走线坐标变 (0,0) 全堆原点，DRC 那 111 处「间距 0.000mm」全是假报。实测 ONLINE 全链路 14/0：A\* 布线 17 段、飞线 6→0、**DRC 0 错误**、板框 8 段、Gerber 含 GKO。单测 **169** 全绿（新增 14 项路由/几何测试）。 |
 | 2026-12-07(23) | **ONLINE 全链路 14/0 通过**。修两个 bug：① **polyline 的路径字段是 `polygon` 不是 `line`**——对象字段为 `async/primitiveType/net/layer/polygon/lineWidth/primitiveLock/primitiveId`，路径在 `polygon`（`IPCB_Polygon` 对象）里，要用 `getSource()` 取坐标；之前按 `p.line` 读永远为空 → 板框画了却报 `outlineSegments=0`。② **`eda-review` 选板规则与其它工具不一致**（`find(b=>b.pcb)` vs `find(b=>b.pcb&&b.schematic)`），新增 `src/lceda/pcb-resolve.ts` 统一。修完：板框 `outlineSegments=20`、`hasOutline=true`、`skipped` 变成「全部检查都跑了」、`mustFix`/`blocked` 清零、Gerber 12 文件含 GKO。另证实：官方 `autoRouting` 始终瞬间失败（`duration:0`、全部网络 failedNets），规则已配好也无效，推断引擎需要独立 `BOARD` 实体而 API 只能画层 11 polyline → 保留自研 `eda_pcb_route`。新增 `scripts/e2e-online.ts`。 |
@@ -81,11 +82,10 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 二、当前状态（一句话）
 
-**A 路径全线打通，agent 端到端 verdict=pass**：
+**A 路径全线打通，制造文件四要素齐全**：
 一句话需求 → 器件 → 连线 → ERC 审查 → 同步 PCB → **板框** → 网格布局 →
-**A\* 布信号线 + GND 铺铜** → 导出 Gerber（含 GKO）/BOM/坐标 → 审查。
-实测 agent 自主完成：**DRC 0 错误、mustFix []、blocked []、走线 4 段、板框 24 段**。
-单测 **169** 全绿，ONLINE e2e **15/0**，工具 **29** 个。
+**A\* 布信号线 + GND 铺铜 + 丝印标位号** → 导出 Gerber（含 GKO 外形层 + 丝印）/BOM/坐标 → 审查。
+实测 agent 自主完成：**DRC 0 错误、mustFix []、blocked []**；ONLINE e2e **16/0**；单测 **169** 全绿；工具 **30**。
 已知限制：官方 ' + c('autoRouting') + ' 在本环境不可用（引擎要独立 BOARD 实体），用自研 A\* 替代。
 闭源开发中，代码已同步 GitHub 私有仓库。
 
@@ -333,6 +333,7 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | **agent 第一步就报 `session does not exist`** | 模式切换（HALF_OFFLINE ↔ ONLINE 登录/登出）会让所有旧 session 失效，但 `session.json` 里还留着旧 id，`eda_project` 直接拿它用 | 加 `resolveSessionId()`：先用存的 id 探一次 `getReadyState`，透了才用，透不了重挑 |
 | ONLINE 下 `eda_snapshot` 报「导出落盘失败」 | 和 fab 一样的问题：编辑器只能写 EDA 文档目录/Temp | 先写 Temp 暂存，再用 Node 的 `copyFileSync` 搬到目标 |
 | 重复调用铺铜会叠加 | 不删旧铺铜就每调一次多一层，实测跑两遍得到「GND@层1, GND@层1」 | `eda_pcb_pour` 默认 `replace:true`，先删同网络同层的旧铺铜 |
+| **同步过来的 PCB 丝印层是空的** | `pcb_PrimitiveString.getAll()` 返回 0 条——封装自带的位号没有随 importChanges 一起过来，实测如此 | 必须显式 `eda_pcb_silkscreen` 标位号；层 ID `TOP_SILKSCREEN=3`，`BOTTOM_SILKSCREEN=4` |
 | **autoRouting 一秒返回但 0 段走线** | `startAutoRouting` 明确报「自动布线作业启动失败（引擎拒绝或画布未就绪）」——**没有板框时布线引擎拒绝工作** | 板框是布线的硬前置。先解决板框再验布线 |
 | 官方 `autoLayout` 后焊盘仍重叠 | 它**不做间距优化**：3 个器件也能让 U1 与 C2 中心距 47mil，而焊盘半宽和 39.5 + 半高和 46.3 → 真重叠（DRC 报 0.006mm） | `eda_pcb_layout` 默认改网格引擎（包围盒 + 60mil gap）；`engine:'auto'` 才用官方算法 |
 | 模型不知道能做 PCB / 导出制造文件 | 提示词只列了 10 个工具，实际注册 14 个 | 提示词必须与实际工具清单同步——这是"能力存在但模型不知道"的典型盲区，改工具后要检查提示词 |
