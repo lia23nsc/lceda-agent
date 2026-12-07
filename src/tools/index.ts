@@ -19,6 +19,7 @@ import { writeEpro2 } from '../lib/eprj3/epro2.ts';
 import { precheckForImport } from '../lib/eprj3/precheck.ts';
 import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, edaCheck } from './eda.ts';
 import { edaFab } from './eda-fab.ts';
+import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
 import { parseRecords } from '../lib/eprj3/record.ts';
 import { emitComponent, emitSymbol, emitWire, type SymbolDef } from '../kernel/emitter/sch.ts';
 import { emitWiring, absolutePin } from '../kernel/emitter/wiring.ts';
@@ -752,6 +753,45 @@ export function createRegistry(): ToolRegistry {
     idempotent: true,
     implemented: true,
     handler: async (i: { formats?: never; outDir?: string }, ctx: ToolContext) => edaFab(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_pcb_sync',
+    title: '原理图同步到 PCB',
+    description:
+      '把原理图的器件与网络导入 PCB（官方 importChanges）。自动处理文档就绪等待。返回导入前后元件数与板框状态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        schematicUuid: { type: 'string', description: '指定原理图 uuid，默认用当前上下文' },
+      },
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { schematicUuid?: string }, ctx: ToolContext) => edaPcbSync(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_pcb_layout',
+    title: 'PCB 自动布局',
+    description: '调用官方 autoLayout（阻塞到结束）。返回布局前后坐标与移动的元件数。',
+    inputSchema: {
+      type: 'object',
+      properties: { timeoutMs: { type: 'number', description: '预算毫秒，默认 300000' } },
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { timeoutMs?: number }, ctx: ToolContext) => edaPcbLayout(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_pcb_status',
+    title: 'PCB 状态',
+    description: '读 PCB 的元件、焊盘、板框、飞线数量，用于判断能否导出可下单文件。',
+    inputSchema: { type: 'object', properties: {} },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: unknown, ctx: ToolContext) => edaPcbStatus(i, ctx),
   });
 
   reg.register({

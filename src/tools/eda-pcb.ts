@@ -1,0 +1,283 @@
+/**
+ * PCB 工作流：原理图 → PCB 同步、自动布局、自动布线。
+ *
+ * 全部走官方 API，实测结论：
+ *  · `pcb_Document.importChanges(schUuid, true)` —— **可用**，实测把原理图器件同步到 PCB（含封装与焊盘）
+ *  · `pcb_Document.autoLayout()` —— 调用成功，但**单器件无参考效果**；需多器件 + 板框才看得出
+ *  · `pcb_Document.autoRouting(props?)` —— 阻塞最多 900s（内部硬上限，CLI 的 --timeout 盖不住）
+ *
+ * ⚠️ 已知不可用（当前客户端 4.1.126 / HALF_OFFLINE 实测）：
+ *  · `pcb_MathPolygon.createPolygon(...)` 各种入参格式都返回 undefined
+ *  · `pcb_PrimitivePolyline.create(...)` / `pcb_PrimitiveLine.create(...)` 抛内部错误
+ *    （`Cannot read properties of undefined (reading 'primitiveId')`）
+ *  · 因此**板框暂时画不了**，Gerber 缺外形层，还不能真正下单。
+ *    详见 HANDOFF 第六节坑表。
+ *
+ * 关键前提：所有 PCB API 前必须 `openDocument(pcbUuid)` + `waitForDocumentReady`，
+ * 官方明确警告「不要在文档未就绪时发起读写，会静默失败或 create 挂起」。
+ */
+
+import type { ToolContext, ToolResult } from '../agent/types.ts';
+import { invoke, locateCli } from '../lceda/cli.ts';
+
+type EdaState = {
+  sessionId?: string;
+  projectId?: string;
+  schematicName?: string;
+  pageName?: string;
+  pageUuid?: string;
+  boardName?: string;
+  schematicUuid?: string;
+};
+
+function edaState(ctx: ToolContext): EdaState {
+  const d = (ctx.session.state.design as { eda?: EdaState } | null) ?? {};
+  return d.eda ?? {};
+}
+
+function cliPath(): string {
+  const found = locateCli();
+  if (!found.path) throw new Error(found.error ?? '找不到嘉立创EDA CLI');
+  return found.path;
+}
+
+export type PcbActionResult = {
+  pcbName: string;
+  pcbUuid: string;
+  /** 操作前 / 后的 PCB 元件数 */
+  before: number;
+  after: number;
+  /** 元件位号 */
+  designators: string[];
+  /** 板框图元数（0 表示没有板框，Gerber 缺外形层） */
+  outlineCount: number;
+  /** 操作耗时（毫秒） */
+  ms: number;
+  warnings: string[];
+};
+
+/**
+ * 原理图 → PCB 同步。
+ *
+ * 依赖 Board 关联：原理图必须属于某个 Board，且该 Board 有 PCB。
+ * 没有这个三方关联时 `importChanges` 静默返回 false（不是报错），
+ * 所以这里会先检查关联再动手。
+ */
+export async function edaPcbSync(
+  input: { schematicUuid?: string },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const st = edaState(ctx);
+    if (!st.sessionId) {
+      return { ok: false, error: { code: 'NO_CONTEXT', message: '还没有工程上下文，先调用 eda_project' } };
+    }
+    const cli = cliPath();
+    const t0 = Date.now();
+
+    const r = await invoke<{
+      ok: boolean;
+      reason?: string;
+      pcbName?: string;
+      pcbUuid?: string;
+      before?: number;
+      after?: number;
+      designators?: string[];
+      outlineCount?: number;
+      imported?: string;
+    }>(st.sessionId, `
+      const wantSch = ${JSON.stringify(input.schematicUuid ?? '')} || ${JSON.stringify(st.schematicUuid ?? '')};
+
+      // 1) 找 Board（必须同时有 schematic 与 pcb）
+      const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+      let board = null;
+      for (const b of (boards || [])) {
+        if (!b.pcb || !b.schematic) continue;
+        if (!wantSch || b.schematic.uuid === wantSch) { board = b; break; }
+      }
+      if (!board) {
+        return { ok: false, reason: '没有同时关联原理图和 PCB 的 Board（importChanges 会静默失败）' };
+      }
+
+      // 2) 激活 PCB 并等就绪（不 waitForDocumentReady 会静默失败）
+      await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
+      const ready = await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
+      if (!ready) return { ok: false, reason: 'PCB 文档未就绪（waitForDocumentReady 超时）' };
+
+      const before = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])).length;
+
+      // 3) 导入（force=true 跳过弹窗，等待完成）
+      let imported = 'undefined', err = '';
+      try {
+        const res = await eda.pcb_Document.importChanges(board.schematic.uuid, true);
+        imported = res === undefined ? 'undefined' : String(res);
+      } catch (e) { err = String(e && e.message ? e.message : e).slice(0, 200); }
+      if (err) return { ok: false, reason: 'importChanges 异常：' + err };
+
+      await new Promise(r => setTimeout(r, 1200));
+      const comps = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+      let outlineCount = 0;
+      try {
+        const pl = await eda.pcb_PrimitivePolyline.getAll().catch(() => []);
+        outlineCount = (pl || []).filter(x => Number(x.layer) === 11).length;
+      } catch (e) {}
+
+      return {
+        ok: true,
+        pcbName: board.pcb.name,
+        pcbUuid: board.pcb.uuid,
+        before, after: comps.length,
+        designators: comps.map(c => c.designator || '').filter(Boolean).slice(0, 20),
+        outlineCount, imported,
+      };
+    `, { cliPath: cli, timeoutMs: 180_000 });
+
+    const v = r.value;
+    if (!r.ok || !v?.ok) {
+      return {
+        ok: false,
+        error: {
+          code: 'PCB_SYNC_FAILED',
+          message: v?.reason ?? '同步失败',
+          fixHint: '确认原理图属于某个 Board，且该 Board 已创建 PCB',
+        },
+      };
+    }
+
+    const warnings: string[] = [];
+    if ((v.after ?? 0) === 0) warnings.push('导入后 PCB 上仍没有元件——原理图可能是空的');
+    if ((v.outlineCount ?? 0) === 0) warnings.push('PCB 没有板框，Gerber 会缺外形层（当前版本板框 API 不可用）');
+    if (v.imported === 'false') warnings.push('importChanges 返回 false，可能没有需要导入的变更');
+
+    return {
+      ok: true,
+      data: {
+        pcbName: v.pcbName,
+        pcbUuid: v.pcbUuid,
+        before: v.before ?? 0,
+        after: v.after ?? 0,
+        designators: v.designators ?? [],
+        outlineCount: v.outlineCount ?? 0,
+        ms: Date.now() - t0,
+        warnings,
+      } satisfies PcbActionResult,
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'PCB_SYNC_FAILED', message: (err as Error).message } };
+  }
+}
+
+/** PCB 自动布局（阻塞到结束） */
+export async function edaPcbLayout(
+  input: { timeoutMs?: number },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const st = edaState(ctx);
+    if (!st.sessionId) {
+      return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project' } };
+    }
+    const cli = cliPath();
+    const budget = Math.min(input.timeoutMs ?? 300_000, 540_000);
+
+    const r = await invoke<{ ok: boolean; err?: string; before?: unknown[]; after?: unknown[] }>(
+      st.sessionId,
+      `
+      const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+      const board = (boards || []).find(b => b.pcb && b.schematic);
+      if (!board) return { ok: false, err: '没有可用的 Board/PCB' };
+      await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
+      const ready = await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
+      if (!ready) return { ok: false, err: 'PCB 未就绪' };
+
+      const snap = async () => ((await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [])
+        .map(c => ({ d: c.designator, x: Math.round(c.x), y: Math.round(c.y) }));
+      const before = await snap();
+      try { await eda.pcb_Document.autoLayout(); }
+      catch (e) { return { ok: false, err: String(e && e.message ? e.message : e).slice(0, 200) }; }
+      await new Promise(r => setTimeout(r, 800));
+      const after = await snap();
+      return { ok: true, before, after };
+    `,
+      { cliPath: cli, timeoutMs: budget },
+    );
+
+    const v = r.value;
+    if (!r.ok || !v?.ok) {
+      return { ok: false, error: { code: 'PCB_LAYOUT_FAILED', message: v?.err ?? '布局失败' } };
+    }
+
+    const before = (v.before ?? []) as Array<{ d: string; x: number; y: number }>;
+    const after = (v.after ?? []) as Array<{ d: string; x: number; y: number }>;
+    const moved = after.filter((a) => {
+      const b = before.find((x) => x.d === a.d);
+      return b && (Math.abs(b.x - a.x) > 1 || Math.abs(b.y - a.y) > 1);
+    });
+
+    const warnings: string[] = [];
+    if (after.length <= 1) warnings.push('PCB 上元件太少（≤1），自动布局没有可优化的空间');
+    if (moved.length === 0 && after.length > 1) warnings.push('元件位置没有变化');
+
+    return {
+      ok: true,
+      data: {
+        components: after.length,
+        movedCount: moved.length,
+        before,
+        after,
+        warnings,
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'PCB_LAYOUT_FAILED', message: (err as Error).message } };
+  }
+}
+
+/** PCB 状态：元件、焊盘、板框、飞线 */
+export async function edaPcbStatus(_input: unknown, ctx: ToolContext): Promise<ToolResult> {
+  try {
+    const st = edaState(ctx);
+    if (!st.sessionId) {
+      return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project' } };
+    }
+    const cli = cliPath();
+
+    const r = await invoke<Record<string, unknown>>(st.sessionId, `
+      const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+      const board = (boards || []).find(b => b.pcb && b.schematic);
+      if (!board) return { err: '没有可用的 Board/PCB' };
+      await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
+      const ready = await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
+
+      const comps = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+      let pads = 0;
+      try { pads = ((await eda.pcb_PrimitivePad.getAll()) || []).length; } catch (e) {}
+      let outline = 0;
+      try {
+        const pl = (await eda.pcb_PrimitivePolyline.getAll()) || [];
+        outline = pl.filter(x => Number(x.layer) === 11).length;
+      } catch (e) {}
+      let ratlines = 0;
+      try { ratlines = ((await eda.pcb_Document.getRatlines()) || []).length; } catch (e) {}
+
+      return {
+        pcbName: board.pcb.name, ready,
+        components: comps.length,
+        designators: comps.map(c => c.designator || '').filter(Boolean),
+        pads, outlineCount: outline, ratlines,
+      };
+    `, { cliPath: cli, timeoutMs: 120_000 });
+
+    if (!r.ok) {
+      return { ok: false, error: { code: 'PCB_STATUS_FAILED', message: JSON.stringify(r.error).slice(0, 300) } };
+    }
+    const v = r.value ?? {};
+    const warnings: string[] = [];
+    if (Number(v.outlineCount ?? 0) === 0) warnings.push('没有板框');
+    if (Number(v.components ?? 0) === 0) warnings.push('PCB 上没有元件');
+
+    return { ok: true, data: { ...v, warnings } };
+  } catch (err) {
+    return { ok: false, error: { code: 'PCB_STATUS_FAILED', message: (err as Error).message } };
+  }
+}

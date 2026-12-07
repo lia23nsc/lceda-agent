@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(8) | **PCB 环节打通一半**：新增 `src/tools/eda-pcb.ts` 与 3 个工具（`eda_pcb_sync` / `eda_pcb_layout` / `eda_pcb_status`），工具总数 23。实测 **原理图→PCB 同步可用**（`importChanges` 导入后 PCB 出现 U1 + 5 个焊盘）、`autoLayout` 可调用。**发现关键规则**：所有 PCB/SCH API 前必须 `openDocument` + `waitForDocumentReady`，否则静默失败（官方明确警告）——之前用 `setTimeout` 硬等是错的。**板框仍不可用**：`pcb_MathPolygon.createPolygon` 各种入参都返回 undefined，`pcb_PrimitivePolyline/Line.create` 抛内部错误，故 Gerber 缺外形层。 |
 | 2026-12-07(7) | **提交纪律成文**：把「较大功能改动必须提交」写进第〇节，给出判断标准表（必提/可并）、提交时机（可验证通过后立即提）、信息格式（type + 要点）。同时修 `sync.ts` 拦截逻辑 bug：之前把**删除**操作也拦了，导致两个临时脚本删了却没提交——现在只拦新增（A），删除（D）放行。 |
 | 2026-12-07(6) | **历史记录体系完善**：① 新增 `scripts/history.ts` 合并三套记录（Git 提交 / agent transcript / 工程快照），支持 `--agent`、`--all`、`--commit <sha>`；② `sync.ts` 加临时脚本拦截（`scripts/_` 前缀提交前自动剔除——曾把 `_handoff-fab.mjs` 误提交进 f63e84a）；③ 清理误提交的两个临时脚本，`_a-demo.ts` 转正为 `demo-workflow.ts`；④ 提交粒度收紧：完成一个小步骤就提交，不再攒。当前 8 个提交、87 步 agent 工具调用全程可查。 |
 | 2026-12-07(5) | **fab 导出打通**：新增 `src/tools/eda-fab.ts` + `eda_fab` 工具（工具总数 20）。全走官方 `pcb_ManufactureData`：Gerber / BOM / PickAndPlace / 网表。实测导出 `gerber.zip`（9 个标准层文件，含板框 `.GKO`）、`bom.xlsx`（有效 ZIP）、`pick-and-place.csv`（UTF-16LE + TAB）。关键坑：BOM 的 fileName **不能带扩展名**（传 `bom.xlsx` 得 `bom.xlsx.xlsx`）、Gerber 返回的 name **不带 .zip** 但内容是 ZIP。同时加了诚实性检查：报告 PCB 元件数与板框状态，识别「导出成功但空板」。 |
@@ -63,9 +64,10 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 二、当前状态（一句话）
 
-**A 路径全链路可用，制造文件已能导出**：一句话需求 → 模型自主搜器件/放置/连线/自查 →
-工程落盘 → 官方校验器通过 → Gerber/BOM/坐标可下单。
-原理图设计规则已定稿；**PCB 布局尚未实现**（PCB 文档已随板自动创建，但上面还没有元件和板框）。
+**A 路径全链路可用，PCB 已能同步与布局，但板框 API 不可用**：
+一句话需求 → 模型自主搜器件/放置/连线/自查 → 工程落盘 → 官方校验通过 →
+原理图同步到 PCB（含封装焊盘）→ 导出 Gerber/BOM/坐标。
+**缺口**：板框画不了，Gerber 缺外形层，还不能真正下单。
 代码已入 GitHub 私有仓库，闭源开发中。
 
 ---
@@ -134,6 +136,9 @@ node src/cli.ts agent "做一个3.3V稳压电路：LDO 5V→3.3V，输入输出�
 | `eda_check()` | **自查**：`sch_Drc.check()` + `checkComponentOverlaps()`，只报本次放置的器件 |
 | `eda_inspect()` / `eda_snapshot(path?)` | 回读核对 / 导出 PNG 目视检查 |
 | `eda_fab(formats?, outDir?)` | **导出制造文件**：Gerber / BOM / PickAndPlace / 网表 |
+| `eda_pcb_sync(schematicUuid?)` | **原理图 → PCB**：官方 `importChanges`，含封装与焊盘 |
+| `eda_pcb_layout(timeoutMs?)` | **PCB 自动布局**：官方 `autoLayout`（阻塞） |
+| `eda_pcb_status()` | PCB 状态：元件/焊盘/板框/飞线 |
 
 **干净输出实证**（`projects/agent-v2`，P2 页）：
 
@@ -290,6 +295,11 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | 连线 0 条却返回成功 | 引脚引用全解析不到时，旧代码仍返回 `ok:true` | `eda_wiring` 检测 `wires.length === 0` → 报 `WIRING_NO_SEGMENTS` |
 | 丝印属性怎么改位置 | 属性名是 `Designator` / `Name` / `Footprint`（`getAllPropertyNames` 可查全量），改位置用 `sch_SourcePrimitiveComponent.updateAttribute({projectId,schematicName,pageName,primitiveId,key,x,y,valueVisible})` | 见 `layoutSilkscreen()`：位号放上方、长器件名 `valueVisible:false` |
 | 多个 `waitForReady` 串起来超 60s | `invoke` 默认预算 60s，多步组合会 `REQUEST_TIMEOUT`（服务端可能仍在跑） | 显式传 `--timeout 100000`，或拆成多次 invoke |
+| **PCB/SCH API 全都静默失败**（返回 null / undefined，不报错） | 文档未就绪。官方原文：「避免在文档未就绪时发起读写导致**静默失败**或 `create` 挂起」。用 `setTimeout` 硬等不可靠 | 一律 `openDocument(uuid)` + `waitForDocumentReady(uuid, 20000)` |
+| `importChanges` 返回 false 且 0 个元件 | 原理图与 PCB 不在同一个 Board 下（没有三方关联） | 先查 `getAllBoardsInfo` 找同时有 `schematic` 和 `pcb` 的 board |
+| 新建工程后 `getReadyState` 一直 `notLoaded` | `createProject` 在已有 session 里不稳定；轮询 8 次仍不就绪 | 复用已就绪的 session + 现有工程，不要每次新建 |
+| **板框画不上**（`createPolygon` → undefined，`Polyline.create` → 内部错误） | 4.1.126 实测：`pcb_MathPolygon.createPolygon` 试过扁平/嵌套/{x,y} 数组全部返回 undefined；`pcb_PrimitiveLine.create` 抛 `Cannot read properties of undefined (reading 'primitiveId')` | 暂不可用。文档说板框层 = 11 且**必须用 Polyline**（Line 不适用）。待换 ONLINE 模式或升级客户端再验 |
+| `autoLayout` 返回成功但元件没动 | 元件太少（≤1）或没有板框作参照 | 多放元件 + 先有板框；`eda_pcb_layout` 会返回 `movedCount` 与警告 |
 | BOM 文件名变成 `bom.xlsx.xlsx` | `getBomFile` 的 fileName **会自动加扩展名**，传 `bom.xlsx` 就重复了 | 传不带扩展名的 `bom` |
 | Gerber 没有 `.zip` 后缀但打不开 | `getGerberFile` 返回的 `file.name` 就是传入的 name（不带扩展名），内容是 ZIP | 落盘前补 `.zip`（见 `eda-fab.ts`） |
 | PnP 的 csv 读出来乱码 | `getPickAndPlaceFile(...,'csv')` 实际是 **UTF-16LE + TAB 分隔**（`fffe` BOM 魔数） | 按魔数判定编码，不要当 UTF-8 解析 |
