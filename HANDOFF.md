@@ -415,11 +415,13 @@ node scripts/sync.ts --status               # 只看状态
 `.gitignore` 排除：`node_modules`、`.wish/`（运行时）、`projects/*/build/`（产物）、
 `projects/*`（测试工程，只留 `demo-minimal`）、`ui/shots/`、`research/easyeda-format-skill/`（与 vendor 重复）。
 
-### 认证（本机当前缺失）
+### 认证（已配置）
 
-本机**无 SSH key、无 credential helper、无 gh CLI**，首次 push 需要用户二选一：
-1. 自己终端跑一次 `git push -u origin main`（弹窗输入后自动保存）
-2. 提供 PAT 后用 `git remote set-url` 带 token
+已配 `credential.helper = store`，凭据存于 `C:/Users/L/.git-credentials`（明文，本机私有）。
+remote 本身**不含 token**，首次认证已完成，后续 `node scripts/sync.ts` 可自动推送。
+
+> 安全：PAT 曾出现在对话记录里。建议定期在 GitHub 设置中撤销重发，
+> 然后同步更新凭据文件（`~/.git-credentials`）。
 
 ---
 
