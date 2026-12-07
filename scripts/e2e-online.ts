@@ -151,6 +151,21 @@ if (pour.ok) {
   check('GND 铺铜', false, `${pour.error?.code} ${pour.error?.message}`);
 }
 
+// ---- 8b. 丝印 ----
+console.log('\n[8b] 丝印（装配必需）');
+const silk = await call('eda_pcb_silkscreen', { title: 'WishDemo v1.0' });
+if (silk.ok) {
+  check(
+    '位号已标',
+    silk.data.designators + silk.data.skipped > 0,
+    `新增 ${silk.data.designators} 个位号 + ${silk.data.titles} 个标题（跳过 ${silk.data.skipped}）`,
+  );
+  console.log(`      丝印条目: ${silk.data.items.map((x) => x.text).join(', ')}`);
+  for (const w of silk.data.warnings) console.log(`      · ${w}`);
+} else {
+  check('丝印', false, `${silk.error?.code} ${silk.error?.message}`);
+}
+
 // ---- 9. PCB 审查 ----
 console.log('\n[9] PCB 审查');
 const revPcb = await call('eda_review', { scope: 'pcb' });
