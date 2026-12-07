@@ -82,6 +82,5 @@ for name, im in (("schematic", sch()), ("pcb", pcb())):
     out[name] = {"bytes": len(raw), "b64len": len(b64), "uri": "data:image/png;base64," + b64}
     print(name, "png bytes", len(raw), "base64 chars", len(b64))
 
-with open("ui/_src/_shots.json", "w", encoding="utf-8") as f:
-    json.dump(out, f, ensure_ascii=False, indent=1)
-print("written ui/_src/_shots.json")
+# 只打印，不落盘：把 out 里的 uri 贴进 examples/report-data/demo.json 的 shots[].dataUri
+print(json.dumps(out, ensure_ascii=False))

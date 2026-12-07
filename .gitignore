@@ -32,3 +32,8 @@ research/easyeda-format-skill/
 
 # ---- 一次性临时脚本（勿入库）----
 scripts/_*
+
+# ---- 浏览器 profile 与临时预览（勿入库）----
+ui/_shots/.e2e/
+ui/_shots/.probe/
+ui/_shots/_preview_*.png

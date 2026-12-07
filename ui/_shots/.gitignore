@@ -1,0 +1,3 @@
+# 截图 / 浏览器 profile 都是运行产物，别入库
+*
+!.gitignore

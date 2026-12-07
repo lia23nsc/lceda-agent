@@ -1,41 +1,69 @@
-/* 交互自检：无头 Edge + CDP（路由 / 折叠 / 复制 / 快捷键 / 悬停 title） */
+/* 交互自检：无头 Edge + CDP（路由 / 折叠 / 复制 / 快捷键 / 数据驱动 / v2 审查视图）
+
+   修过的两个坑：
+   1) 旧版用 j.find(t => t.type === 'page') 抓"第一个页面"，但 Edge 启动时会先开一个
+      edge://sync-confirmation-dialog/ 页面（不是 report.html），结果所有断言跑在对话框上：
+      __WISH_APP__ 不存在、[data-nav] 为 null → "Cannot read properties of null (reading 'click')"。
+      现在按 URL 精确匹配 file://...report.html。
+   2) 旧版固定 sleep(700) 等页面加载。现在轮询 __WISH_APP__，最多 20s。
+   3) 每次跑用独立端口 + 临时 profile，避免上一轮残留的浏览器进程占着端口/配置。
+*/
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const uiDir = path.resolve(here, '..');
-const fileUrl = 'file:///' + path.join(uiDir, 'report.html').replace(/\\/g, '/').replace(/ /g, '%20');
+const reportPath = path.join(uiDir, 'report.html');
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const PORT = 9333;
+
+if (!fs.existsSync(reportPath)) {
+  console.error('[e2e] 找不到 ui/report.html，先跑 node ui/_src/build.mjs');
+  process.exit(2);
+}
+if (!fs.existsSync(EDGE)) {
+  console.error(`[e2e] 找不到 Edge: ${EDGE}（这个自检依赖本机 Edge 的无头模式）`);
+  process.exit(2);
+}
+
+const fileUrl = pathToFileURL(reportPath).href;
+const PORT = 9400 + Math.floor(Math.random() * 300);
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'wish-e2e-'));
 
 const proc = spawn(EDGE, [
   '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  '--disable-sync', '--no-service-autorun', '--disable-extensions',
   '--remote-debugging-port=' + PORT,
-  '--user-data-dir=' + path.join(uiDir, '_shots', '.e2e'),
+  '--user-data-dir=' + profile,
   '--window-size=1440,1200',
   fileUrl
 ], { stdio: 'ignore' });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function list() {
-  for (let i = 0; i < 60; i++) {
+async function pageTarget() {
+  let seen = [];
+  for (let i = 0; i < 80; i++) {
     try {
       const r = await fetch(`http://127.0.0.1:${PORT}/json/list`);
       const j = await r.json();
-      const page = j.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-      if (page) return page;
+      const pages = j.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      seen = pages.map((t) => t.url);
+      const ours = pages.find((t) => decodeURI(t.url) === decodeURI(fileUrl));
+      if (ours) return ours;
     } catch { /* 还没起来 */ }
     await sleep(250);
   }
-  throw new Error('CDP 未就绪');
+  throw new Error(`CDP 未就绪：没等到 ${fileUrl}\n看到的页面目标：\n  ${seen.join('\n  ') || '(无)'}\n` +
+    '（若只看到 edge:// 内部页，说明浏览器没把 report.html 当启动页，检查 file URL 与 --user-data-dir）');
 }
 
 let allPass = true;
 const ok = (cond, msg) => { console.log(`${cond ? '  PASS' : '  FAIL'}  ${msg}`); allPass = allPass && !!cond; };
 
-const page = await list();
+const page = await pageTarget();
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
 
@@ -54,16 +82,29 @@ async function evalJs(expr) {
   if (r.result && r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails));
   return r.result && r.result.result ? r.result.result.value : undefined;
 }
+async function waitFor(expr, ms = 20000, label = expr) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try { if (await evalJs(expr)) return true; } catch { /* 页面还没就绪 */ }
+    await sleep(120);
+  }
+  return false;
+}
 
 await send('Runtime.enable');
 await send('Page.enable');
-await sleep(700);
+
+console.log('\n=== 启动 ===');
+ok(await waitFor('typeof window.__WISH_APP__ === "object"'), '页面加载完成、__WISH_APP__ 可用');
+ok((await evalJs('decodeURI(location.href)')).endsWith('/ui/report.html'), 'CDP 连到的是 report.html');
 
 console.log('\n=== 交互 ===');
-ok((await evalJs('typeof window.__WISH_APP__')) === 'object', '__WISH_APP__ 可用');
-ok((await evalJs('document.querySelectorAll("[data-nav]").length')) === 6, '左侧导航 6 项');
+const navCount = await evalJs('document.querySelectorAll("[data-nav]").length');
+ok(navCount === 7, `左侧导航 7 项（含 v2 审查视图）: ${navCount}`);
+ok((await evalJs('window.__WISH_APP__.nav().length')) === navCount, '导航项数与 app.nav() 一致（数据驱动）');
 ok((await evalJs('document.querySelectorAll("[data-slot-card]").length')) === 0, '概览视图不含槽位卡（视图互斥）');
 ok((await evalJs('document.querySelectorAll(".gate").length')) === 6, '概览门禁条 6 段');
+ok((await evalJs('document.querySelectorAll("[src^=\\"http\\"],[href^=\\"http\\"]").length')) === 0, 'DOM 里 0 个外链资源');
 
 /* 路由 */
 await evalJs('document.querySelector(\'[data-nav="select"]\').click()');
@@ -92,22 +133,45 @@ ok(h === '#/verify/erc', '点击待处理项 → 定位到 #/verify/erc');
 ok((await evalJs('document.querySelector(\'details[data-layer="erc"]\').open')) === true, '跳转后该层自动展开');
 ok((await evalJs('document.querySelectorAll(\'details.layer[open]\').length')) === 1, '仅失败层默认展开');
 
+/* v2 审查视图 */
+await evalJs('document.querySelector(\'[data-nav="review"]\').click()');
+await sleep(300);
+ok((await evalJs('location.hash')) === '#/review', '点击导航 → 审查视图');
+ok((await evalJs('document.querySelectorAll("[data-zone]").length')) === 2, '可修 / 环境限制两个分区');
+ok((await evalJs('document.querySelector(\'[data-zone="mustfix"]\').innerText')).includes('可修'), '可修分区标题');
+ok((await evalJs('document.querySelector(\'[data-zone="blocked"]\').innerText')).includes('环境限制'), '环境限制分区标题');
+ok((await evalJs('document.querySelectorAll("[data-mustfix]").length')) === 1, 'mustFix 条目 1 条');
+ok((await evalJs('document.querySelectorAll("[data-blocked]").length')) === 1, 'blocked 条目 1 条');
+ok((await evalJs('!!document.querySelector(\'[data-zone="blocked"] .blk-why\')')) === true, 'blocked 醒目展示 reason 块');
+ok((await evalJs('document.querySelectorAll("[data-check]").length')) === 3, 'ERC / PCB DRC / DFM 三块');
+ok((await evalJs('document.querySelectorAll("[data-skipped]").length')) === 4, '4 条未检查项显式列出');
+ok((await evalJs('document.querySelectorAll("[data-checked]").length')) === 1, 'dfm.checked 列出');
+ok((await evalJs('document.querySelectorAll("[data-pcb-stat]").length')) === 4, 'PCB 读数 4 项');
+ok((await evalJs('!!document.querySelector(\'[data-pcb-warn="no-outline"]\')')) === true, '无板框告警醒目');
+ok((await evalJs('document.querySelector("[data-verdict]").classList.contains("v-warn")')) === true, 'verdict 用状态色（v-warn）');
+await waitFor('(() => { const i = document.querySelector("[data-shot] img"); return !!i && i.complete && i.naturalWidth > 0; })()', 8000);
+ok((await evalJs('document.querySelectorAll("[data-shot]").length')) === 2, '2 张内联截图');
+ok((await evalJs('(() => { const i = document.querySelector("[data-shot] img"); return !!i && i.naturalWidth; })()')) > 0, 'data URI 真正解码成图（naturalWidth > 0）');
+
 /* 复制 */
 await evalJs('location.hash="#/artifacts"');
 await sleep(250);
 await evalJs('document.querySelector("[data-copy]").click()');
-await sleep(120);
+await sleep(200);
 ok((await evalJs('document.querySelector("[data-copy]").textContent')) === '已复制', '复制命令按钮反馈');
 ok((await evalJs('document.querySelector("[data-copy]").classList.contains("done")')) === true, '复制状态样式（状态变化提示）');
-await sleep(1500);
-ok((await evalJs('document.querySelector("[data-copy]").textContent')) === '复制命令', '1.4s 后复位');
+await sleep(1600);
+ok((await evalJs('document.querySelector("[data-copy]").textContent')) === '复制命令', '1.6s 后复位');
 
 /* 快捷键 */
-await evalJs('document.dispatchEvent(new KeyboardEvent("keydown",{key:"5",bubbles:true}))');
+await evalJs('document.dispatchEvent(new KeyboardEvent("keydown",{key:"6",bubbles:true}))');
 await sleep(250);
-ok((await evalJs('location.hash')) === '#/diff', '快捷键 5 → 改版视图');
+ok((await evalJs('location.hash')) === '#/diff', '快捷键 6 → 改版视图');
 ok((await evalJs('document.querySelectorAll("[data-lock]").length')) === 5, '5 条锁定约束');
 ok((await evalJs('document.querySelector(".zero-n").textContent')) === '0', 'untouchedAtomCount 大字 = 0');
+await evalJs('document.dispatchEvent(new KeyboardEvent("keydown",{key:"5",bubbles:true}))');
+await sleep(250);
+ok((await evalJs('location.hash')) === '#/review', '快捷键 5 → 审查视图');
 
 /* 数据驱动：改一个字段重渲染应反映 */
 const patched = await evalJs(`(() => {
@@ -121,7 +185,22 @@ const patched = await evalJs(`(() => {
 })()`);
 ok(patched === true, '数据驱动：改 project.name 立即反映');
 
+/* 数据驱动（v2）：改 verdict 后重绘，颜色跟着变 */
+const v2patched = await evalJs(`(() => {
+  const d = window.__WISH__;
+  const old = d.review.verdict;
+  d.review.verdict = 'pass';
+  const html = window.__WISH_APP__.views.review();
+  const seen = html.includes('v-pass');
+  d.review.verdict = old;
+  return seen;
+})()`);
+ok(v2patched === true, '数据驱动（v2）：改 review.verdict 颜色跟着变');
+
 console.log(`\n${allPass ? '交互全部通过' : '存在失败项'}\n`);
-ws.close();
-proc.kill();
+
+try { ws.close(); } catch { /* ignore */ }
+try { proc.kill(); } catch { /* ignore */ }
+await sleep(400);
+try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* Windows 上可能还占着，忽略 */ }
 process.exit(allPass ? 0 : 1);

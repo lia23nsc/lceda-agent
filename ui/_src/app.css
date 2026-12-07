@@ -628,7 +628,7 @@ details > summary{list-style:none}
   font-family:var(--mono);font-size:9.5px;padding:1px 5px;border-radius:2px;
   border:1px solid var(--line-2);color:var(--ink-3);flex:none;
 }
-.zh-hint{margin-left:auto;font-family:var(--mono);font-size:9px;color:var(--ink-4);letter-spacing:.02em}
+.zh-hint{margin-left:auto;font-family:var(--mono);font-size:9px;color:var(--ink-4);letter-spacing:.02em;white-space:nowrap}
 .zone-bd{flex:1}
 .zone-empty{padding:15px 14px;font-size:11px;color:var(--ink-4);font-family:var(--mono);line-height:1.7}
 
