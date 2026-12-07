@@ -903,8 +903,13 @@ export async function edaSnapshot(
     // 原因：`FileReader` 在这条链路上不可靠（实测抛错，导致 SNAPSHOT_FAILED），
     // 而 `saveFileToFileSystem` 是官方推荐路径（fab 导出也用它）。
     const finalOut = resolve(ctx.session.state.projectDir, input.path ?? 'build/schematic.png');
-    const rawOut = finalOut.replace(/\.(png|jpe?g)$/i, '') + '.raw';
     mkdirSync(dirname(finalOut), { recursive: true });
+
+    // ONLINE 模式下编辑器只能写 EDA 自己的文档目录和 Temp（写项目目录静默失败）。
+    // 所以先让它写到暂存目录，再由 Node 搬到最终位置——和 eda_fab 同一套办法。
+    const { tmpdir } = await import('node:os');
+    const staging = `${tmpdir().replace(/\\/g, '/')}/wish-snap-${Date.now()}.raw`;
+    const rawOut = staging;
     if (existsSync(rawOut)) rmSync(rawOut, { force: true });
 
     const code = `
