@@ -81,16 +81,82 @@ const BLOCK_TO_CATEGORY: Record<string, string[]> = {
   power_battery: ['Battery'],
 };
 
-/** 判断某个器件是否属于某功能块 */
-function matchesBlock(p: PooledPart, blockKind: string): boolean {
+/**
+ * 从型号编码解析出**人类可读的阻值/容值**。
+ *
+ * **为什么必须做这一步**：候选列表原来只显示型号（如 `0603WAF3300T5E`），
+ * 让模型自己解析编码——它把 `3300` 读成 3.3kΩ（实际是 330Ω），
+ * 于是写下"候选无 300Ω"并报缺口，白白浪费一个完全正确的选项。
+ * 直接把值写在候选里，模型就不会算错。
+ *
+ * 编码规则：
+ *   电阻 4 位：3300 → 330×10⁰ = 330Ω    1001 → 100×10¹ = 1kΩ    1002 → 10kΩ
+ *   电容 3 位：104 → 10×10⁴ pF = 100nF  105 → 1uF                106 → 10uF
+ */
+function describeValue(p: PooledPart): string | null {
+  const t = `${p.model ?? ''} ${p.name ?? ''}`.toUpperCase();
+  const PKG = /^(0402|0603|0805|1206|1210|1812|2010|2512|0201|01005)$/;
+  const codes = [...new Set(t.match(/(?<!\d)\d{3,4}(?!\d)/g) ?? [])].filter((c) => !PKG.test(c));
+  const code = codes[0];
+  if (!code) return null;
+
+  const cat = (p.category ?? '').toLowerCase();
+  if (cat === 'resistor') {
+    const mant = code.length === 3 ? Number(code.slice(0, 2)) : Number(code.slice(0, 3));
+    const pow = Number(code[code.length - 1]);
+    if (!Number.isFinite(mant) || !Number.isFinite(pow)) return null;
+    const ohm = mant * Math.pow(10, pow);
+    if (ohm >= 1e6) return `${(ohm / 1e6).toFixed(ohm % 1e6 === 0 ? 0 : 1)}MΩ`;
+    if (ohm >= 1e3) return `${(ohm / 1e3).toFixed(ohm % 1e3 === 0 ? 0 : 1)}kΩ`;
+    return `${ohm}Ω`;
+  }
+  if (cat === 'capacitor' && code.length === 3) {
+    const pf = Number(code.slice(0, 2)) * Math.pow(10, Number(code[2]));
+    if (!Number.isFinite(pf)) return null;
+    if (pf >= 1e6) return `${(pf / 1e6).toFixed(pf % 1e6 === 0 ? 0 : 1)}uF`;
+    if (pf >= 1e3) return `${(pf / 1e3).toFixed(pf % 1e3 === 0 ? 0 : 1)}nF`;
+    return `${pf}pF`;
+  }
+  return null;
+}
+
+/**
+ * 判断某个器件是否属于某功能块。
+ *
+ * **blockKind 是模型自己编的**（Spec 由 LLM 生成），实测经常直接填 `other`：
+ *   `f-r-limit [blockKind=other] 限流电阻`   ← 电阻功能块被标成 other
+ * 只按 blockKind 匹配必然 0 候选，然后模型只能报「缺口」。
+ *
+ * 所以匹配要看**三处文本**：blockKind + 功能块名字 + 描述。
+ * 「限流电阻」「分压」「去耦电容」这些中文名字里带足了线索。
+ */
+function matchesBlock(p: PooledPart, blockKind: string, extra = ''): boolean {
   const cat = (p.category ?? '').toLowerCase();
   const hay = `${cat} ${(p.model ?? '').toLowerCase()} ${(p.name ?? '').toLowerCase()}`;
+  const bk = blockKind.toLowerCase();
 
   const kws = BLOCK_KEYWORDS[blockKind] ?? [];
   if (kws.some((k) => hay.includes(k))) return true;
 
   const cats = BLOCK_TO_CATEGORY[blockKind] ?? [];
   if (cats.some((c) => cat.includes(c.toLowerCase()))) return true;
+
+  // ---- 词根兜底：把 blockKind + 名字 + 描述 拼成一段文本来判断 ----
+  const hint = `${bk} ${extra.toLowerCase()}`.toLowerCase();
+  // 电阻：r_divider / rdiv / r_limit / divider / resistor / 电阻 / 分压 / 限流 / 上拉 / 下拉
+  if (/resist|r_?div|divider|r_?limit|电阻|分压|限流|上拉|下拉/.test(hint)) return cat === 'resistor';
+  // 电容：c_filter / decoup / cap / 电容 / 滤波 / 去耦 / 旁路
+  if (/capacit|^c_|_c$|cap_|decoup|filter|旁路|电容|滤波|去耦/.test(hint)) return cat === 'capacitor';
+  // LED：led / indicator / 指示 / 发光
+  if (/led|indicator|指示|发光/.test(hint)) return cat === 'led';
+  // 晶振：crystal / osc / 晶振
+  if (/crystal|osc|晶振/.test(hint)) return cat === 'crystal';
+  // 二极管：diode / tvs / esd / 整流 / 防反
+  if (/diode|tvs|esd|整流|防反/.test(hint)) return cat === 'diode' || cat === 'other';
+  // 三极管/MOS：bjt / mosfet / transistor / 三极管 / 场效应 / 开关管
+  if (/bjt|mosfet|transistor|三极管|场效应|开关管/.test(hint)) return cat === 'bjt' || cat === 'mosfet';
+  // 按键：button / switch / 按键 / 拨动
+  if (/button|switch|按键|拨动/.test(hint)) return cat === 'other' || hay.includes('switch');
 
   return false;
 }
@@ -167,10 +233,117 @@ export function candidatesByFunction(
   const lines: string[] = [];
 
   for (const f of functions) {
-    const matched = pool.filter((p) => matchesBlock(p, f.blockKind));
+    // 把功能块的名字和描述一起交给匹配器：模型经常把 blockKind 填成 other，
+    // 但 name（如「限流电阻」「分压」）里带足了类别线索
+    const extra = `${f.name ?? ''} ${f.description ?? ''}`;
+    const matched = pool.filter((p) => matchesBlock(p, f.blockKind, extra));
 
-    // 按库存降序，优先给模型看得懂、买得到的
-    const picked = [...matched].sort((a, b) => b.stock - a.stock).slice(0, maxPerBlock);
+    // 候选选取：**先按"规格指纹"去重，再按库存排序**。
+    //
+    // 为什么不能直接 `sort by stock` 取前 N：电阻池有 185 个型号，
+    // 库存最高的前 10 个全是 10kΩ / 4.7kΩ / 5.1kΩ 这类大阻值，
+    // 模型要 300Ω 限流时在候选里根本看不到 330Ω，
+    // 于是诚实地说"候选无 300Ω"并报缺口——实测踩过。
+    //
+    // 指纹 = 型号里的阻值/容值编码（如 0402WGF1001TCE → 1001 = 1kΩ）。
+    // 每类只保留库存最高的一个，保证候选**覆盖不同规格**。
+    const fingerprint = (p: PooledPart): string => {
+      const t = `${p.model ?? ''} ${p.name ?? ''}`.toUpperCase();
+      // 封装尺寸本身也是 4 位数字，要从候选码里排除掉
+      const PKG = /^(0402|0603|0805|1206|1210|1812|2010|2512|0201|01005)$/;
+      // 阻值/容值码是**中间**的 4 位数字：0603WAF1002T5E → 1002（=10kΩ）
+      // 不能只盯末尾，末尾是 T5E 这种后缀
+      const codes = [...new Set(t.match(/(?<!\d)\d{3,4}(?!\d)/g) ?? [])].filter((c) => !PKG.test(c));
+      if (codes.length > 0) return `${p.category}:${codes.join('-')}`;
+      return `${p.category}:${(p.model || p.name || p.lcsc).slice(0, 12)}`;
+    };
+
+    const byFp = new Map<string, PooledPart>();
+    for (const p of [...matched].sort((a, b) => b.stock - a.stock)) {
+      const fp = fingerprint(p);
+      if (!byFp.has(fp)) byFp.set(fp, p);
+    }
+
+    // 取样：**一半按库存、一半按规格值均匀分布**。
+    //
+    // 纯按库存排序会挤掉常用但库存不算最高的型号：
+    // 实测池里有 300Ω(C23025, 库存234万) 和 330Ω(C23138, 库存212万)，
+    // 但 10kΩ 库存 5073 万，前 10 名全被大阻值占满 → 模型做 10mA 限流时
+    // 看不到 330Ω，只能诚实报"候选无合适阻值"。
+    //
+    // 所以：库存 top 的一半保证"好买"，规格等间隔的另一半保证"值覆盖"。
+    const uniq = [...byFp.entries()];
+    const byStock = [...uniq].sort((a, b) => b[1].stock - a[1].stock);
+    const half = Math.ceil(maxPerBlock / 2);
+    const picked: PooledPart[] = [];
+    const pickedFp = new Set<string>();
+    const push = (entry: [string, PooledPart]): void => {
+      if (picked.length >= maxPerBlock) return;
+      if (pickedFp.has(entry[0])) return;
+      picked.push(entry[1]);
+      pickedFp.add(entry[0]);
+    };
+
+    // (a) **工程常用值优先**：电阻/电容的"黄金值"是实际设计最常用的，
+    //     但它们库存往往不如 10kΩ/100nF 高，纯按库存排序会被挤掉。
+    //     实测：做 10mA 限流要 330Ω，池里有（C23138, 库存212万），
+    //     但 10kΩ 库存 5073 万，330Ω 排到库存第 20 名开外，永远进不了候选。
+    //
+    //     编码规则（必须用型号里的实际码，不能用欧姆值）：
+    //       4 位码 = 前 3 位有效数字 + 第 4 位 10 的幂
+    //       100Ω → 1000   330Ω → 3300   1kΩ → 1001   10kΩ → 1002   100kΩ → 1003
+    //     3 位码 = 前 2 位有效数字 + 第 3 位幂（331 也是 330Ω），两种都收。
+    const GOLDEN_R = ['1000', '101', '2200', '221', '3300', '331', '4700', '471',
+                      '1001', '102', '2001', '202', '4701', '472', '1002', '103', '1003', '104'];
+    const GOLDEN_C = ['104', '105', '103', '106', '102'];
+    const golden = (p: PooledPart): boolean => {
+      const fp = fingerprint(p);
+      const code = fp.split(':')[1] ?? '';
+      if (p.category === 'resistor') return GOLDEN_R.includes(code);
+      if (p.category === 'capacitor') return GOLDEN_C.includes(code);
+      return false;
+    };
+
+    // 先放黄金值：**按量程顺序逐个取**（100Ω → 330Ω → 1kΩ → 10kΩ…），
+    // 不能按库存遍历，否则前 5 个全是 10k/4.7k/100k 这类高阻值，量程下端进不来。
+    const goldenQuota = Math.max(4, Math.floor(maxPerBlock / 2));
+    const order = (() => {
+      // 从实际候选里推断这个功能块是电阻还是电容，选对应的量程序列
+      const sample = byStock[0]?.[1];
+      if (sample?.category === 'capacitor') return GOLDEN_C;
+      if (sample?.category === 'resistor') return GOLDEN_R;
+      return [...GOLDEN_R, ...GOLDEN_C];
+    })();
+    let goldenCount = 0;
+    for (const code of order) {
+      if (goldenCount >= goldenQuota) break;
+      // 找这个码里库存最高的那个
+      const hit = byStock.find(
+        (e) => !pickedFp.has(e[0]) && (fingerprint(e[1]).split(':')[1] ?? '') === code,
+      );
+      if (!hit) continue;
+      const before = picked.length;
+      push(hit);
+      if (picked.length > before) goldenCount++;
+    }
+
+    // (b) 再按库存补齐其余名额（保证"好买"）
+    for (const e of byStock) push(e);
+
+    // (c) 规格值等间隔取样补足
+    const byValue = [...uniq].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true }));
+    if (byValue.length > 0) {
+      const need = maxPerBlock - picked.length;
+      if (need > 0) {
+        const stride = Math.max(1, Math.floor(byValue.length / need));
+        for (let i = 0; i < byValue.length && picked.length < maxPerBlock; i += stride) {
+          push(byValue[i]!);
+        }
+        // 还有空位就按库存补齐
+        for (const e of byStock) push(e);
+      }
+    }
+
     allowedByFunction.set(f.id, new Set(picked.map((p) => p.lcsc.toUpperCase())));
 
     lines.push(`### ${f.id} [${f.blockKind}] ${f.name}`);
@@ -179,9 +352,13 @@ export function candidatesByFunction(
       lines.push('候选：（该类别在器件池里没有可用件 → 请写进 gaps，不要硬凑）');
     } else {
       const items = picked
-        .map((p) => `${p.lcsc}(${p.package}/${(p.model || p.name).slice(0, 22)}/库存${p.stock})`)
+        .map((p) => {
+          const v = describeValue(p);
+          const label = v ? `${p.package}/${v}` : `${p.package}/${(p.model || p.name).slice(0, 22)}`;
+          return `${p.lcsc}(${label}/库存${p.stock})`;
+        })
         .join(' ');
-      lines.push(`候选（共 ${matched.length}，列 ${picked.length} 个）：${items}`);
+      lines.push(`候选（共 ${matched.length} 个型号，${byFp.size} 种规格，列 ${picked.length} 个，已覆盖不同规格值）：${items}`);
     }
     lines.push('');
   }

@@ -444,7 +444,32 @@ async function buildCmd(request: string, dir: string): Promise<void> {
   const prePlaced: Array<{ refdes: string; lcsc: string; part: LocalPart }> = [];
   for (const c of arch.plan.choices) {
     const lp = readLocalPart(c.lcsc);
-    if (lp) prePlaced.push({ refdes: '', lcsc: c.lcsc, part: lp });
+    if (lp) {
+      prePlaced.push({ refdes: '', lcsc: c.lcsc, part: lp });
+      continue;
+    }
+    // 本地库还没有这个件（第 3 步才会自动构建），但**也要告诉 supplement 它已存在**。
+    // 否则 existing 集合里缺了它，就会重复补同类件：
+    // 实测 architect 已选 220Ω 限流电阻（C22962，本地库缺），
+    // supplement 又补了一个 1kΩ，板上出现两个电阻、ERC 报错。
+    const pooled = pool.find((p) => p.lcsc.toUpperCase() === c.lcsc.toUpperCase());
+    if (pooled?.category) {
+      prePlaced.push({
+        refdes: '',
+        lcsc: c.lcsc,
+        part: {
+          lcsc: c.lcsc,
+          text: '',
+          symbolUuid: '',
+          partId: '',
+          footprintUuid: '',
+          deviceUuid: '',
+          title: pooled.name ?? '',
+          package: pooled.package ?? '',
+          pins: [],
+        },
+      });
+    }
   }
   if (prePlaced.length > 0) {
     const sup = supplementPassives(prePlaced, pool);

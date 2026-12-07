@@ -41,7 +41,17 @@ function hasPowerPin(part: LocalPart): boolean {
 }
 
 /** 是否是 LED（靠型号/描述判断） */
-function looksLikeLed(part: LocalPart): boolean {
+/**
+ * 是否是 LED。
+ *
+ * **不能只靠 title 里的字面 "LED"**：实测池里的红光是 `KT-0603R`
+ * （title = "Hubei KENTO Elec KT-0603R"），根本不含 "LED"，
+ * 于是限流电阻那条规则一次都没触发过——LED 电路永远是"两颗引脚全悬空"。
+ *
+ * 所以优先用**池里的 category**（可靠），title/package 只作兜底。
+ */
+function looksLikeLed(part: LocalPart, category?: string): boolean {
+  if (category) return category.toLowerCase() === 'led';
   const t = `${part.title} ${part.package}`.toUpperCase();
   return /LED|WS2812|SK6812/.test(t);
 }
@@ -82,7 +92,10 @@ export const SUPPLEMENT_RULES: SupplementRule[] = [
   },
   {
     id: 'led-limit',
-    trigger: ({ part }) => looksLikeLed(part),
+    // **已有电阻就不要再补**：实测 architect 已经把限流电阻选进来了，
+    // supplement 又追加一个，结果板上有两个电阻（6 焊盘）、ERC 报错。
+    trigger: ({ part, category, existing }) =>
+      looksLikeLed(part, category) && !(existing?.has('resistor') ?? false),
     match: (p) => p.category === 'resistor' && (VALUE_PATTERNS.r1k.test(p.name) || VALUE_PATTERNS.r330.test(p.name)),
     count: 1,
     role: 'LED 限流电阻（防止过流）',
@@ -116,9 +129,20 @@ export function supplementPassives(
   const usedLcsc = new Set(placed.map((p) => p.lcsc.toUpperCase()));
   const picked = new Set<string>();
 
+  // 已放置器件的**类别集合**：用来避免重复补件。
+  // 实测：architect 已经把限流电阻选进来了，supplement 又追加一个，
+  // 结果板上两个电阻（6 焊盘）、ERC 报错。
+  const existing = new Set<string>();
+  for (const it of placed) {
+    const p0 = pool.find((x) => x.lcsc.toUpperCase() === it.lcsc.toUpperCase());
+    if (p0?.category) existing.add(p0.category.toLowerCase());
+  }
+
   for (const item of placed) {
+    // 从池里查这个器件的 category（LocalPart 自己不带 category）
+    const pooled = pool.find((x) => x.lcsc.toUpperCase() === item.lcsc.toUpperCase());
     for (const rule of SUPPLEMENT_RULES) {
-      if (!rule.trigger({ part: item.part, lcsc: item.lcsc })) continue;
+      if (!rule.trigger({ part: item.part, lcsc: item.lcsc, category: pooled?.category, existing })) continue;
 
       // 已经有一个满足该规则的件就不再补（比如用户自己选了电容）
       const already = pool.find(
