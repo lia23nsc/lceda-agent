@@ -141,24 +141,35 @@ function matchesBlock(p: PooledPart, blockKind: string, extra = ''): boolean {
   const cats = BLOCK_TO_CATEGORY[blockKind] ?? [];
   if (cats.some((c) => cat.includes(c.toLowerCase()))) return true;
 
-  // ---- 词根兜底：把 blockKind + 名字 + 描述 拼成一段文本来判断 ----
-  const hint = `${bk} ${extra.toLowerCase()}`.toLowerCase();
-  // 电阻：r_divider / rdiv / r_limit / divider / resistor / 电阻 / 分压 / 限流 / 上拉 / 下拉
-  if (/resist|r_?div|divider|r_?limit|电阻|分压|限流|上拉|下拉/.test(hint)) return cat === 'resistor';
-  // 电容：c_filter / decoup / cap / 电容 / 滤波 / 去耦 / 旁路
-  if (/capacit|^c_|_c$|cap_|decoup|filter|旁路|电容|滤波|去耦/.test(hint)) return cat === 'capacitor';
-  // LED：led / indicator / 指示 / 发光
-  if (/led|indicator|指示|发光/.test(hint)) return cat === 'led';
-  // 晶振：crystal / osc / 晶振
-  if (/crystal|osc|晶振/.test(hint)) return cat === 'crystal';
-  // 二极管：diode / tvs / esd / 整流 / 防反
-  if (/diode|tvs|esd|整流|防反/.test(hint)) return cat === 'diode' || cat === 'other';
-  // 三极管/MOS：bjt / mosfet / transistor / 三极管 / 场效应 / 开关管
-  if (/bjt|mosfet|transistor|三极管|场效应|开关管/.test(hint)) return cat === 'bjt' || cat === 'mosfet';
-  // 按键：button / switch / 按键 / 拨动
-  if (/button|switch|按键|拨动/.test(hint)) return cat === 'other' || hay.includes('switch');
+  // ---- 第一层：blockKind 能明确判断时，只认它 ----
+  // 设备块本身含类别词（led / capacitor / crystal 等）时直接定论。
+  // **不能让它落到词根兜底**：实测 `f-led` 的描述里可能带"带限流电阻"，
+  // 如果兜底先命中"电阻"，LED 功能块的候选里就混进了电阻，
+  // 模型会把 100Ω 当成"LED 内置限流电阻"选进 LED 块——校验也拦不住。
+  const kindHint = bk;
+  const kindCats: string[] = [];
+  if (/led|indicator|发光|指示灯/.test(kindHint)) kindCats.push('led');
+  if (/capacit|电容|decoup|去耦/.test(kindHint)) kindCats.push('capacitor');
+  if (/resist|电阻/.test(kindHint)) kindCats.push('resistor');
+  if (/crystal|osc|晶振/.test(kindHint)) kindCats.push('crystal');
+  if (/diode|tvs|esd|二极管/.test(kindHint)) kindCats.push('diode', 'other');
+  if (/mosfet|bjt|transistor|三极管|场效应/.test(kindHint)) kindCats.push('mosfet', 'bjt');
+  if (/ldo|regulator|dcdc|稳压/.test(kindHint)) kindCats.push('ldo', 'dcdc');
+  if (/mcu|单片机|微控制/.test(kindHint)) kindCats.push('mcu');
+  // blockKind 确实带类别信息 → 只在这个范围内判定，不再看描述
+  if (kindCats.length > 0) return kindCats.includes(cat);
 
-  return false;
+  // ---- 第二层：blockKind 判不出来（常见是模型直接写 `other`），才用名字/描述兜底 ----
+  const hint = `${bk} ${extra.toLowerCase()}`.toLowerCase();
+  const fallbackCats: string[] = [];
+  if (/resist|r_?div|divider|r_?limit|电阻|分压|限流|上拉|下拉/.test(hint)) fallbackCats.push('resistor');
+  if (/capacit|^c_|_c$|cap_|decoup|filter|旁路|电容|滤波|去耦/.test(hint)) fallbackCats.push('capacitor');
+  if (/led|indicator|指示|发光/.test(hint)) fallbackCats.push('led');
+  if (/crystal|osc|晶振/.test(hint)) fallbackCats.push('crystal');
+  if (/diode|tvs|esd|整流|防反/.test(hint)) fallbackCats.push('diode', 'other');
+  if (/bjt|mosfet|transistor|三极管|场效应|开关管/.test(hint)) fallbackCats.push('bjt', 'mosfet');
+  if (/button|switch|按键|拨动/.test(hint)) fallbackCats.push('other');
+  return fallbackCats.length > 0 && fallbackCats.includes(cat);
 }
 
 /** 把基础库压成一段紧凑的候选摘要（给模型看） */

@@ -94,8 +94,16 @@ export function runErc(netlist: Netlist): Diagnostic[] {
     }
 
     // 3) 输入无驱动
+    //
+    // **电源/地网络豁免**：这类网络通常由板外引入（连接器、外部电源、
+    // 稳压器输出脚被建模成 PASSIVE 等），板内自然找不到"驱动源"。
+    // 实测 LED 指示灯电路里 VBUS_5V / GND 各报一次 UNDRIVEN_INPUT，
+    // 全是假阳性——用户就是要从外部接 5V 进来。
+    const isPowerNet = /^(GND|AGND|DGND|PGND|EARTH|VCC|VDD|AVDD|DVDD|VDDIO|VSS|VBUS|VBAT|VSYS|VIN|VOUT|VREG|\+\d|3V3|5V|12V|1V8|2V5)/i.test(
+      net.name.replace(/[^A-Za-z0-9+]/g, ''),
+    );
     const inputs = pins.filter((p, i) => kinds[i] === 'INPUT');
-    if (inputs.length > 0) {
+    if (inputs.length > 0 && !isPowerNet) {
       const drivers = pins.filter((p, i) => DRIVER_TYPES.has(kinds[i]!));
       if (drivers.length === 0) {
         out.push(

@@ -26,6 +26,12 @@ export type SupplementRule = {
   /** 补几个 */
   count: number;
   role: string;
+  /**
+   * 跳过「已有同类件就不补」的检查。
+   * 用于分压配对这类规则：**已选的那个器���正是触发条件**，
+   * 不能把它当成「已经满足需求」。不加这个标志，规则永远不触发。
+   */
+  skipAlready?: boolean;
 };
 
 /** 引脚名里是否含电源 */
@@ -101,6 +107,18 @@ export const SUPPLEMENT_RULES: SupplementRule[] = [
     role: 'LED 限流电阻（防止过流）',
   },
   {
+    id: 'divider-pair',
+    // **分压必须成对**：Spec 层模型通常只生成一个「分压电阻」功能块、
+    // 选一个电阻，但分压器需要上臂 + 下臂两个。实测 5V→1.8V 分压
+    // 只出了 1 个电阻（2 焊盘），输出端悬空、ERC 报单引脚网络。
+    trigger: ({ category, existingCount }) =>
+      category === 'resistor' && (existingCount?.get('resistor') ?? 0) === 1,
+    match: (p) => p.category === 'resistor',
+    count: 1,
+    role: '分压/分压器第二只电阻（分压需要上臂+下臂）',
+    skipAlready: true,
+  },
+  {
     id: 'pullup',
     trigger: ({ part }) =>
       part.pins.some((p) => /^(SDA|SCL|NRST|RESET|BOOT0?)/i.test(p.name || '')),
@@ -133,22 +151,28 @@ export function supplementPassives(
   // 实测：architect 已经把限流电阻选进来了，supplement 又追加一个，
   // 结果板上两个电阻（6 焊盘）、ERC 报错。
   const existing = new Set<string>();
+  const existingCount = new Map<string, number>();
   for (const it of placed) {
     const p0 = pool.find((x) => x.lcsc.toUpperCase() === it.lcsc.toUpperCase());
-    if (p0?.category) existing.add(p0.category.toLowerCase());
+    if (p0?.category) {
+      const cat = p0.category.toLowerCase();
+      existing.add(cat);
+      existingCount.set(cat, (existingCount.get(cat) ?? 0) + 1);
+    }
   }
 
   for (const item of placed) {
     // 从池里查这个器件的 category（LocalPart 自己不带 category）
     const pooled = pool.find((x) => x.lcsc.toUpperCase() === item.lcsc.toUpperCase());
     for (const rule of SUPPLEMENT_RULES) {
-      if (!rule.trigger({ part: item.part, lcsc: item.lcsc, category: pooled?.category, existing })) continue;
+      if (!rule.trigger({ part: item.part, lcsc: item.lcsc, category: pooled?.category, existing, existingCount })) continue;
 
       // 已经有一个满足该规则的件就不再补（比如用户自己选了电容）
-      const already = pool.find(
-        (p) => rule.match(p) && usedLcsc.has(p.lcsc.toUpperCase()),
-      );
-      if (already) continue;
+      // skipAlready 的规则除外：它们的语义是「要成对/要多个」
+      if (!rule.skipAlready) {
+        const already = pool.find((p) => rule.match(p) && usedLcsc.has(p.lcsc.toUpperCase()));
+        if (already) continue;
+      }
 
       const candidate = pool
         .filter((p) => rule.match(p) && !usedLcsc.has(p.lcsc.toUpperCase()))
