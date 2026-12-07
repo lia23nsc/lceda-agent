@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(13) | **报告链路全通，e2e 23/1**：修 `padDistance` 精度（矩形焊盘改 AABB，原来一律外接圆会高估占位 → 误报，同步修了两个基于错误算法的测试夹具）；修 `eda_snapshot`（改用 `saveFileToFileSystem` 直接落盘——`FileReader` 转 base64 会抛错；且自己找原理图页不依赖 `pageUuid`；`getPngFile` 第一个参数是 fileName 不是 schematicName）；报告 v2.1 契约落地（`mustFix` 带 `ref`、`dfm.checked` 带 `ok`、`meta.source` 按数据判断、`shots` 带宽高）。实测报告 342 KB / 含 176KB 内联截图 / 0 外链。唯一失败项是 autoRouting 0 走线（缺板框，引擎拒绝）。 |
 | 2026-12-07(12) | **e2e 守门脚本 + 板框结论**：新增 `scripts/e2e-a-path.ts`（10 阶段 21 项断言，覆盖 工程→放置→连线→ERC→PCB同步→布局→布线→DRC→fab→报告），当前 **20 通过 / 1 失败**。修 PCB 网络灌入（importChanges 导入后 9 焊盘全 GND → 按网表用 `pcb_PrimitivePad.modify` 刷成 [GND,VBUS_5V,VCC_3V3]）；修 `eda_fab` 选中空 PCB（改选「与 Board 关联且元件最多」）；所有网络都加 NetLabel。**板框确认不可用**：HALF_OFFLINE + 4.1.126 下 `createPolygon` 试 4 种入参 + `createComplexPolygon` 全返回 undefined，`PrimitiveLine.create` 抛内部错误、`PrimitiveRegion.create` 报需要 IPCB_ComplexPolygon 对象。且 **autoRouting 因缺板框而拒绝启动**（"引擎拒绝或画布未就绪"）→ 板框是布线的硬前置。 |
 | 2026-12-07(11) | **报告端到端打通 + 三个 PCB 数据 bug**：① 新增 `wish report`（`src/report/`），把实跑结果生成 v2 数据并内联成单文件报告（292 KB / 0 外链 / 含真实审查结果+制造文件+SHA+截图 dataUri）；② UI 侧由子 agent 完成 `#/review` 视图（mustFix 红 / blocked 蓝两分区、skipped 显式列出），check + e2e 全绿；③ **修 PCB 焊盘几何提取**（DRC 间距检查此前完全失效：所有焊盘坐标都是 0）——焊盘 id = 父元件 id(16位)+3位后缀，必须前缀匹配；且激活与读取必须在同一次 invoke 内；④ fresh 改为复用「有 PCB 关联」的原理图首页再清空，修复 `eda_pcb_sync` 导入 0 元件。 |
 | 2026-12-07(10) | **审查集成进 agent**：新增 `eda_review`（工具总数 **26**），一次跑完 ERC + PCB DRC + 嘉立创 DFM，返回 `mustFix`（模型能修的）与 `blocked`（环境限制，修不了）两分类。为让审查能吃 A 路径数据，把 `runDrc` 拆出 `runDrcOnGeometry`、`contextFromPcb` 拆出 `contextFromGeometry`，并新增 `src/lceda/extract.ts` 从编辑器实时提取网表与 PCB 几何。**修了三个误报/漏报**：① 焊盘编号需按 `REFDES.PADNUM` 约定拼装，否则 DRC 把同封装相邻焊盘当间距违规（10 个假错误）；② 编辑器会把共线多段合并成一条 polyline，`wire.net` 只留第一条 → 改用 `eda_wiring` 的 intent 作为网络定义；③ 板框缺失归入 `blocked` 而非 `mustFix`——之前混在一起导致模型以为"重画能解决"，删掉好图重来。 |
@@ -68,10 +69,9 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 二、当前状态（一句话）
 
-**A 路径主干全通，报告可交付，只剩板框**：
-一句话需求 → 搜器件/放置/连线 → **ERC+DRC+DFM 审查** → 工程落盘 → 官方校验 → 同步 PCB → 导出 Gerber/BOM/坐标 → **生成静态审阅台报告**；
-需求变更可增量改版。
-**唯一 blocked**：板框 API 不可用，Gerber 缺外形层，还不能真正下单。
+**A 路径除板框外全通，e2e 守门 23/1**：
+需求 → 器件 → 连线 → ERC/DRC/DFM 审查 → 同步 PCB（含网络灌入）→ 布局 → 导出 Gerber/BOM/坐标 → 生成带截图的可视化报告。
+**唯一阻塞**：板框（所有 API 路径在 HALF_OFFLINE 下失败），它同时卡住 autoRouting。
 闭源开发中，代码已同步 GitHub 私有仓库。
 
 ---
@@ -308,6 +308,9 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | 新建工程后 `getReadyState` 一直 `notLoaded` | `createProject` 在已有 session 里不稳定；轮询 8 次仍不就绪 | 复用已就绪的 session + 现有工程，不要每次新建 |
 | **板框画不上**（全部 API 路径失败） | HALF_OFFLINE + 4.1.126 实测：`createPolygon` 试扁平/嵌套/{x,y}/L+坐标 四种入参 + `createComplexPolygon` **全部 undefined**（文档已就绪 ready:true，不是时序问题）；`PrimitiveLine.create` 任意 net 值都抛 `Cannot read properties of undefined (reading 'primitiveId')`；`PrimitiveRegion.create` 报 `this.complexPolygon.getSource is not a function`（它要 IPCB_ComplexPolygon **对象**，而 createComplexPolygon 返回 undefined，链断了） | **必须切 ONLINE 模式验证是否半离线限制**，或升级客户端。文档：板框层 = 11 且必须用 Polyline（Line 不适用） |
 | **autoRouting 一秒返回但 0 段走线** | `startAutoRouting` 明确报「自动布线作业启动失败（引擎拒绝或画布未就绪）」——**没有板框时布线引擎拒绝工作** | 板框是布线的硬前置。先解决板框再验布线 |
+| DRC 报矩形焊盘间距 0.000mm（误报） | `padRadius` 用**外接圆**近似矩形，高估占位。实测 23.6×39.4 与 55.5×53.1 两矩形中心距 61.2mil、外接圆半径和 61.3mil → 算成 0，而 AABB 实际相距 17.15mil（合规） | `padDistance` 对 RECT-RECT 改用 AABB 距离；椭圆保留圆近似 |
+| `eda_snapshot` 报 `SNAPSHOT_FAILED` | ① `FileReader` 转 base64 在这条链路会抛错；② `getPngFile` 第一个参数是 **fileName** 不是 schematicName；③ 必须在**原理图页激活时**导出，e2e 最后停在 PCB 页 | 改用 `saveFileToFileSystem` 直接落盘 + 自己从工程里找原理图页 |
+| e2e 里 `meta.source` 判成 b-path | `runReport` 用 `Session.open` **从磁盘读**，而脚本里 `sess.save()` 写在它之后 | 调 `runReport` 前先 save |
 | `autoLayout` 返回成功但元件没动 | 元件太少（≤1）或没有板框作参照 | 多放元件 + 先有板框；`eda_pcb_layout` 会返回 `movedCount` 与警告 |
 | 放置报 `DEVICE_NO_PINS`，但器件其实有引脚 | `getPinGeometry` 走 Source API，**依赖完整 projectId**；传截断 uuid 时它不报错、静默返回空数组 | 已加二级回退到 `getAllPinsByPrimitiveId`（图元 API 不需要 projectId），side 用相对元件中心推断 |
 | `eda_wiring` 报 `WIRING_NO_SEGMENTS` 但引脚解析正常 | `drawWire` 用 Source API，同样依赖完整 projectId；截断值会让画线全部失败 | session 里的 `projectId` 必须存**完整 64 位 uuid**，不要 slice |
