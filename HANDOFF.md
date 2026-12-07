@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(18) | **选型与无源件补齐修好（产品核心）**：① 选型改**按功能块限定候选**——原来把 402 个器件全丢给模型，「LDO」被选成 XC61（电压检测 IC）；修时又发现 `BLOCK_TO_CATEGORY` 写的是官方分类全名、而池里是简化名（ldo/dcdc/mcu），**永远匹配不上**，改关键词匹配后候选质量正常（power_ldo → XC6206/AMS1117/78L05/HT7533；mcu → STM32F030/CH32V003/ESP32-C3）；② **无源件补齐三个 bug 叠加**导致一直补不上：`isActiveIc` 要求引脚≥5（SOT-223 的 3 脚 LDO 全被排除）、`hasPowerPin` 只认 VCC/VDD（LDO 引脚叫 VIN/VOUT）、cli.ts 里本地库缺件时 `if (!lp) continue` **静默丢弃**。修后实测：补上 100nF+10uF，**ERC 0 error 0 warning**（原来是 3 个单引脚网络）。 |
 | 2026-12-07(17) | **agent 全链路自主验证 + 实战手册**：① agent 自主跑完整链路 **13 个工具 / 19 步 / 顺序全对**（project→search×4→place×3→wiring→check→inspect×2→review→pcb_sync→pcb_layout→pcb_status→pcb_route→fab→review→snapshot），并如实报告了板框缺失与走线间距两项限制；② 新增 `docs/12-嘉立创EDA-CLI实战手册.md`（11 章），把 16 轮踩的坑整理成独立文档，每条注明「怎么发现的/错了会怎样」；③ 布线改逐条评分（几何实时更新），诚实记录效果有限（20→20）与原因是单层固有限制。 |
 | 2026-12-07(16) | **e2e 首次全绿 23/0 + 自研布线**：① 新增 `eda_pcb_route`（工具总数 **27**）——按飞线画走线，绕过缺板框就拒绝启动的官方 `autoRouting`，实测 6 条飞线 → 0 全部连通；② 发现 `pcb_PrimitiveLine.create` 之前抛内部错误是因为 PCB 上还没有网络/飞线，有飞线后完全可用；③ **修 PCB 不随 fresh 清空的累积 bug**：`eda_pcb_sync` 默认 `resetTraces`，不清则每轮叠加走线（三轮 e2e 让 DRC 违规 83→133→198，清理后 24）；④ 提示词补到 **15/15** 个 EDA 工具。失败尝试如实记录：给 L 形做冲突评分择优反而更差（83→133），原因是几何快照取于布线前。 |
 | 2026-12-07(15) | **UI v2.1 契约落地 + 报告输出分离**：子 agent 完成前端（check **114 PASS** / e2e **63 PASS** / 外链 0）——`mustFix.ref` 索引去重（被收录的 issue 弱化并标「↑ 已列入可修」，同一 fixHint 全页只出现一次，额外处理 orphan/dup 两种边界）、`dfm.checked` 绿/红双态、`shots` 的 img 带宽高防跳动、`meta.source` 顶栏三色徽标。另修：`wish report` 输出到工程目录（不再覆盖示例报告 `ui/report.html`）、`sync.ts` 加 `--only` 限定提交路径（之前 `git add -A` 两次把并行子 agent 的工作扫进无关提交）。 |
@@ -321,6 +322,9 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | **PCB 不随 fresh 清空，走线不断累积** | `eda_project({fresh:true})` 只清原理图页；PCB 上一轮的走线还在，于是每轮叠加（三轮 e2e 让 DRC 违规 83→133→198） | `eda_pcb_sync` 默认 `resetTraces:true`，先删 layer≠11 的走线再导入 |
 | `pcb_PrimitiveLine.create` 抛 `Cannot read properties of undefined (reading 'primitiveId')` | 不是 API 坏了：**PCB 上还没有网络/飞线**时它就这样抛 | 先 `eda_pcb_sync` 灌网络并等飞线算出，再画线 |
 | 给 L 形布线做"冲突评分择优"反而更差 | 几何快照取于布线**前**，看不到本轮内新增的走线，评分依据本身过期 | 已回退到固定 L 形；要做对必须每画一段重建索引 + 迷宫布线 |
+| 「LDO」被选成电压检测 IC（XC61） | ① 主流程用 `buildPoolDigest(pool)` 把整池 402 个器件丢给模型，选啥全凭自觉；② 修成分块候选后仍全空，因为 `BLOCK_TO_CATEGORY` 写官方分类全名、池里是简化名 | 新增 `BLOCK_KEYWORDS` 关键词匹配 + `candidatesByFunction` 按块给候选 + 校验按块收窄 |
+| 候选里混进 RS485/RS232 收发器 | 关键词用了裸 `linear`，命中品牌名 "MaxLinear"（SP3485/SP3232 都带这词） | 用 `ldo` / `voltage regulator` / `low dropout` 替代 |
+| **无源件补齐完全不生效**（电路只有裸 IC） | 三处叠加：`isActiveIc` 要求引脚≥5 → SOT-223/SOT-23-3 的 3 脚 LDO 全排除；`hasPowerPin` 只认 VCC/VDD 而 LDO 是 VIN/VOUT；cli.ts 里本地库缺件时 `if (!lp) continue` 静默丢弃且不打日志 | 阈值改 ≥3、引脚名补 VIN/VOUT/VBAT/VBUS、缺件也加入 choices 交给后续自动构建 |
 | DRC 报矩形焊盘间距 0.000mm（误报） | `padRadius` 用**外接圆**近似矩形，高估占位。实测 23.6×39.4 与 55.5×53.1 两矩形中心距 61.2mil、外接圆半径和 61.3mil → 算成 0，而 AABB 实际相距 17.15mil（合规） | `padDistance` 对 RECT-RECT 改用 AABB 距离；椭圆保留圆近似 |
 | `eda_snapshot` 报 `SNAPSHOT_FAILED` | ① `FileReader` 转 base64 在这条链路会抛错；② `getPngFile` 第一个参数是 **fileName** 不是 schematicName；③ 必须在**原理图页激活时**导出，e2e 最后停在 PCB 页 | 改用 `saveFileToFileSystem` 直接落盘 + 自己从工程里找原理图页 |
 | e2e 里 `meta.source` 判成 b-path | `runReport` 用 `Session.open` **从磁盘读**，而脚本里 `sess.save()` 写在它之后 | 调 `runReport` 前先 save |
