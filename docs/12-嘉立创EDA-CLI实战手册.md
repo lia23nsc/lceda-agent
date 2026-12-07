@@ -121,27 +121,78 @@ await eda.sch_SourcePrimitiveAttribute.addNetLabel({
 
 ---
 
-## 5. 板框（当前版本不可用）
+## 5. 板框（**能画，但坐标格式极易搞错**）
 
-**结论：4.1.126 + HALF_OFFLINE 下所有板框 API 都失败。**
+### 结论先说
 
-| 尝试 | 结果 |
+板框**可以**用 API 创建。踩了整整一轮的坑，根因只有一个：**坐标数组的格式**。
+（不是 API 没实现，不是模式限制——ONLINE 和 HALF_OFFLINE 结果一样，格式对了两边都能画。）
+
+### 正确格式
+
+```js
+// 起点坐标 + 一个 'L' + 后续所有坐标对 + 回到起点闭合
+const src = [0, 0, 'L', 1200, 0, 1200, -900, 0, -900, 0, 0];
+//          起点(0,0)  'L'   然后依次 (1200,0) (1200,-900) (0,-900) 再回到 (0,0)
+
+const poly = await eda.pcb_MathPolygon.createPolygon(src);        // → IPCB_Polygon
+const outline = await eda.pcb_PrimitivePolyline.create('', 11, poly, 10, false);
+//                                                                      |   |   |
+//                                                                 板框层 线宽 primitiveLock
+```
+
+出处：官方 CLI 文档的 Board Outline 示例
+（<https://prodocs.easyeda.com/en/api/guide/cli.html>）。
+
+### 错误格式（全部返回 undefined，且不报错）
+
+| 写法 | 问题 |
 |---|---|
-| `pcb_MathPolygon.createPolygon(扁平/嵌套/{x,y}/L+坐标)` | 全部 `undefined` |
-| `pcb_MathPolygon.createComplexPolygon(...)` | `undefined` |
-| `pcb_PrimitiveLine.create(net, 11, ...)`（任意 net） | 抛 `Cannot read properties of undefined (reading 'primitiveId')` |
-| `pcb_PrimitiveRegion.create('', 11, array)` | 抛 `this.complexPolygon.getSource is not a function` |
-| `pcb_PrimitiveRegion.create('', 11, {getSource:()=>...})` | 抛 `t.includes is not a function` |
-| `ESYS_ImportProjectBoardOutlineSource` | 只服务 Altium/Protel 导入 |
+| `['L', 0, 0, 'L', 1200, 0, ...]` | 每段都带 `L` |
+| `[['L',0,0], ['L',1200,0], ...]` | 嵌套数组 |
+| `[{x:0,y:0}, {x:1200,y:0}, ...]` | 对象数组 |
+| `['L', 0, 0, 1200, 0, ...]` | `L` 后直接跟扁平坐标 |
 
-文档明确：**板框层 = 11，且必须用 `Polyline`（`Line` 不适用）**。
-但 `Polyline` 要 `IPCB_Polygon` 对象，而造 `IPCB_Polygon` 的
-`createPolygon` 返回 `undefined` —— 链断在第一步。
+**这些错误的共同特征：`createPolygon` 返回 `undefined` 而不是抛异常**，
+所以很容易误判成「API 没实现」。
 
-**连带影响**：`autoRouting` 报「自动布线作业启动失败（引擎拒绝或画布未就绪）」，
-`startAutoRouting` 同样失败，阻塞式 `autoRouting` 不报错但也不做事（0 段走线）。
+### 层 11 的硬约束
 
-**待验证**：切 ONLINE 模式后重试（怀疑是半离线限制）。
+| 约束 | 现象 |
+|---|---|
+| **Line 不能放层 11** | `PrimitiveLine.modify(id,{layer:11})` 报告成功但**实际层不变**；而 `{layer:2}`、`{layer:1}`、`{startX:50}` 全部正常生效。客户端强制「Line 不适用板框层」 |
+| 只能用 Polyline | 且必须要 `IPCB_Polygon` **对象**（不是数组） |
+| 必须闭合 | 首尾同点，否则 Gerber 会报外形不闭合 |
+
+### 验证是否真的画上了
+
+不要只看 API 返回值，要回读：
+
+```js
+const all = await eda.pcb_PrimitivePolyline.getAll();
+const on11 = all.filter(x => Number(x.layer) === 11).length;   // > 0 才算成功
+```
+
+### 板框带来的连带效果（实测）
+
+1. **Gerber 补上外形层**：9 个文件 → 10 个，新增
+   `Gerber_BoardOutlineLayer.GKO` 和 `Gerber_DrillDrawingLayer.GDD` —— 这才真正可下单
+2. **`autoRouting` 从「引擎拒绝」变成能启动**（之前一直报「画布未就绪」）
+3. PCB 审查里的「板边间距」检查不再被跳过
+
+### 板框相关 API 全表
+
+| API | 状态 |
+|---|---|
+| `pcb_MathPolygon.createPolygon(正确格式)` | ✅ 返回 IPCB_Polygon |
+| `pcb_MathPolygon.createPolygon(错误格式)` | ❌ undefined（静默，不报错） |
+| `pcb_PrimitivePolyline.create('', 11, poly, w, lock)` | ✅ 画出板框 |
+| `pcb_PrimitiveLine.create(net, 11, ...)` | ❌ 内部错误（层 11 不支持 Line） |
+| `pcb_PrimitiveRegion.create` | ❌ 需要 `IPCB_ComplexPolygon` 对象 |
+| `pcb_MathPolygon.createComplexPolygon(数组)` | ❌ undefined |
+| `pcb_Primitive.getPrimitiveBoardLine` | ❌ undefined（焊盘 / via / 带不带 layers 都试过） |
+| `ESYS_ImportProjectBoardOutlineSource` | 只服务 Altium / Protel 导入 |
+| `dmt_Board.copyBoard` | 未验证（需要先有带板框的板） |
 
 ---
 
