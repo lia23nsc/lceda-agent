@@ -23,6 +23,7 @@ import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
 import { edaPcbRoute } from './eda-route.ts';
 import { edaPcbOutline } from './eda-outline.ts';
 import { edaPcbPour } from './eda-pour.ts';
+import { edaPcbSilkscreen } from './eda-silk.ts';
 import { edaRemove, edaReplace } from './eda-change.ts';
 import { edaReview } from './eda-review.ts';
 import { parseRecords } from '../lib/eprj3/record.ts';
@@ -817,6 +818,29 @@ export function createRegistry(): ToolRegistry {
     implemented: true,
     handler: async (i: { width: number; height: number; x?: number; y?: number; cornerRadius?: number }, ctx: ToolContext) =>
       edaPcbOutline(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_pcb_silkscreen',
+    title: 'PCB 丝印',
+    description:
+      '给每个器件在丝印层标位号（放焊盘包围盒上方、不压焊盘），可选加板名标题。没有丝印的板没法装配——贴片不知道哪个料放哪、极性器件分不清方向。可重复调用（已存在的跳过）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        layer: { type: 'number', description: '丝印层，默认 3（顶层）；4 = 底层' },
+        fontSize: { type: 'number', description: '字号 mil，默认 40' },
+        title: { type: 'string', description: '板名/版本标题，可选' },
+        gap: { type: 'number', description: '位号离器件包围盒的距离 mil，默认 25' },
+        mirror: { type: 'boolean', description: '是否镜像（底层丝印需要），默认跟随 layer' },
+      },
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (
+      i: { layer?: number; fontSize?: number; title?: string; gap?: number; mirror?: boolean },
+      ctx: ToolContext,
+    ) => edaPcbSilkscreen(i, ctx),
   });
 
   reg.register({
