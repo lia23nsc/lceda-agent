@@ -766,7 +766,13 @@ export async function edaWiring(
         const kind = isGround ? 'Ground' : 'Power';
         const id = await createNetFlag(c, kind as 'Ground' | 'Power', anchor[0], anchor[1], l.net);
         if (id) symbols.push({ net: l.net, kind, at: anchor });
-      } else if (l.labelAt) {
+      }
+
+      // **每个网络都必须有 NetLabel，电源/地也不例外。**
+      // 实测教训：只放电源符号时，`importChanges` 同步到 PCB 后 9 个焊盘全落在同一个网络
+      // （只有 GND），因为符号携带的网络信息不足以让 PCB 侧建立完整网表，
+      // 于是 autoRouting 无事可做（0 段走线）。NetLabel 是 PCB 侧的权威网络来源。
+      if (l.labelAt) {
         const labelId = await addNetLabel(c, l.labelAt[0], l.labelAt[1], l.net);
         if (labelId) labels.push({ net: l.net, at: l.labelAt });
       }

@@ -51,6 +51,10 @@ export type PcbActionResult = {
   designators: string[];
   /** 板框图元数（0 表示没有板框，Gerber 缺外形层） */
   outlineCount: number;
+  /** 按原理图网表修正了多少个焊盘网络 */
+  netFixed?: number;
+  /** PCB 上实际存在的网络名 */
+  pcbNets?: string[];
   /** 操作耗时（毫秒） */
   ms: number;
   warnings: string[];
@@ -84,6 +88,8 @@ export async function edaPcbSync(
       after?: number;
       designators?: string[];
       outlineCount?: number;
+      netFixed?: number;
+      pcbNets?: string[];
       imported?: string;
     }>(st.sessionId, `
       const wantSch = ${JSON.stringify(input.schematicUuid ?? '')} || ${JSON.stringify(st.schematicUuid ?? '')};
@@ -115,11 +121,61 @@ export async function edaPcbSync(
       if (err) return { ok: false, reason: 'importChanges 异常：' + err };
 
       await new Promise(r => setTimeout(r, 1200));
+
+      // ---- 按原理图网表修正焊盘网络 ----
+      // importChanges 实测不可靠：3 个网络（VBUS_5V/VCC_3V3/GND）导入后，
+      // PCB 上 9 个焊盘**全部**变成 GND，于是 autoRouting 无事可做（0 段走线）。
+      // 这里按「位号.引脚号 → 网络名」的映射把网络直接刷到焊盘上。
+      let netFixed = 0;
+      const declaredNets = ${JSON.stringify(
+        (() => {
+          const it = (ctx.session.state.design as { eda?: { intent?: { nets: Array<{ name: string; pins: string[] }> } } } | null)
+            ?.eda?.intent;
+          return (it?.nets ?? []).map((n) => ({ name: n.name, pins: n.pins ?? [] }));
+        })(),
+      )};
+      if (declaredNets.length > 0) {
+        const pinToNet = new Map();
+        for (const n of declaredNets) {
+          for (const ref of n.pins) {
+            // ref 是 "U1.1" 形式，直接做键
+            pinToNet.set(String(ref).toUpperCase(), n.name);
+          }
+        }
+        const padsToFix = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
+        const compsForNet = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+        for (let ci = 0; ci < compsForNet.length; ci++) {
+          const c = compsForNet[ci];
+          const cid = String(c.primitiveId || '');
+          const des = String(c.designator || '').toUpperCase();
+          if (!cid || !des) continue;
+          for (let pi = 0; pi < padsToFix.length; pi++) {
+            const p = padsToFix[pi];
+            if (String(p.primitiveId || '').indexOf(cid) !== 0) continue;
+            const ref = (des + '.' + String(p.padNumber || '')).toUpperCase();
+            const want = pinToNet.get(ref);
+            if (!want) continue;
+            if (String(p.net || '') === want) continue;
+            try {
+              await eda.pcb_PrimitivePad.modify(p.primitiveId, { net: want });
+              netFixed++;
+            } catch (e) {}
+          }
+        }
+      }
+
       const comps = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
       let outlineCount = 0;
       try {
         const pl = await eda.pcb_PrimitivePolyline.getAll().catch(() => []);
         outlineCount = (pl || []).filter(x => Number(x.layer) === 11).length;
+      } catch (e) {}
+
+      // 回读网络，证明修正生效
+      let pcbNets = [];
+      try {
+        const pads2 = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
+        pcbNets = [...new Set(pads2.map(x => String(x.net || '')).filter(Boolean))];
       } catch (e) {}
 
       return {
@@ -128,7 +184,7 @@ export async function edaPcbSync(
         pcbUuid: board.pcb.uuid,
         before, after: comps.length,
         designators: comps.map(c => c.designator || '').filter(Boolean).slice(0, 20),
-        outlineCount, imported,
+        outlineCount, imported, netFixed, pcbNets,
       };
     `, { cliPath: cli, timeoutMs: 180_000 });
 
@@ -158,6 +214,8 @@ export async function edaPcbSync(
         after: v.after ?? 0,
         designators: v.designators ?? [],
         outlineCount: v.outlineCount ?? 0,
+        netFixed: v.netFixed ?? 0,
+        pcbNets: v.pcbNets ?? [],
         ms: Date.now() - t0,
         warnings,
       } satisfies PcbActionResult,

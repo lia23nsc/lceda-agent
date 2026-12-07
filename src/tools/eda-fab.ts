@@ -104,19 +104,36 @@ export async function edaFab(
     }>(sessionId, `
       const pcbs = await eda.dmt_Pcb.getAllPcbsInfo().catch(() => []);
       if (!pcbs || pcbs.length === 0) return { error: '工程里没有 PCB 文档' };
-      // 优先取与当前板同名/同归属的，否则取最后一个（通常是新建的）
-      const wantBoard = ${q(st.boardName ?? '')};
-      let pcb = (wantBoard && pcbs.find(p => p.parentBoardName === wantBoard)) || pcbs[pcbs.length - 1];
+
+      // 选 PCB 不能取"最后一个"：实测工程里会有多个 PCB1，后建的往往是空的，
+      // 导出就得到"PCB 上没有元件"的空板。改为优先选"与 Board 关联且元件最多"的那个。
+      const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+      const linked = new Set((boards || []).filter(b => b.schematic && b.pcb).map(b => String(b.pcb.uuid)));
+
+      let pcb = null;
+      let bestScore = -1;
+      for (let i = 0; i < pcbs.length; i++) {
+        const p = pcbs[i];
+        try {
+          await eda.dmt_EditorControl.openDocument(p.uuid);
+          await eda.dmt_EditorControl.waitForDocumentReady(p.uuid, 15000);
+          const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+          const score = cs.length + (linked.has(String(p.uuid)) ? 1000 : 0);
+          if (score > bestScore) { bestScore = score; pcb = p; }
+        } catch (e) {}
+      }
+      if (!pcb) pcb = pcbs.find(p => linked.has(String(p.uuid))) || pcbs[pcbs.length - 1];
+
       try { await eda.dmt_EditorControl.openDocument(pcb.uuid); } catch (e) {}
-      await new Promise(r => setTimeout(r, 900));
+      await eda.dmt_EditorControl.waitForDocumentReady(pcb.uuid, 15000);
 
       // 读 PCB 内容摘要（导出成功但空板 = 假成功）
       let components = 0;
       try { const cs = await eda.pcb_PrimitiveComponent.getAll(); components = (cs || []).length; } catch (e) {}
       let hasOutline = false;
       try {
-        const ol = await eda.pcb_PrimitiveBoardOutline.getAll?.();
-        hasOutline = Array.isArray(ol) ? ol.length > 0 : !!ol;
+        const pl = await eda.pcb_PrimitivePolyline.getAll().catch(() => []);
+        hasOutline = (pl || []).some(x => Number(x.layer) === 11);
       } catch (e) {}
       return { pcbName: pcb.name, pcbUuid: pcb.uuid, components, hasOutline };
     `, { cliPath: cli, timeoutMs: 100_000 });

@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(11) | **报告端到端打通 + 三个 PCB 数据 bug**：① 新增 `wish report`（`src/report/`），把实跑结果生成 v2 数据并内联成单文件报告（292 KB / 0 外链 / 含真实审查结果+制造文件+SHA+截图 dataUri）；② UI 侧由子 agent 完成 `#/review` 视图（mustFix 红 / blocked 蓝两分区、skipped 显式列出），check + e2e 全绿；③ **修 PCB 焊盘几何提取**（DRC 间距检查此前完全失效：所有焊盘坐标都是 0）——焊盘 id = 父元件 id(16位)+3位后缀，必须前缀匹配；且激活与读取必须在同一次 invoke 内；④ fresh 改为复用「有 PCB 关联」的原理图首页再清空，修复 `eda_pcb_sync` 导入 0 元件。 |
 | 2026-12-07(10) | **审查集成进 agent**：新增 `eda_review`（工具总数 **26**），一次跑完 ERC + PCB DRC + 嘉立创 DFM，返回 `mustFix`（模型能修的）与 `blocked`（环境限制，修不了）两分类。为让审查能吃 A 路径数据，把 `runDrc` 拆出 `runDrcOnGeometry`、`contextFromPcb` 拆出 `contextFromGeometry`，并新增 `src/lceda/extract.ts` 从编辑器实时提取网表与 PCB 几何。**修了三个误报/漏报**：① 焊盘编号需按 `REFDES.PADNUM` 约定拼装，否则 DRC 把同封装相邻焊盘当间距违规（10 个假错误）；② 编辑器会把共线多段合并成一条 polyline，`wire.net` 只留第一条 → 改用 `eda_wiring` 的 intent 作为网络定义；③ 板框缺失归入 `blocked` 而非 `mustFix`——之前混在一起导致模型以为"重画能解决"，删掉好图重来。 |
 | 2026-12-07(9) | **增量改版打通**：新增 `src/tools/eda-change.ts` 与 2 个工具（`eda_remove` / `eda_replace`），工具总数 25。实测：删除器件**连带清理其引脚所在导线**（7 段→2 段，释放 NET_A/NET_B）；替换器件**保留位号与坐标**（U1 从 PT5108 5 脚换成 10uF 2 脚）。顺带修 `getPinGeometry` 健壮性：它依赖**完整 projectId**，传截断值会静默返回空数组，导致误判「器件没有引脚定义」（`DEVICE_NO_PINS`）——已加图元 API 二级回退（不需要 projectId）。 |
 | 2026-12-07(8) | **PCB 环节打通一半**：新增 `src/tools/eda-pcb.ts` 与 3 个工具（`eda_pcb_sync` / `eda_pcb_layout` / `eda_pcb_status`），工具总数 23。实测 **原理图→PCB 同步可用**（`importChanges` 导入后 PCB 出现 U1 + 5 个焊盘）、`autoLayout` 可调用。**发现关键规则**：所有 PCB/SCH API 前必须 `openDocument` + `waitForDocumentReady`，否则静默失败（官方明确警告）——之前用 `setTimeout` 硬等是错的。**板框仍不可用**：`pcb_MathPolygon.createPolygon` 各种入参都返回 undefined，`pcb_PrimitivePolyline/Line.create` 抛内部错误，故 Gerber 缺外形层。 |
@@ -66,11 +67,11 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 二、当前状态（一句话）
 
-**A 路径主干全通，审查已内建，只剩板框**：
-一句话需求 → 搜器件/放置/连线 → **ERC+DRC+DFM 审查** → 工程落盘 → 官方校验 → 同步 PCB → 导出 Gerber/BOM/坐标；
-需求变更可增量改版（删器件连带清线、替换保留位号坐标）。
+**A 路径主干全通，报告可交付，只剩板框**：
+一句话需求 → 搜器件/放置/连线 → **ERC+DRC+DFM 审查** → 工程落盘 → 官方校验 → 同步 PCB → 导出 Gerber/BOM/坐标 → **生成静态审阅台报告**；
+需求变更可增量改版。
 **唯一 blocked**：板框 API 不可用，Gerber 缺外形层，还不能真正下单。
-代码已入 GitHub 私有仓库，闭源开发中。
+闭源开发中，代码已同步 GitHub 私有仓库。
 
 ---
 
@@ -144,6 +145,7 @@ node src/cli.ts agent "做一个3.3V稳压电路：LDO 5V→3.3V，输入输出�
 | `eda_remove(designators, cleanWires?)` | **删除器件**：连带清理其引脚所在导线，释放网络 |
 | `eda_replace(designator, newLcsc)` | **替换器件**：删旧放新，保留位号与坐标 |
 | `eda_review(scope?)` | **设计审查**：ERC（电气）+ DRC（几何）+ DFM（工艺），返回 mustFix / blocked |
+| `wish report <dir>` | **生成静态审阅台报告**：v2 数据 + 内联单文件 HTML |
 
 **干净输出实证**（`projects/agent-v2`，P2 页）：
 
@@ -313,6 +315,11 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | 网表把 7 个引脚全灌进一个网络，误报 `ERC_POWER_SHORT` | 编辑器把共线多段**合并成一条 polyline**（7 段 → 1 条 18 点），`wire.net` 只保留第一条；且拿导线**所有中间点**匹配引脚时，主干会穿过整排引脚 | 网络归属改用 `eda_wiring` 的 intent；无 intent 时只按**端点**吸附 |
 | 模型为"解决"板框问题删掉整张图重画 | 板框归在 `mustFix` 里，模型以为重画能修 | `eda_review` 分出 `blocked`（环境限制），hint 明说「不要重画」 |
 | 模型猜引脚号反复失败浪费步数 | `unresolved` 只说"没有这个引脚号"，不告诉它有哪些 | 现在返回可用引脚列表：`U2.1（该器件没有这个引脚号；可用：1(VIN) 2(VSS)…）` |
+| **DRC 报每对焊盘间距 0.000mm** | `getAllByPrimitiveId(compId)` 只返回 `primitiveId/net/padNumber`，**没有坐标和尺寸**；按它取焊盘则坐标全是 0 | 改用 `pcb_PrimitivePad.getAll()`（含 `x/y/pad=[shape,w,h,rot]`） |
+| 焊盘归属匹配不上（matched:0） | 焊盘 primitiveId = **父元件 id(16位) + 3位后缀**（`8403296b3894c933` + `e14`） | 用前缀匹配 `gid.indexOf(cid) === 0`，不要全等 |
+| 打开文档后 `getAll` 返回空 | 打开+等就绪+读取拆成两次 invoke 时，文档就绪状态会丢（`getDocumentReadyState` 返回 notLoaded） | 三者必须在**同一个 invoke** 内完成 |
+| **报 `Expected ',' got ident`（踩了三次）** | `invoke` 的模板字符串**内部注释里出现反引号**，会提前终止模板 | 模板内注释一律不用反引号；也避免箭头函数+对象字面量返回的复杂写法 |
+| `wish report` 说找不到 build.mjs | `new URL().pathname` 把空格编码成 `%20`，算出的 repoRoot 是假路径 | 用 `fileURLToPath(import.meta.url)` |
 | BOM 文件名变成 `bom.xlsx.xlsx` | `getBomFile` 的 fileName **会自动加扩展名**，传 `bom.xlsx` 就重复了 | 传不带扩展名的 `bom` |
 | Gerber 没有 `.zip` 后缀但打不开 | `getGerberFile` 返回的 `file.name` 就是传入的 name（不带扩展名），内容是 ZIP | 落盘前补 `.zip`（见 `eda-fab.ts`） |
 | PnP 的 csv 读出来乱码 | `getPickAndPlaceFile(...,'csv')` 实际是 **UTF-16LE + TAB 分隔**（`fffe` BOM 魔数） | 按魔数判定编码，不要当 UTF-8 解析 |
