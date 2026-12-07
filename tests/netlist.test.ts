@@ -176,11 +176,28 @@ test('ERC：输出驱动输入 → 无错误', () => {
 });
 
 test('ERC：输入无驱动 → ERC_UNDRIVEN_INPUT', () => {
-  const nl = netlistOf([{ name: 'SIG', pins: [pin('U2', '1', 'INPUT'), pin('R1', '1', 'PASSIVE')] }]);
+  // 有源器件的输入脚是语义名（EN/CS/IN），无源器件才是 1/2/A/K。
+  // 这个区分很关键：嘉立创把**电阻的引脚类型也标成 INPUT**，
+  // 只看 pinType 会把「电阻串到 LED」的中间节点误报成无驱动输入。
+  const nl = netlistOf([
+    { name: 'SIG', pins: [pin('U2', '1', 'INPUT', 'EN'), pin('R1', '1', 'PASSIVE', '1')] },
+  ]);
   const diags = runErc(nl);
   const hit = diags.find((d) => d.code === 'ERC_UNDRIVEN_INPUT');
   assert.ok(hit, '应报未驱动输入');
   assert.equal(hit!.severity, 'error');
+});
+
+test('ERC：纯无源网络的中间节点不报"无驱动"', () => {
+  // 电阻(1/2) 与 LED(A/K) 之间的节点：没有任何驱动源是正常的
+  const nl = netlistOf([
+    { name: 'LED_MID', pins: [pin('R1', '2', 'INPUT', '2'), pin('D1', '1', 'PASSIVE', 'A')] },
+  ]);
+  assert.equal(
+    runErc(nl).some((d) => d.code === 'ERC_UNDRIVEN_INPUT'),
+    false,
+    '无源拓扑不该报未驱动输入',
+  );
 });
 
 test('ERC：两个输出直连 → ERC_OUTPUT_CONFLICT', () => {

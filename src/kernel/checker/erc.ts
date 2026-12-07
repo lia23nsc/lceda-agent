@@ -116,7 +116,19 @@ export function runErc(netlist: Netlist): Diagnostic[] {
       net.name.replace(/[^A-Za-z0-9+]/g, ''),
     );
     const inputs = pins.filter((p, i) => kinds[i] === 'INPUT');
-    if (inputs.length > 0 && !isPowerNet) {
+    // **无源器件之间的中间节点不判"无驱动"。**
+    //
+    // 踩过的坑：嘉立创把**电阻的引脚类型标成 INPUT**（C22962 实测 1:INPUT 2:INPUT），
+    // 所以「看 pinType 是不是 PASSIVE」这条路走不通——电阻串到 LED 的中间节点
+    // 会被判成「1 个输入脚但没有任何驱动源」，纯假阳性。
+    //
+    // 换用**引脚名**判断：无源器件（电阻/电容/电感/LED/二极管）的引脚名是
+    // `1`/`2`/`A`/`K`/`+`/`-` 这种纯符号；有源器件（IC/MOS）的引脚名是
+    // `VCC`/`EN`/`CS`/`GATE` 这种语义名。整条网络都是符号名 → 无源拓扑，豁免。
+    const passiveLikePin = (name: string): boolean => /^(\d+|[A-Za-z]|\+|-)$/.test(String(name ?? '').trim());
+    const allPassiveLike = pins.every((p) => passiveLikePin(p.pinName));
+    const hasActiveInput = !allPassiveLike && pins.some((p, i) => kinds[i] === 'INPUT');
+    if (inputs.length > 0 && !isPowerNet && hasActiveInput) {
       const drivers = pins.filter((p, i) => DRIVER_TYPES.has(kinds[i]!));
       if (drivers.length === 0) {
         out.push(

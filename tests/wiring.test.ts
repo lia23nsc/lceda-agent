@@ -182,16 +182,37 @@ test('连线生成：每个网络一个 WIRE 组 + 若干 LINE + NET 标签', ()
   assert.equal(r.ok, true, `生成结果应通过校验：${r.diagnostics.map((d) => d.code).join(',')}`);
 });
 
-test('连线：引脚不足 2 个时跳过并说明', () => {
+test('连线：单引脚网络也画引出线并贴标签（否则网络名会丢）', () => {
+  const file = new ProjectFile('1f0f511a4641034c', 1700000000000);
+  let res: { wires: number; segments: number; skipped: string[] } | null = null;
+  const text = (() => {
+    file.doc('SCH_PAGE', '0b0e6bfb6db44781', (d) => {
+      d.meta({ schematic: '1444403ebdc6150b', title: 'P', source: '', zIndex: 0 });
+      d.canvas({ originX: 0, originY: 0 });
+      const r = emitWiring(d, 'sheet1', [{ name: 'VBUS_5V', pins: [{ ref: 'U1.1', x: 0, y: 0 }] }]);
+      res = { wires: r.wires, segments: r.segments, skipped: r.skipped };
+    });
+    return file.text();
+  })();
+
+  assert.ok(res, 'emitWiring 应被调用');
+  // 不再是"跳过"——单引脚网络要建 WIRE + 引出线 + 标签
+  assert.equal(res!.skipped.filter((s) => s.includes('引脚不足')).length, 0, '不应再跳过单引脚网络');
+  assert.equal(res!.wires, 1, '应建一个 WIRE');
+  assert.equal(res!.segments, 1, '应有引出线段');
+  assert.ok(text.includes('"value":"VBUS_5V"'), '应写入网络标签');
+});
+
+test('连线：0 引脚网络跳过并说明', () => {
   const file = new ProjectFile('1f0f511a4641034c', 1700000000000);
   let skipped: string[] = [];
   file.doc('SCH_PAGE', '0b0e6bfb6db44781', (d) => {
     d.meta({ schematic: '1444403ebdc6150b', title: 'P', source: '', zIndex: 0 });
     d.canvas({ originX: 0, originY: 0 });
-    const r = emitWiring(d, 'sheet1', [{ name: 'SOLO', pins: [{ ref: 'U1.1', x: 0, y: 0 }] }]);
+    const r = emitWiring(d, 'sheet1', [{ name: 'EMPTY', pins: [] }]);
     skipped = r.skipped;
   });
-  assert.ok(skipped.some((s) => s.includes('引脚不足')));
+  assert.ok(skipped.some((s) => s.includes('没有引脚')));
 });
 
 // ---------------------------------------------------------------------------

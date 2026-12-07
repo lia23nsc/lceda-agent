@@ -67,7 +67,59 @@ export function emitWiring(
 
   for (const [ni, net] of nets.entries()) {
     if (net.pins.length < 2) {
-      skipped.push(`网络 ${net.name} 引脚不足 2 个`);
+      // **单引脚网络也要建 WIRE + 一段引出线，否则网络名会丢。**
+      //
+      // 解码器（kernel/netlist）读网络的规则是：
+      //   ATTR(key=NET) 的 parentId 必须指向一个 WIRE，
+      //   且该 WIRE 必须至少有一条 LINE 连上（`if (!w || w.node === null) continue`）。
+      //
+      // 所以单引脚网络如果什么都不画，VBUS_5V / GND 这类只有一个脚的电源网络
+      // 就没有名字，引脚退化成 N$1 / N$2 —— 名字不再匹配电源模式，
+      // 被 ERC 当成"信号网络只有一个脚"报 error。
+      // 分压场景所有网络都是 2 脚，因此掩盖了这个 bug；
+      // LED 场景（GND 只连阴极一脚）才暴露。
+      //
+      // 做法：从引脚画一小段引出线（stub），标签贴在引出线末端。
+      // 这也是真实原理图画单脚网络的标准习惯。
+      if (net.pins.length === 0) {
+        skipped.push(`网络 ${net.name} 没有引脚`);
+        continue;
+      }
+      const p = net.pins[0]!;
+      const stubWireId = stableId(`wire/${sheetKey}/${net.name}/${ni}`);
+      doc.atom('WIRE', stubWireId, { locked: false, zIndex: 1 });
+      wires++;
+
+      const stub = 20; // 10 单位 = 0.1 英寸，够放一个网络标签
+      doc.atom('LINE', stableId(`line/${stubWireId}/0`), {
+        lineGroup: stubWireId,
+        startX: p.x,
+        startY: p.y,
+        endX: p.x + stub,
+        endY: p.y,
+        ...STYLE,
+      });
+      segments++;
+
+      doc.atom('ATTR', stableId(`attr/${stubWireId}/NET`), {
+        parentId: stubWireId,
+        key: 'NET',
+        value: net.name,
+        keyVisible: false,
+        valueVisible: true,
+        rotation: 0,
+        color: null,
+        fillColor: null,
+        fontFamily: null,
+        fontSize: null,
+        underline: false,
+        italic: false,
+        fontWeight: null,
+        align: 'LEFT_BOTTOM',
+        x: p.x + stub,
+        y: p.y,
+        zIndex: 3,
+      });
       continue;
     }
 

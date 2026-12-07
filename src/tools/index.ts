@@ -33,6 +33,7 @@ import { mmToUnit } from '../ir/units.ts';
 import { select, type PartCandidate, type SlotRequirement } from '../kernel/selection/index.ts';
 import { validateSpec, type ProductSpec } from '../ir/spec.ts';
 import { fetchPartSource } from '../lib/partlib/build.ts';
+import { loadPool } from '../lib/partlib/part-pool.ts';
 import { emitSymbolFromShape } from '../lib/shape/symbol.ts';
 import { emitFootprintFromShape } from '../lib/shape/footprint.ts';
 import { emitDevice } from '../lib/shape/device.ts';
@@ -218,7 +219,32 @@ async function genSchematic(input: { parts?: string[]; nets?: Array<{ name: stri
         const used = new Set(Object.values(layout).map((l) => l.refdes));
         const usedSlots = new Set(Object.values(layout).map((l) => `${l.x},${l.y}`));
         let n = 1;
-        let prefix = src.meta.mpn.slice(0, 3).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'U';
+        // **位号前缀按器件类别取，不能取型号前几个字符。**
+        // 之前是 `mpn.slice(0,3)`，于是 KT-0603R → KT1、0603WAF2200T5E → 0601，
+        // 原理图上出现「KT1」「0601」这种不可读的位号，也没法按位号找料。
+        // 标准做法：电阻 R、电容 C、LED/二极管 D、三极管 Q、晶振 Y、IC U。
+        // 类别要从器件池查（PartMeta 只有 Basic/Extended 这种供应类别，不是器件类别）。
+        let cat = '';
+        try {
+          const poolNow = await loadPool();
+          cat = (poolNow.find((p) => p.lcsc.toUpperCase() === code.toUpperCase())?.category ?? '').toLowerCase();
+        } catch {
+          /* 池子读不到就用兜底 */
+        }
+        const prefix = (() => {
+          if (cat === 'resistor') return 'R';
+          if (cat === 'capacitor') return 'C';
+          if (cat === 'led' || cat === 'diode') return 'D';
+          if (cat === 'bjt' || cat === 'mosfet') return 'Q';
+          if (cat === 'crystal' || cat === 'oscillator') return 'Y';
+          if (cat === 'inductor') return 'L';
+          if (cat === 'connector' || cat === 'usb') return 'J';
+          if (cat === 'switch') return 'SW';
+          if (cat === 'ldo' || cat === 'dcdc' || cat === 'mcu' || cat === 'ic') return 'U';
+          // 兜底：型号首字母（比取前 3 位可读）
+          const m = (src.meta.mpn ?? '').match(/^[A-Za-z]+/);
+          return (m?.[0]?.slice(0, 1) ?? 'U').toUpperCase();
+        })();
         while (used.has(`${prefix}${n}`)) n++;
         // 找一个没被占用的网格位
         let idx = 0;
@@ -365,7 +391,11 @@ async function genSchematic(input: { parts?: string[]; nets?: Array<{ name: stri
           );
           pins.push({ ref: abs.ref, x: abs.x, y: abs.y });
         }
-        if (pins.length >= 2) wireNets.push({ name: n.name, pins });
+        // **单引脚网络也要传下去**：之前这里 `>= 2` 直接过滤，
+        // 导致 VBUS_5V / GND 这类只有一个脚的电源网络完全丢失名字，
+        // 引脚退化成 N$1 / N$2，被 ERC 当信号网络报错。
+        // emitWiring 会给单引脚网络画引出线并贴标签。
+        if (pins.length >= 1) wireNets.push({ name: n.name, pins });
       }
       const wr = emitWiring(d, sheetKey, wireNets);
       wireStats = { wires: wr.wires, segments: wr.segments, skipped: wr.skipped };
