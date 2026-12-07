@@ -253,10 +253,10 @@ export function candidatesByFunction(
       lines.push(`### ${f.id} [${f.blockKind}] ${f.name}`);
       lines.push(`用途：${f.description}`);
       lines.push(
-        `候选（**用户指定，唯一**）：${fixed}` +
+        `候选（**用户指定，唯一，必须用它，不要写进 gaps**）：${fixed}` +
           (pooled
             ? `(${pooled.package}/${(pooled.model || pooled.name).slice(0, 24)}/库存${pooled.stock})`
-            : '（池里没有这个料，仍按用户指定使用）'),
+            : '（该料不在本地器件池，系统会自动构建它的符号与封装——**这不是缺口**，照常选择即可）'),
       );
       lines.push('');
       continue;

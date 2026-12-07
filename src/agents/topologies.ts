@@ -92,6 +92,13 @@ function findOutPin(p: TplPart): Pin | undefined {
 function looksLikeRegulator(p: TplPart): boolean {
   const pins = pinsOf(p);
   if (pins.length < 3) return false;
+  // **MCU 不是稳压器**：实测 CH32V003 有 VDD/VSS，加上"未命名脚里编号最大的"
+  // 兜底把 8 脚当成输出脚，于是被判成稳压器、抢在 mcu-minimal 之前命中。
+  // 稳压器不会有大量 GPIO 脚（PA0/PB1/PD6 这种）。
+  // 注意必须用 pinTokens 按分量判断：norm() 会把 `PD6/A6/OSCI` 压成 `PD6A6OSCI`，
+  // 之后再拿正则去匹配就永远匹配不上（这个顺序错误踩过一次）。
+  const gpioLike = pins.filter((x) => pinTokens(x).some((t) => /^(P[A-Z]\d|[A-Z]{2}\d{1,2})$/.test(t)));
+  if (gpioLike.length >= 4) return false;
   const hasIn = pins.some((x) => isKind(x, VIN_RE));
   const hasGnd = pins.some((x) => isKind(x, GROUND_RE));
   // 输出脚允许靠"未命名脚里编号最大的"推断（库命名不规范，见 findOutPin）
@@ -115,6 +122,37 @@ function isRes(p: TplPart): boolean {
   const cat = (p.category ?? '').toLowerCase();
   if (cat) return cat === 'resistor';
   return twoPinPassive(p);
+}
+
+/**
+ * 把两脚无源件分成电容和电阻，**保证互斥**。
+ *
+ * 为什么需要：category 缺失时（用户手动给的 C 码可能不在池里，实测 C9900014224
+ * 就是 category=undefined）isCap 和 isRes 的兜底都靠形状判断，会**同时返回 true**，
+ * 于是一个电容被算两次，`caps.length + ress.length !== others.length` 恒成立，
+ * 模板直接放弃、退回 LLM。互斥拆分后才能真正命中。
+ *
+ * 拆分顺序：先按 functionId 关键词（cap/电容 vs res/电阻），再按出现顺序交替兜底。
+ */
+function splitPassives(parts: TplPart[]): { caps: TplPart[]; ress: TplPart[] } {
+  const caps: TplPart[] = [];
+  const ress: TplPart[] = [];
+  const undecided: TplPart[] = [];
+  for (const p of parts) {
+    if (!twoPinPassive(p)) continue;
+    const cat = (p.category ?? '').toLowerCase();
+    if (cat === 'capacitor') caps.push(p);
+    else if (cat === 'resistor') ress.push(p);
+    else if (/cap|电容|c\d|coupl|decoup|bypass|滤波/i.test(p.functionId)) caps.push(p);
+    else if (/res|电阻|r\d|limit|pull|div/i.test(p.functionId)) ress.push(p);
+    else undecided.push(p);
+  }
+  // 还分不出的：优先当电容（去耦/旁路更常见），但最多补到与已确定的同量级
+  for (const p of undecided) {
+    if (caps.length <= ress.length) caps.push(p);
+    else ress.push(p);
+  }
+  return { caps, ress };
 }
 
 function isLed(p: TplPart): boolean {
@@ -149,10 +187,11 @@ function buildLdo(parts: TplPart[]): TopologyHit | null {
   const pinGnd = findPin(main, GROUND_RE);
   if (!pinIn || !pinOut || !pinGnd) return null;
 
-  const caps = parts.filter((p) => p !== main && isCap(p));
-  const others = parts.filter((p) => p !== main && !isCap(p));
-  // 只处理"主件 + 无源电容"的简单稳压电路；有别的有源件就交给 LLM
-  if (others.length > 0) return null;
+  const nonMain = parts.filter((p) => p !== main);
+  const { caps, ress: ldoRess } = splitPassives(nonMain);
+  // 只处理"主件 + 无源电容"的简单稳压电路；有电阻或其他有源件就交给 LLM
+  if (caps.length + ldoRess.length !== nonMain.length) return null;
+  if (ldoRess.length > 0) return null;
 
   // 电容怎么分输入/输出：按 functionId 关键词，分不出就按顺序（第一个输入、其余输出）
   const inKw = (p: TplPart): boolean => /in|输入|cin/i.test(p.functionId);
@@ -210,8 +249,10 @@ function buildLdo(parts: TplPart[]): TopologyHit | null {
 // ---------------------------------------------------------------------------
 function buildLedLimit(parts: TplPart[]): TopologyHit | null {
   const leds = parts.filter(isLed);
-  const ress = parts.filter((p) => isRes(p) && !isLed(p));
-  if (leds.length !== 1 || ress.length !== 1) return null;
+  const nonLed = parts.filter((p) => !isLed(p));
+  if (leds.length !== 1 || nonLed.length !== 1) return null;
+  const { caps: ledCaps, ress } = splitPassives(nonLed);
+  if (ledCaps.length !== 0 || ress.length !== 1) return null;
   const led = leds[0]!;
   const res = ress[0]!;
   if (parts.length !== 2) return null;
@@ -245,8 +286,8 @@ function buildLedLimit(parts: TplPart[]): TopologyHit | null {
 // ---------------------------------------------------------------------------
 function buildDivider(parts: TplPart[]): TopologyHit | null {
   if (parts.length !== 2) return null;
-  const ress = parts.filter((p) => isRes(p) && !isLed(p));
-  if (ress.length !== 2) return null;
+  const { caps, ress } = splitPassives(parts);
+  if (caps.length !== 0 || ress.length !== 2) return null;
 
   const [r1, r2] = ress as [TplPart, TplPart];
   const p1 = twoPins(r1);
@@ -264,10 +305,115 @@ function buildDivider(parts: TplPart[]): TopologyHit | null {
   };
 }
 
+/**
+ * 引脚名的**分量**：MCU 的引脚名常是复合功能，如 `PD6/A6/OSCI`、`VDD/VDDA`。
+ * 直接归一化会把斜杠吃掉（`PD6A6OSCI`），导致 VDD 之类的段匹配不上。
+ * 所以按 `/` `,` 拆开逐段判断。
+ */
+function pinTokens(pin: Pin): string[] {
+  return String(pin.name ?? '')
+    .split(/[/,]/)
+    .map((x) => norm(x))
+    .filter(Boolean);
+}
+
+/** 引脚是否有某个角色（按分量匹配） */
+function hasRole(pin: Pin, re: RegExp): boolean {
+  const toks = pinTokens(pin);
+  if (toks.length === 0) return re.test(norm(pin.name));
+  return toks.some((t) => re.test(t));
+}
+
+const MCU_VDD_RE = /^(VDD|VDDA|VDDIO|VCC|AVDD|DVDD|VDD3V3|VDD5V)$/;
+const MCU_VSS_RE = /^(VSS|VSSA|GND|AGND|DGND)$/;
+const MCU_RST_RE = /^(NRST|NRESET|RESET|RST|RSTN|MCLR)$/;
+
+/** 是不是 MCU：有 VDD 和 VSS，且引脚足够多（排除普通 IC） */
+function looksLikeMcu(p: TplPart): boolean {
+  const cat = (p.category ?? '').toLowerCase();
+  const pins = pinsOf(p);
+  if (cat === 'mcu') return pins.length >= 6;
+  if (pins.length < 6) return false;
+  const hasVdd = pins.some((x) => hasRole(x, MCU_VDD_RE));
+  const hasVss = pins.some((x) => hasRole(x, MCU_VSS_RE));
+  return hasVdd && hasVss;
+}
+
+// ---------------------------------------------------------------------------
+// 模板 4：MCU 最小系统（电源 + 去耦 + 复位上拉）
+//   VCC → 所有 VDD 脚 + 去耦电容一端 + 复位上拉电阻一端
+//   GND → 所有 VSS 脚 + 去耦电容另一端
+//   NRST → 复位脚 + 上拉电阻另一端
+//   其余脚 → NC
+//
+// 只做「能保证正确」的部分：晶振负载电容、BOOT 配置、调试口引出都需要
+// 型号特定知识，不做猜测——那些留给用户或后续模板。
+// ---------------------------------------------------------------------------
+function buildMcuMinimal(parts: TplPart[]): TopologyHit | null {
+  const mcus = parts.filter(looksLikeMcu);
+  if (mcus.length !== 1) return null;
+  const mcu = mcus[0]!;
+  const pins = pinsOf(mcu);
+
+  const vddPins = pins.filter((x) => hasRole(x, MCU_VDD_RE));
+  const vssPins = pins.filter((x) => hasRole(x, MCU_VSS_RE));
+  if (vddPins.length === 0 || vssPins.length === 0) return null;
+
+  // 除了 MCU，只接受电容和电阻（去耦 + 上拉）；有别的有源件就交给 LLM
+  const others = parts.filter((p) => p !== mcu);
+  const { caps, ress } = splitPassives(others);
+  if (caps.length + ress.length !== others.length) return null; // 有非无源件 → 交给 LLM
+
+  const vccPins: string[] = vddPins.map((x) => `${mcu.refdes}.${x.number}`);
+  const gndPins: string[] = vssPins.map((x) => `${mcu.refdes}.${x.number}`);
+
+  // 去耦电容：一端 VCC、一端 GND
+  for (const c of caps) {
+    const tp = twoPins(c);
+    if (!tp) return null;
+    vccPins.push(`${c.refdes}.${tp[0]}`);
+    gndPins.push(`${c.refdes}.${tp[1]}`);
+  }
+
+  // 复位上拉：只有一个电阻且有 NRST 脚时才用
+  const rstPin = pins.find((x) => hasRole(x, MCU_RST_RE));
+  const nets: TplNet[] = [];
+  if (rstPin && ress.length === 1) {
+    const rp = twoPins(ress[0]!);
+    if (!rp) return null;
+    vccPins.push(`${ress[0]!.refdes}.${rp[0]}`);
+    nets.push({
+      name: 'NRST',
+      pins: [`${mcu.refdes}.${rstPin.number}`, `${ress[0]!.refdes}.${rp[1]}`],
+      note: '复位脚 + 上拉到 VCC',
+    });
+  } else if (ress.length > 0) {
+    // 有电阻但没法确定接到哪 → 不确定，整体放弃
+    return null;
+  }
+
+  const note =
+    `MCU 最小系统模板：${mcu.refdes} 的 ${vddPins.length} 个电源脚接 VCC、` +
+    `${vssPins.length} 个地脚接 GND，${caps.length} 个去耦电容` +
+    (rstPin && ress.length === 1 ? '，复位脚经电阻上拉到 VCC' : '') +
+    '；其余脚标 NC（晶振/BOOT/调试口需要型号特定知识，不做猜测）';
+
+  return {
+    topology: 'mcu-minimal',
+    nets: [
+      { name: 'VCC', pins: vccPins, note: 'MCU 电源 + 去耦电容' },
+      { name: 'GND', pins: gndPins, note: 'MCU 地 + 去耦电容' },
+      ...nets,
+    ],
+    note,
+  };
+}
+
 /** 全部模板，按特异性从高到低尝试 */
 export const TOPOLOGIES: Array<{ id: string; build: (parts: TplPart[]) => TopologyHit | null }> = [
   { id: 'led-limit', build: buildLedLimit },
   { id: 'divider', build: buildDivider },
+  { id: 'mcu-minimal', build: buildMcuMinimal },
   { id: 'ldo', build: buildLdo },
 ];
 

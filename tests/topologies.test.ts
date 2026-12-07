@@ -100,3 +100,32 @@ test('拓扑模板：不认识的组合返回 null（交给 LLM）', () => {
 test('拓扑模板：空输入返回 null', () => {
   assert.equal(tryTopology([]), null);
 });
+test('拓扑模板：MCU 最小系统（真实 CH32V003 + 去耦电容）', () => {
+  const mcu = mk('U1', 'C5346354', 'f-mcu');
+  const c1 = mk('C1', 'C9900014224', 'f-decoup');
+  const c2 = mk('C2', 'C9900012828', 'f-decoup2');
+  if (!mcu || !c1 || !c2) {
+    console.log('  （本地库缺件，跳过）');
+    return;
+  }
+  // 测试里补 category（真实流程从器件池查）
+  mcu.category = 'mcu';
+  c1.category = 'capacitor';
+  c2.category = 'capacitor';
+
+  const hit = tryTopology([mcu, c1, c2]);
+  assert.ok(hit, '应命中 MCU 最小系统模板');
+  assert.equal(hit!.topology, 'mcu-minimal');
+
+  const byName = new Map(hit!.nets.map((n) => [n.name, n.pins]));
+  const vcc = byName.get('VCC') ?? [];
+  const gnd = byName.get('GND') ?? [];
+  // VDD 脚（CH32V003 是 4 脚）应进 VCC；VSS（2 脚）应进 GND
+  assert.ok(vcc.some((x) => x === 'U1.4'), `VCC 应含 U1.4(VDD)：${vcc.join(',')}`);
+  assert.ok(gnd.some((x) => x === 'U1.2'), `GND 应含 U1.2(VSS)：${gnd.join(',')}`);
+  // 去耦电容两端分别接到 VCC 和 GND
+  assert.ok(vcc.some((x) => x.startsWith('C1.')), 'VCC 应含去耦电容');
+  assert.ok(gnd.some((x) => x.startsWith('C1.')), 'GND 应含同一个去耦电容的另一端');
+  // 没用到的 GPIO 标成 NC，而不是悬空
+  assert.ok(hit!.nets.some((n) => n.name.startsWith('NC_U1_')), '未用脚应标 NC');
+});
