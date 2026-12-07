@@ -59,6 +59,11 @@ function usage(): void {
   wish lceda doctor            探测嘉立创EDA CLI（A 路径前置条件）
   wish lceda open <工程>       打开工程并返回 session
   wish lceda api <关键词>      查官方 API 签名
+  wish agent "<目标>" [dir] [--max-steps 40] [--resume]  让 agent 自主画图（A 路径）
+  wish transcripts <dir>       查看 agent 运行历史
+  wish report <dir> [--data-only] [--fab-dir <路径>]     生成静态审阅台报告
+  wish capabilities            输出工具清单 + schema + 环境状态（自描述）
+  wish history                 （scripts/history.ts）查看代码/运行/快照三层历史
   wish mcp <dir>               以 MCP Server 启动（stdio）
 `);
 }
@@ -866,6 +871,27 @@ async function transcriptsCmd(dir: string): Promise<void> {
   }
 }
 
+/** 生成静态审阅台报告 */
+async function reportCmd(dir: string, flags: string[]): Promise<void> {
+  const { runReport, formatReportSummary } = await import('./report/index.ts');
+  const flagVal = (name: string): string | undefined => {
+    const i = flags.indexOf(`--${name}`);
+    return i >= 0 ? flags[i + 1] : undefined;
+  };
+  const dataOnly = flags.includes('--data-only');
+
+  console.log(`采集报告数据：${dir}\n`);
+  const result = await runReport({
+    dir,
+    ...(flagVal('fab-dir') ? { fabDir: flagVal('fab-dir')! } : {}),
+    ...(flagVal('shot') ? { snapshotPath: flagVal('shot')! } : {}),
+    ...(flagVal('out') ? { dataOut: flagVal('out')! } : {}),
+    ...(dataOnly ? { dataOnly: true } : {}),
+  });
+  console.log(formatReportSummary(result));
+  if (result.warnings.length > 0 && !result.built && !dataOnly) process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   switch (cmd) {
     case 'init': {
@@ -941,6 +967,10 @@ async function main(): Promise<void> {
     }
     case 'transcripts': {
       await transcriptsCmd(resolve(rest[0] ?? '.'));
+      break;
+    }
+    case 'report': {
+      await reportCmd(resolve(rest[0] ?? '.'), rest.slice(1));
       break;
     }
     case 'agent': {
