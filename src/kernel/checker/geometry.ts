@@ -207,7 +207,44 @@ export function padLineDistance(p: GeomPad, l: GeomLine): number {
 }
 
 /** 线段到线段的最短距离（保守：取四个端点到对方线段的最小值） */
+/** 两线段是否相交（含共线重叠）。用于 DRC 正确识别「走线交叉」。 */
+export function segmentsIntersect(
+  ax1: number, ay1: number, ax2: number, ay2: number,
+  bx1: number, by1: number, bx2: number, by2: number,
+): boolean {
+  const cross = (ox: number, oy: number, px: number, py: number, qx: number, qy: number): number =>
+    (px - ox) * (qy - oy) - (py - oy) * (qx - ox);
+  const d1 = cross(bx1, by1, bx2, by2, ax1, ay1);
+  const d2 = cross(bx1, by1, bx2, by2, ax2, ay2);
+  const d3 = cross(ax1, ay1, ax2, ay2, bx1, by1);
+  const d4 = cross(ax1, ay1, ax2, ay2, bx2, by2);
+
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return true;
+  }
+  // 共线情形：端点落在对方线段上
+  const onSeg = (ox: number, oy: number, px: number, py: number, qx: number, qy: number): boolean =>
+    Math.min(px, qx) - 1e-6 <= ox && ox <= Math.max(px, qx) + 1e-6 &&
+    Math.min(py, qy) - 1e-6 <= oy && oy <= Math.max(py, qy) + 1e-6;
+  if (Math.abs(d1) < 1e-9 && onSeg(ax1, ay1, bx1, by1, bx2, by2)) return true;
+  if (Math.abs(d2) < 1e-9 && onSeg(ax2, ay2, bx1, by1, bx2, by2)) return true;
+  if (Math.abs(d3) < 1e-9 && onSeg(bx1, by1, ax1, ay1, ax2, ay2)) return true;
+  if (Math.abs(d4) < 1e-9 && onSeg(bx2, by2, ax1, ay1, ax2, ay2)) return true;
+  return false;
+}
+
+/**
+ * 两条走线之间的距离（边到边，mil）。
+ *
+ * **之前只算「端点→对方线段」的最近距离，交叉的线段测不出来**：
+ * 两条对角线交叉时，四个端点离对方都很远，算出几十 mil，
+ * 但真实间距是 0。所以 DRC 会漏报交叉、却对"共线重叠"报 0.000mm，
+ * 症状是「一排 0.000mm」看不出来源。
+ *
+ * 现在先做相交判定，相交直接返回 0。
+ */
 export function lineLineDistance(a: GeomLine, b: GeomLine): number {
+  if (segmentsIntersect(a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2)) return 0;
   const d = Math.min(
     pointSegmentDistance(a.x1, a.y1, b.x1, b.y1, b.x2, b.y2),
     pointSegmentDistance(a.x2, a.y2, b.x1, b.y1, b.x2, b.y2),

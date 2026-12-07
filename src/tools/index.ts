@@ -822,19 +822,33 @@ export function createRegistry(): ToolRegistry {
     name: 'eda_pcb_route',
     title: 'PCB 布线（飞线驱动）',
     description:
-      '按飞线（ratline）画走线，不依赖官方 autoRouting（它在缺板框时拒绝启动）。默认 L 形折线。返回布线前后飞线数。',
+      '按飞线画走线（官方 autoRouting 不可用）。默认 astar 网格寻路，能在障碍间绕行、尽量避免交叉；engine:lshape 是旧的两条 L 形候选。返回布线前后飞线数与每条的路径类型。',
     inputSchema: {
       type: 'object',
       properties: {
-        style: { type: 'string', enum: ['L', 'straight'], description: 'L=先水平再垂直（默认）；straight=直线（可能压焊盘）' },
+        engine: { type: 'string', enum: ['astar', 'lshape'], description: 'astar（默认，网格寻路尽量不交叉）| lshape（旧的两条 L 形候选）' },
+        style: { type: 'string', enum: ['L', 'straight'], description: 'lshape 引擎的形状；straight=直线' },
         layer: { type: 'number', description: '走线层，默认 1（顶层）' },
         widthMil: { type: 'number', description: '线宽 mil，默认 10' },
-        maxTraces: { type: 'number', description: '最多画多少段，默认 200' },
+        gridStep: { type: 'number', description: 'A* 网格步长 mil，默认 10（越小越精细越慢）' },
+        clearanceMil: { type: 'number', description: '最小间距 mil，默认 8' },
+        maxTraces: { type: 'number', description: '最多处理多少条飞线，默认 60' },
       },
     },
     idempotent: false,
     implemented: true,
-    handler: async (i: { style?: 'L' | 'straight'; layer?: number; widthMil?: number; maxTraces?: number }, ctx: ToolContext) =>
+    handler: async (
+      i: {
+        style?: 'L' | 'straight';
+        layer?: number;
+        widthMil?: number;
+        maxTraces?: number;
+        engine?: 'astar' | 'lshape';
+        gridStep?: number;
+        clearanceMil?: number;
+      },
+      ctx: ToolContext,
+    ) =>
       edaPcbRoute(i, ctx),
   });
 

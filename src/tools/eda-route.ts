@@ -17,6 +17,7 @@
 
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
+import { routeOnGrid } from '../lceda/router.ts';
 
 type EdaState = { sessionId?: string };
 
@@ -130,7 +131,18 @@ export type RouteResult = {
  * @param input.maxTraces 最多处理多少条飞线，默认 60
  */
 export async function edaPcbRoute(
-  input: { style?: 'L' | 'straight'; layer?: number; widthMil?: number; maxTraces?: number },
+  input: {
+    style?: 'L' | 'straight';
+    layer?: number;
+    widthMil?: number;
+    maxTraces?: number;
+    /** astar（默认，网格寻路，尽量不交叉）| lshape（旧的两条 L 形候选） */
+    engine?: 'astar' | 'lshape';
+    /** A* 网格步长（mil），默认 10 */
+    gridStep?: number;
+    /** 最小间距（mil），默认 8 */
+    clearanceMil?: number;
+  },
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -143,6 +155,9 @@ export async function edaPcbRoute(
     const layer = input.layer ?? 1;
     const width = input.widthMil ?? 10;
     const maxTraces = input.maxTraces ?? 60;
+    const useAstar = (input.engine ?? 'astar') === 'astar';
+    const gridStep = Math.max(4, Math.min(40, input.gridStep ?? 10));
+    const clearanceMil = Math.max(4, input.clearanceMil ?? 8);
     const sessionId = st.sessionId;
 
     // ---- 1) 激活 PCB、算飞线、读初始几何 ----
@@ -209,6 +224,44 @@ export async function edaPcbRoute(
       };
     }
 
+    // ---- 布线区域：优先用板框，没有就按焊盘范围外扩 ----
+    let bounds = { minX: -5000, minY: -5000, maxX: 5000, maxY: 5000 };
+    const allX = geom.pads.map((p) => p.x);
+    const allY = geom.pads.map((p) => p.y);
+    if (allX.length > 0) {
+      bounds = {
+        minX: Math.min(...allX) - 300,
+        maxX: Math.max(...allX) + 300,
+        minY: Math.min(...allY) - 300,
+        maxY: Math.max(...allY) + 300,
+      };
+    }
+    // 有板框就以板框为准（略内缩，避免走线贴边）
+    try {
+      const ob = await invoke<{ box?: { minX: number; minY: number; maxX: number; maxY: number } }>(sessionId, `
+        const pcbs = await eda.dmt_Pcb.getAllPcbsInfo().catch(() => []);
+        if (!pcbs || pcbs.length === 0) return {};
+        await eda.dmt_EditorControl.openDocument(pcbs[0].uuid);
+        await eda.dmt_EditorControl.waitForDocumentReady(pcbs[0].uuid, 20000);
+        const pl = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];
+        const o = pl.find(x => Number(x.layer) === 11);
+        if (!o) return {};
+        let src = [];
+        try { src = o.polygon && o.polygon.getSource ? o.polygon.getSource() : []; } catch (e) {}
+        const nums = [];
+        for (let i = 0; i < src.length; i++) if (typeof src[i] === 'number' && isFinite(src[i])) nums.push(src[i]);
+        if (nums.length < 6) return {};
+        const xs = [], ys = [];
+        for (let i = 0; i + 1 < nums.length; i += 2) { xs.push(nums[i]); ys.push(nums[i + 1]); }
+        return { box: { minX: Math.min.apply(null, xs), maxX: Math.max.apply(null, xs), minY: Math.min.apply(null, ys), maxY: Math.max.apply(null, ys) } };
+      `, { cliPath: cli, timeoutMs: 120_000 });
+      const box = ob.value?.box;
+      if (box && box.maxX > box.minX && box.maxY > box.minY) {
+        const inset = clearanceMil + width;
+        bounds = { minX: box.minX + inset, maxX: box.maxX - inset, minY: box.minY + inset, maxY: box.maxY - inset };
+      }
+    } catch (e) {}
+
     // ---- 2) 逐条飞线：用**最新几何**评分选路径，画完立即更新本地几何 ----
     const picks: RouteResult['picks'] = [];
     const seenNets = new Set<string>();
@@ -244,7 +297,7 @@ export async function edaPcbRoute(
         continue;
       }
 
-      // 两条候选路径
+      // L 形两条候选（作为 A* 的兜底，也便于对比）
       const costA =
         segCost(rl.x1, rl.y1, rl.x2, rl.y1, net, layer, geom) +
         segCost(rl.x2, rl.y1, rl.x2, rl.y2, net, layer, geom);
@@ -252,9 +305,38 @@ export async function edaPcbRoute(
         segCost(rl.x1, rl.y1, rl.x1, rl.y2, net, layer, geom) +
         segCost(rl.x1, rl.y2, rl.x2, rl.y2, net, layer, geom);
 
-      const useA = costA <= costB;
-      picks.push({ net, path: useA ? 'H-then-V' : 'V-then-H', cost: useA ? costA : costB });
+      if (useAstar) {
+        // A* 网格寻路：障碍 = 其他网络的焊盘 + 已有走线（含本轮刚画的）
+        const res = routeOnGrid({
+          start: { x: rl.x1, y: rl.y1 },
+          end: { x: rl.x2, y: rl.y2 },
+          net,
+          traces: geom.lines.map((l) => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, net: l.net })),
+          pads: geom.pads.map((p) => ({ x: p.x, y: p.y, w: p.hw * 2, h: p.hh * 2, net: p.net })),
+          bounds,
+          step: gridStep,
+          clearance: clearanceMil,
+          width,
+          maxNodes: 120_000,
+        });
+        if (res.path && res.path.length >= 2) {
+          let ok = true;
+          for (let i = 0; i + 1 < res.path.length; i++) {
+            const a = res.path[i]!;
+            const b = res.path[i + 1]!;
+            if (!(await drawSeg(net, a.x, a.y, b.x, b.y))) ok = false;
+          }
+          if (!ok) failed++;
+          picks.push({ net, path: 'astar', cost: res.path.length });
+          continue;
+        }
+        // A* 找不到 → 退回 L 形（低成本路径），并记入失败统计
+        picks.push({ net, path: costA <= costB ? 'H-then-V' : 'V-then-H', cost: Math.min(costA, costB) + 1000 });
+      } else {
+        picks.push({ net, path: costA <= costB ? 'H-then-V' : 'V-then-H', cost: costA <= costB ? costA : costB });
+      }
 
+      const useA = costA <= costB;
       const ok = useA
         ? (await drawSeg(net, rl.x1, rl.y1, rl.x2, rl.y1)) && (await drawSeg(net, rl.x2, rl.y1, rl.x2, rl.y2))
         : (await drawSeg(net, rl.x1, rl.y1, rl.x1, rl.y2)) && (await drawSeg(net, rl.x1, rl.y2, rl.x2, rl.y2));
@@ -276,10 +358,16 @@ export async function edaPcbRoute(
     if (after === 0) warnings.push('全部飞线已连上（电气连通）');
 
     const highCost = picks.filter((p) => p.cost > 0).length;
+    const astarCount = picks.filter((p) => p.path === 'astar').length;
+    if (astarCount > 0) {
+      warnings.push(`${astarCount} 条飞线用 A* 网格寻路绕行（其余用 L 形兜底）`);
+    }
+    // 不要仅凭画线前的 cost 就断言"会冲突"——那时几何还没包含本轮画的线，
+    // 会与实际结果不一致（实测 DRC 0 错误但警告说"冲突"）。
+    // 真正的判据是随后的 eda_review。
     if (highCost > 0) {
       warnings.push(
-        `${highCost} 条飞线在单层上无干净路径（已选冲突少的），交叉处会被 DRC 报 TRACE_SPACING。` +
-          '这是单层布线的固有限制：消除需要多层+过孔或迷宫布线。定位是"先连通，再优化"。',
+        `${highCost} 条飞线在评分时已存在障碍，可能绕行较长。以 eda_review({scope:"pcb"}) 的 DRC 结果为准。`,
       );
     }
 

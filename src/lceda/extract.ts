@@ -325,12 +325,23 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
       const ls = (await eda.pcb_PrimitiveLine.getAll()) || [];
       for (const l of ls) {
         const layerId = Number(l.layer ?? 0);
+        // **字段名很容易搞错**：PCB 的 Line 用 startX/startY/endX/endY，
+        // 不是 x1/y1/x2/y2（那是原理图导线和 GeomLine 的命名）。
+        // 之前写成 l.x1 ?? 0，结果所有走线坐标都被读成 (0,0)，
+        // 全堆在原点 → DRC 报一堆「间距 0.000mm」。
+        const sx = Number(l.startX ?? l.x1 ?? 0);
+        const sy = Number(l.startY ?? l.y1 ?? 0);
+        const ex = Number(l.endX ?? l.x2 ?? 0);
+        const ey = Number(l.endY ?? l.y2 ?? 0);
         if (layerId === 11) {
-          outline.push({ x1: Number(l.x1 ?? l.startX ?? 0), y1: Number(l.y1 ?? l.startY ?? 0),
-                         x2: Number(l.x2 ?? l.endX ?? 0), y2: Number(l.y2 ?? l.endY ?? 0) });
+          outline.push({ x1: sx, y1: sy, x2: ex, y2: ey });
         } else {
-          lines.push({ layerId, netName: String(l.net ?? ''), width: Number(l.lineWidth ?? l.width ?? 0),
-                       x1: Number(l.x1 ?? 0), y1: Number(l.y1 ?? 0), x2: Number(l.x2 ?? 0), y2: Number(l.y2 ?? 0) });
+          lines.push({
+            layerId,
+            netName: String(l.net ?? ''),
+            width: Number(l.lineWidth ?? l.width ?? 0),
+            x1: sx, y1: sy, x2: ex, y2: ey,
+          });
         }
       }
     } catch (e) {}
