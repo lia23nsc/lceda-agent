@@ -366,10 +366,14 @@ export async function edaProject(
 
     const proj = await ensureProject(sessionId, 'wish-eda', { cliPath: cli, reuse: true });
 
-    // 改版（fresh=false）时要**复用工程里已有的图页**，不能按写死的 boardName 去找——
-    // 那个名字通常不存在，ensureBoard 会尝试新建，而 createSchematic 在某些状态下会静默失败。
+    // 无论 fresh 与否，都优先复用**已有 PCB 关联**的那个原理图的首页。
+    //
+    // 为什么 fresh 也要复用：实测 fresh 若走 ensureBoard 新建图页，新页属于
+    // 一个**没有 PCB** 的原理图（BoardWish 攒了 12 页），于是 eda_pcb_sync
+    // 找不到关联、导入 0 个元件。而复用有关联的原理图首页 + 随后清空，
+    // 既保证画布干净，又保证 PCB 能同步。
     let board: Awaited<ReturnType<typeof ensureBoard>> | null = null;
-    if (input.fresh !== true) {
+    {
       const existing = await invoke<{
         ok: boolean;
         schematicUuid?: string;

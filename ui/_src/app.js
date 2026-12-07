@@ -772,6 +772,318 @@
   }
 
   /* ============================================================
+     审查 · A 路径实跑（review / pcb / shots）
+     —— 契约：ui/DATA-CONTRACT-v2.md
+     —— 三条硬规则：① mustFix 与 blocked 视觉分区；② skipped 必须显式列出；
+        ③ 没有数据就整块隐藏，不画空框。
+     ============================================================ */
+  var AREA_CN = { sch: '原理图', pcb: 'PCB', dfm: 'DFM' };
+  var CHECK_TTL = {
+    erc: ['ERC', '电气规则检查'],
+    pcbDrc: ['PCB DRC', '布局规则检查'],
+    dfm: ['DFM', '可制造性检查']
+  };
+  var SEV_CN = { error: 'ERROR', warning: 'WARN', info: 'INFO' };
+
+  function areaCn(a) { return (a == null || a === '') ? '—' : (AREA_CN[a] || String(a)); }
+  function sevCn(s) { return SEV_CN[s] || String(s == null ? '' : s).toUpperCase(); }
+
+  function fmtBytes(b) {
+    var n = Number(b);
+    if (b == null || isNaN(n)) return '—';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+
+  function reviewObj() { return (D.review && typeof D.review === 'object') ? D.review : null; }
+  function pcbObj() { return (D.pcb && typeof D.pcb === 'object') ? D.pcb : null; }
+  /* 只有拿到内联 data URI 的截图才算可渲染；只有路径的条目不上屏（保持零外链） */
+  function shotList() {
+    return arr(D.shots).filter(function (s) { return s && typeof s.dataUri === 'string' && s.dataUri; });
+  }
+  function hasV2() { return !!(reviewObj() || pcbObj() || shotList().length); }
+
+  function verdictOf(rv) {
+    var v = String((rv && rv.verdict) || '').toLowerCase();
+    var tone = (v === 'pass' || v === 'warn' || v === 'fail') ? v : 'info';
+    var cn = { pass: '本次实跑全部检查通过', warn: '有需要处理的项', fail: '存在未通过项', info: '本次实跑没有给出结论' }[tone];
+    return { v: v || '—', tone: tone, cn: cn };
+  }
+
+  /* 出现的检查块（全部由数据决定，缺哪个就不渲染哪个） */
+  function checkKeys(rv) {
+    var out = [];
+    if (!rv) return out;
+    if (rv.schematic && rv.schematic.erc) out.push('erc');
+    if (rv.pcbDrc) out.push('pcbDrc');
+    if (rv.dfm) out.push('dfm');
+    return out;
+  }
+
+  function issueRows(issues) {
+    var list = arr(issues);
+    if (!list.length) return '<div class="zone-empty">无 issue（该块没有报出问题）</div>';
+    return list.map(function (it) {
+      var sev = it.severity || 'info';
+      return '<div class="diag ' + esc(sev) + '" data-issue="' + esc(it.code) + '">' +
+        '<div class="diag-hd">' +
+          '<span class="diag-code">' + esc(it.code) + '</span>' +
+          '<span class="diag-sev">' + esc(sevCn(sev)) + '</span>' +
+          (it.area ? '<span class="loc"><b>area</b> ' + esc(it.area) + '</span>' : '') +
+        '</div>' +
+        '<div class="diag-msg">' + esc(it.message) + '</div>' +
+        (it.fixHint ? '<div class="diag-fix"><span class="arw">FIX →</span><span>' + esc(it.fixHint) + '</span></div>' : '') +
+        '</div>';
+    }).join('');
+  }
+
+  /* skipped = 没检查，不等于通过：永远显式列出，空也要说清"没跳过" */
+  function skippedBox(skipped) {
+    var list = arr(skipped);
+    return '<div class="skipped">' +
+      '<div class="sk-hd"><span class="sk-tag">未检查</span>' +
+        '<span class="sk-note">跳过 ≠ 通过 · 下列项目这次没有跑</span></div>' +
+      (list.length
+        ? '<ul>' + list.map(function (s) {
+            return '<li data-skipped="' + esc(s) + '"><span class="sk-dash">—</span><span>' + esc(s) + '</span></li>';
+          }).join('') + '</ul>'
+        : '<div class="sk-none">本次没有任何检查项被跳过</div>') +
+      '</div>';
+  }
+
+  function checkedBox(checked) {
+    var list = arr(checked);
+    if (!list.length) return '';
+    return '<div class="checked"><span class="ck-hd">已检查</span>' +
+      list.map(function (c) {
+        return '<span class="ck" data-checked="' + esc(c) + '">' + esc(c) + '</span>';
+      }).join('') + '</div>';
+  }
+
+  function schExtra(sch) {
+    if (!sch) return '';
+    var cells = [
+      ['器件', pick(sch, 'components', '—'), 'pcs'],
+      ['网络', pick(sch, 'nets', '—'), 'net'],
+      ['引脚', pick(sch, 'pins', '—'), 'pin']
+    ].map(function (x) {
+      return '<div><div class="sk">' + esc(x[0]) + '</div><div class="sv">' + esc(x[1]) +
+        '<span class="su">' + esc(x[2]) + '</span></div></div>';
+    }).join('');
+    var single = arr(sch.singlePinNets);
+    return '<div class="chk-extra">' +
+      '<div class="specgrid">' + cells + '</div>' +
+      '<div class="pinrow"><span class="pr-hd">单引脚网络</span>' +
+        (single.length
+          ? single.map(function (n) { return '<span class="loc warn" data-single-pin="' + esc(n) + '">' + esc(n) + '</span>'; }).join('')
+          : '<span class="dim">无</span>') +
+      '</div></div>';
+  }
+
+  function checkBlock(id, data, extra) {
+    var d = data || {};
+    var ttl = CHECK_TTL[id] || [id, ''];
+    var issues = arr(d.issues);
+    var skipped = arr(d.skipped);
+    var errs = d.errors != null ? Number(d.errors) : issues.filter(function (x) { return x.severity === 'error'; }).length;
+    var warns = d.warnings != null ? Number(d.warnings) : issues.filter(function (x) { return x.severity === 'warning'; }).length;
+    var tone = errs ? 'fail' : (warns ? 'warn' : (skipped.length ? 'info' : 'pass'));
+    return '<div class="panel chk" data-check="' + esc(id) + '">' +
+      '<div class="chk-hd">' +
+        '<span class="chk-bar s-' + tone + '"></span>' +
+        '<span class="chk-ttl">' + esc(ttl[0]) + '</span>' +
+        '<span class="chk-sub">' + esc(ttl[1]) + '</span>' +
+        '<span class="chk-r">' +
+          chip(errs + ' error', errs ? 'fail' : 'soft') +
+          chip(warns + ' warning', warns ? 'warn' : 'soft') +
+          chip(issues.length + ' issue', issues.length ? 'info' : 'soft') +
+          (skipped.length ? chip(skipped.length + ' 未检查', 'info') : '') +
+        '</span>' +
+      '</div>' +
+      (extra || '') +
+      '<div class="chk-body">' +
+        '<div class="chk-col">' + issueRows(issues) + '</div>' +
+        '<div class="chk-col side">' + checkedBox(d.checked) + skippedBox(skipped) + '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function zoneShell(kind, title, hint, count, body) {
+    return '<div class="panel zone zone-' + kind + '" data-zone="' + kind + '">' +
+      '<div class="zone-hd">' +
+        '<span class="zh-dot"></span>' +
+        '<span class="zh-ttl">' + esc(title) + '</span>' +
+        '<span class="zh-n">' + count + '</span>' +
+        '<span class="zh-hint">' + esc(hint) + '</span>' +
+      '</div>' +
+      '<div class="zone-bd">' + body + '</div>' +
+    '</div>';
+  }
+
+  function mustFixBody(list) {
+    if (!list.length) return '<div class="zone-empty">本次运行的 mustFix 为空 · 没有可修问题</div>';
+    return list.map(function (it) {
+      return '<div class="fix" data-mustfix="' + esc(it.code) + '">' +
+        '<div class="fix-hd">' +
+          '<span class="area">' + esc(areaCn(it.area)) + '</span>' +
+          '<span class="fix-code">' + esc(it.code) + '</span>' +
+        '</div>' +
+        '<div class="fix-msg">' + esc(it.message) + '</div>' +
+        '<div class="fix-hint"><span class="arw">FIX →</span><span>' + esc(it.fixHint == null ? '—' : it.fixHint) + '</span></div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function blockedBody(list) {
+    if (!list.length) return '<div class="zone-empty">本次运行的 blocked 为空 · 没有环境限制项</div>';
+    return list.map(function (it) {
+      return '<div class="fix blk" data-blocked="' + esc(it.code) + '">' +
+        '<div class="fix-hd">' +
+          '<span class="area">' + esc(areaCn(it.area)) + '</span>' +
+          '<span class="fix-code">' + esc(it.code) + '</span>' +
+        '</div>' +
+        '<div class="fix-msg">' + esc(it.message) + '</div>' +
+        '<div class="blk-why"><span class="bw-hd">为什么改不了</span>' +
+          '<span class="bw-t">' + esc(it.reason == null ? '—' : it.reason) + '</span></div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function vcell(k, v, tone) {
+    return '<div class="vcell"><div class="k">' + esc(k) + '</div>' +
+      '<div class="v-lg' + (tone ? ' t-' + tone : '') + '">' + esc(v) + '</div></div>';
+  }
+
+  function verdictPanel(rv) {
+    var vi = verdictOf(rv);
+    var mf = arr(rv.mustFix), bl = arr(rv.blocked);
+    var meta = D.meta || {};
+    return '<div class="panel tick vcard v-' + vi.tone + '" data-verdict="' + esc(vi.v) + '">' +
+      '<div class="vbody">' +
+        '<div class="vleft">' +
+          '<div class="vtag">' + dot(vi.tone) + '<span class="vval">' + esc(stCn(vi.v)) + '</span></div>' +
+          '<div class="vcn">' + esc(vi.cn) + '</div>' +
+          '<div class="vsrc">A 路径实跑 · source ' + esc(pick(meta, 'source', '—')) +
+            ' · schema ' + esc(pick(meta, 'schema', '—')) + '</div>' +
+        '</div>' +
+        '<div class="vcells">' +
+          vcell('可修 mustFix', mf.length, mf.length ? 'warn' : 'pass') +
+          vcell('环境限制 blocked', bl.length, bl.length ? 'info' : 'pass') +
+          vcell('检查块', checkKeys(rv).length, '') +
+          vcell('备注', arr(rv.notes).length, '') +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function pcbPanel(pcb) {
+    var hasOutline = pcb.hasOutline === true;
+    var outlineCount = pick(pcb, 'outlineCount', '—');
+    var stats = [
+      ['元件', pick(pcb, 'components', '—'), 'pcs', 'components'],
+      ['焊盘', pick(pcb, 'pads', '—'), 'pad', 'pads'],
+      ['板框图元', outlineCount, 'obj', 'outlineCount'],
+      ['飞线', pick(pcb, 'ratlines', '—'), 'net', 'ratlines']
+    ].map(function (x) {
+      return '<div data-pcb-stat="' + x[3] + '"><div class="sk">' + esc(x[0]) + '</div>' +
+        '<div class="sv">' + esc(x[1]) + '<span class="su">' + esc(x[2]) + '</span></div></div>';
+    }).join('');
+    var des = arr(pcb.designators);
+    var warns = arr(pcb.warnings);
+
+    return '<div class="panel" data-pcb="' + esc(pick(pcb, 'name', '—')) + '">' +
+      '<div class="ph"><span class="ttl">PCB</span><span class="ph-sub">板级状态</span>' +
+        '<div class="ph-r">' +
+          chip(esc(pick(pcb, 'name', '—')), 'soft') +
+          chip(hasOutline ? '有板框' : '无板框', hasOutline ? 'pass' : 'fail') +
+        '</div></div>' +
+      '<div class="pb">' +
+        '<div class="specgrid" data-pcb-outline="' + (hasOutline ? '1' : '0') + '">' + stats + '</div>' +
+        (hasOutline
+          ? '<div class="okbar"><span class="ok-ic">✓</span><span>板框图元 ' + esc(outlineCount) + ' 个 · Gerber 可导出外形层</span></div>'
+          : '<div class="warnbar" data-pcb-warn="no-outline">' +
+              '<span class="wb-ic">!</span>' +
+              '<span class="wb-body"><b>Gerber 缺外形层 → 无法下单</b>' +
+                '<span>hasOutline=false · 板框图元 ' + esc(outlineCount) + ' 个。CAM 无法识别板外形，工厂不会接这批文件；' +
+                '先补板框再出制造件，否则后面所有 DRC / DFM 结论都缺一层依据。</span></span>' +
+            '</div>') +
+      '</div>' +
+      '<div class="desrow"><span class="dr-hd">位号</span>' +
+        (des.length
+          ? des.map(function (d) { return '<span class="loc" data-designator="' + esc(d) + '">' + esc(d) + '</span>'; }).join('')
+          : '<span class="dim">无</span>') +
+        (warns.length ? '<span class="dr-warn">' + warns.map(function (w) { return '<span data-pcb-warning="' + esc(w) + '">' + esc(w) + '</span>'; }).join(' · ') + '</span>' : '') +
+      '</div>' +
+    '</div>';
+  }
+
+  function shotsPanel(list) {
+    if (!list.length) return '';
+    return '<div class="panel" data-shots="' + list.length + '">' +
+      '<div class="ph"><span class="ttl">SHOTS</span><span class="ph-sub">实跑截图</span>' +
+        '<div class="ph-r">' + chip(list.length + ' 张', 'soft') + chip('内联 data URI', 'soft') + '</div></div>' +
+      '<div class="pb flush"><div class="shots">' +
+        list.map(function (s, i) {
+          var kind = s.kind || ('shot' + (i + 1));
+          return '<figure class="shot" data-shot="' + esc(kind) + '">' +
+            '<div class="shot-fr"><img src="' + esc(s.dataUri) + '" alt="' + esc(kind + ' 截图') + '"></div>' +
+            '<figcaption><span class="sn-k">' + esc(kind) + '</span>' +
+              '<span class="sn-p">' + esc(pick(s, 'path', '—')) + '</span>' +
+              (s.bytes != null ? '<span class="sn-b">' + esc(fmtBytes(s.bytes)) + '</span>' : '') +
+            '</figcaption></figure>';
+        }).join('') +
+      '</div></div>' +
+    '</div>';
+  }
+
+  function notesPanel(notes) {
+    var list = arr(notes);
+    if (!list.length) return '';
+    return '<div class="panel">' +
+      '<div class="ph"><span class="ttl">NOTES</span><span class="ph-sub">检查口径与备注</span>' +
+        '<div class="ph-r"><span class="ph-sub">' + list.length + ' 条</span></div></div>' +
+      '<ul class="list">' + list.map(function (n, i) {
+        return '<li data-note="' + i + '"><span class="idx">N' + (i + 1) + '</span><span>' + esc(n) + '</span></li>';
+      }).join('') + '</ul>' +
+    '</div>';
+  }
+
+  function reviewView() {
+    var rv = reviewObj();
+    var pcb = pcbObj();
+    var shots = shotList();
+    var out = [];
+    var meta = D.meta || {};
+
+    if (rv) {
+      out.push(verdictPanel(rv));
+      /* 核心分区：可修 / 环境限制，两块并排但彻底分开 */
+      out.push('<div class="grid g12">' +
+        '<div class="c7">' + zoneShell('mustfix', '可修（按提示修改后重跑）',
+          '工具或模型能直接处理 · 重跑后应消失', arr(rv.mustFix).length, mustFixBody(arr(rv.mustFix))) + '</div>' +
+        '<div class="c5">' + zoneShell('blocked', '环境限制（重画无用，需换环境或人工处理）',
+          '不是画错 · 重跑不会变', arr(rv.blocked).length, blockedBody(arr(rv.blocked))) + '</div>' +
+      '</div>');
+      checkKeys(rv).forEach(function (k) {
+        if (k === 'erc') out.push(checkBlock('erc', rv.schematic.erc, schExtra(rv.schematic)));
+        else out.push(checkBlock(k, rv[k]));
+      });
+      if (arr(rv.notes).length) out.push(notesPanel(rv.notes));
+    }
+
+    if (pcb) out.push(pcbPanel(pcb));
+    if (shots.length) out.push(shotsPanel(shots));
+
+    out.push('<div class="foot"><span>review ← ' + esc(pick(meta, 'source', '—')) + '</span>' +
+      '<span class="sep">/</span><span>schema ' + esc(pick(meta, 'schema', '—')) + '</span>' +
+      '<span class="sep">/</span><span>可修与 blocked 分开计数，避免"重画能解决"的误判</span>' +
+      '<span class="sep">/</span><span>截图内联，无外链</span></div>');
+
+    return '<div class="stack">' + out.join('') + '</div>';
+  }
+
+  /* ============================================================
      路由 / 外壳
      ============================================================ */
   var NAV = [
@@ -779,15 +1091,22 @@
     { k: 'spec', code: '02', name: 'Spec' },
     { k: 'select', code: '03', name: '选型' },
     { k: 'verify', code: '04', name: '校验' },
-    { k: 'diff', code: '05', name: '改版' },
-    { k: 'artifacts', code: '06', name: '产物' }
+    { k: 'review', code: '05', name: '审查', need: 'v2' },
+    { k: 'diff', code: '06', name: '改版' },
+    { k: 'artifacts', code: '07', name: '产物' }
   ];
+
+  /* v2 字段全缺时（纯 B 路径报告）审查视图整项不出现，导航保持 6 项 */
+  function navItems() {
+    return NAV.filter(function (n) { return n.need !== 'v2' || hasV2(); });
+  }
 
   var DESCS = {
     overview: '工程标识 · 成本 · 门禁总状态',
     spec: '功能块 · 指标容差 · 假设与未决',
     select: '帕累托前沿 · 三档权衡 · 淘汰归因',
     verify: '门禁结论 · 诊断 · 修复建议',
+    review: 'A 路径实跑 · 可修 / 环境限制 · ERC/DRC/DFM · PCB 状态 · 截图',
     diff: '锁定约束 · 变更原子 · 零 diff 证明',
     artifacts: '文件清单 · 校验 · 复现命令'
   };
@@ -796,6 +1115,7 @@
     if (k === 'spec') return specView();
     if (k === 'select') return selectView();
     if (k === 'verify') return verifyView(param);
+    if (k === 'review') return reviewView();
     if (k === 'diff') return diffView();
     if (k === 'artifacts') return artifactsView();
     return overview();
@@ -823,6 +1143,13 @@
       layers.forEach(function (l) { if (l.status === 'fail') f++; });
       return { t: gv.tone, n: String(f), hint: f + ' 层未通过，共 ' + layers.length + ' 层' };
     }
+    if (k === 'review') {
+      var rv = reviewObj();
+      var n = rv ? (arr(rv.mustFix).length + arr(rv.blocked).length) : 0;
+      var vv = verdictOf(rv || {});
+      return { t: vv.tone, n: String(n), hint: '可修 ' + (rv ? arr(rv.mustFix).length : 0) +
+        ' · 环境限制 ' + (rv ? arr(rv.blocked).length : 0) + ' · verdict ' + vv.v };
+    }
     if (k === 'diff') {
       var u = pick(D.diff || {}, 'untouchedAtomCount', '—');
       return { t: Number(u) === 0 ? 'pass' : 'fail', n: String(u), hint: '未受影响原子数 ' + u };
@@ -835,8 +1162,9 @@
     var p = D.project || {}, sp = D.spec || {}, meta = D.meta || {};
     var layers = arr((D.verify || {}).layers);
     var badge = badgeFor(key);
+    var navAll = navItems();
 
-    var nav = NAV.map(function (n) {
+    var nav = navAll.map(function (n) {
       var b = badgeFor(n.k);
       return '<button class="nav-item" data-nav="' + n.k + '" title="' + esc(b.hint) + '"' + (n.k === key ? ' aria-current="page"' : '') + '>' +
         '<span class="nv-code">' + n.code + '</span>' +
@@ -848,7 +1176,7 @@
       return '<i class="s-' + esc(l.status) + '" title="' + esc(l.label + ' · ' + stCn(l.status) + ' · ' + (l.summary || '')) + '"></i>';
     }).join('');
 
-    var cur = NAV.filter(function (n) { return n.k === key; })[0] || NAV[0];
+    var cur = navAll.filter(function (n) { return n.k === key; })[0] || navAll[0];
 
     return '<aside class="rail">' +
       '<div class="brand">' +
@@ -865,7 +1193,7 @@
         '<div class="kv"><span>generated</span><span>' + esc(ts(pick(meta, 'generatedAt', ''))) + '</span></div>' +
         '<div class="kv"><span>spec</span><span>' + esc(pick(sp, 'version', '—')) + '</span></div>' +
         '<div class="src">data ← window.__WISH__</div>' +
-        '<div class="src" style="border:0;padding-top:2px;color:#3b4757">1–' + NAV.length + ' 切换视图</div>' +
+        '<div class="src" style="border:0;padding-top:2px;color:#3b4757">1–' + navAll.length + ' 切换视图</div>' +
       '</div>' +
     '</aside>' +
     '<div class="main">' +
@@ -924,7 +1252,7 @@
     var h = (typeof location !== 'undefined' ? location.hash : '') || '';
     var parts = h.replace(/^#\/?/, '').split('/');
     var key = parts[0] || 'overview';
-    if (!NAV.filter(function (n) { return n.k === key; }).length) key = 'overview';
+    if (!navItems().filter(function (n) { return n.k === key; }).length) key = 'overview';
     return { key: key, param: parts[1] || '' };
   }
 
@@ -935,7 +1263,7 @@
     root.innerHTML = shell(r.key, r.param);
     try {
       document.title = 'WISH · ' + (pick(D.project || {}, 'name', '审阅台')) + ' · '
-        + (NAV.filter(function (n) { return n.k === r.key; })[0] || NAV[0]).name;
+        + (navItems().filter(function (n) { return n.k === r.key; })[0] || navItems()[0]).name;
     } catch (e) { /* 静默 */ }
   }
 
@@ -963,9 +1291,10 @@
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     var tag = (e.target && e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') return;
+    var list = navItems();
     var idx = parseInt(e.key, 10);
-    if (idx >= 1 && idx <= NAV.length) {
-      location.hash = '#/' + NAV[idx - 1].k;
+    if (idx >= 1 && idx <= list.length) {
+      location.hash = '#/' + list[idx - 1].k;
     }
   }
 
@@ -975,8 +1304,10 @@
       shell: shell,
       views: {
         overview: overview, spec: specView, select: selectView,
-        verify: verifyView, diff: diffView, artifacts: artifactsView
+        verify: verifyView, review: reviewView, diff: diffView, artifacts: artifactsView
       },
+      nav: navItems,
+      hasV2: hasV2,
       renderView: renderView,
       route: currentRoute
     };
