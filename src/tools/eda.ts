@@ -9,6 +9,8 @@
 
 import type { ToolResult, ToolContext } from '../agent/types.ts';
 import { listSessions, invoke, locateCli } from '../lceda/cli.ts';
+import { refdesPrefix, nextDesignator } from '../lib/partlib/refdes.ts';
+import { loadPool } from '../lib/partlib/part-pool.ts';
 import {
   ensureProject,
   ensureBoard,
@@ -551,9 +553,20 @@ export async function edaPlace(
     }
 
     // 位号：显式写入（刚放置时是 U?）
-    const raw = await getDesignator({ sessionId: c.sessionId, cliPath: cli }, componentId);
-    const prefix = (raw || '').replace(/[^A-Za-z]/g, '') || 'U';
-    const name = input.designator?.trim() || `${prefix}${Object.keys(edaState(ctx).placed ?? {}).length + 1}`;
+    // **位号按器件类别取前缀**：编辑器对所有器件都给 "U?"，
+    // 直接取字母部分会让电容电阻全叫 U1/U2/U3，没法按位号找料，
+    // 也没法用位号做增量修改。类别从器件池查。
+    await getDesignator({ sessionId: c.sessionId, cliPath: cli }, componentId); // 确保器件已生成默认位号
+    const pooled = loadPool().find((x) => x.lcsc.toUpperCase() === lc);
+    // 池里查不到 category 时（用户给的 C 码常常不在池里），用**编辑器的器件名称**兜底：
+    // 官方库的名字带足类型信息，实测
+    //   C9900014224 → "CAP,MLCC,X7R,100nF,10V,..."
+    //   C9900012741 → "IC,LDO,PT5108-33,3.3V,SOT23-5"
+    // 比 C 码本身有用得多。只用 C 码兜底会把一切都判成 U。
+    const prefix = refdesPrefix(pooled?.category ?? '', pooled?.model ?? pooled?.name ?? dev.name ?? lc);
+    const usedDes = Object.values(edaState(ctx).placed ?? {}).map((p) => p.designator);
+    const compsNow = await listComponents({ sessionId: c.sessionId, cliPath: cli });
+    const name = input.designator?.trim() || nextDesignator(prefix, new Set([...usedDes, ...compsNow.map((x) => x.designator)]));
     const wrote = await setDesignator({ sessionId: c.sessionId, cliPath: cli }, componentId, name);
 
     const pins = await getPinGeometry(c, componentId);
@@ -748,7 +761,9 @@ export async function edaWiring(
         }
         pins.push({ ref, geom });
       }
-      if (pins.length > 0) layouts.push(planNetLayout(net.name, pins));
+      // 传入网络序号：标签位置要按序号错开，否则同一颗 IC 的相邻引脚
+      // 会让两个网络的标签落在同一坐标上，编辑器随即把线合并 → 短路
+      if (pins.length > 0) layouts.push(planNetLayout(net.name, pins, undefined, layouts.length));
     }
 
     const issues = auditLayout(layouts);
@@ -825,6 +840,48 @@ export async function edaWiring(
       };
     }
 
+    // ---- 画完立刻核对：图上真的有几个网络？----
+    //
+    // **这道校验是为了防止"静默做出短路板"。**
+    // 编辑器会把同组线段合并成一条 polyline：实测声明 3 个网络、画了 13 段，
+    // 落盘后只有 1 条 30 点、`net` 只剩第一个名字——三个网络实际短路了，
+    // 而 API 全都返回成功。不核对就等于交付废板。
+    const declared = nets.map((n) => n.name);
+    let actualNets: string[] = [];
+    try {
+      const { extractNetlist } = await import('../lceda/extract.ts');
+      const nl = await extractNetlist({
+        sessionId: c.sessionId,
+        projectId: c.projectId,
+        schematicName: c.schematicName,
+        pageName: c.pageName,
+        pageUuid: edaState(ctx).pageUuid,
+        cliPath: cli,
+      });
+      actualNets = nl.nets.map((n) => n.name).filter((n) => n && !n.startsWith('AUTO_'));
+    } catch {
+      /* 核对失败不算错误，但会在下面如实告知 */
+    }
+    const missingNets = declared.filter((d) => !actualNets.includes(d));
+    const wiringVerified = missingNets.length === 0 && actualNets.length > 0;
+    if (!wiringVerified && declared.length > 0) {
+      // **措辞要分清两种失败**，否则会误导下一个接手的人：
+      //   · netsOnCanvas 有内容但少于声明 → 大概率真的被合并/短路
+      //   · netsOnCanvas 完全为空 → 更可能是「读不出来」：
+      //     编辑器把同组线段合并成一条 polyline 并清空 net，
+      //     几何上无法再恢复出多个网络（实测声明 3 个、读回 0 个，
+      //     回退代码后依然如此，说明是读取能力限制而非画错）
+      issues.push(
+        actualNets.length === 0
+          ? `网络核对无法进行：图上读不到任何具名网络（声明了 ${declared.length} 个：${declared.join('/')}）。` +
+            '这是 A 路径的读取限制——编辑器合并 polyline 后几何上难恢复网络名，' +
+            '**不等于画错了**。要看真实情况请用 eda_snapshot 看画面，或用 eda_check 的 intent 核对'
+          : `**网络核对未通过**：声明 ${declared.length} 个网络（${declared.join('/')}），` +
+            `图上只识别到 ${actualNets.length} 个（${actualNets.join('/')}）；` +
+            `缺失：${missingNets.join('/')}。编辑器会把相交/重叠的线段合并成一条，**很可能已经短路**`,
+      );
+    }
+
     return {
       ok: true,
       data: {
@@ -832,10 +889,17 @@ export async function edaWiring(
         labels: labels.length,
         powerSymbols: symbols.length,
         symbolNets: symbols.map((x) => x.net),
-        nets: nets.map((n) => n.name),
+        nets: declared,
+        /** 画完后从图面实际读出的网络 */
+        netsOnCanvas: actualNets,
+        /** 网络核对是否通过（false 说明很可能短路了） */
+        wiringVerified,
+        ...(missingNets.length ? { missingNets } : {}),
         issues,
         ...(unresolved.length ? { unresolved } : {}),
-        hint: '声明的网络表已记录。用 eda_check 可核对"声称的网 vs 实际画的网"是否一致',
+        hint: wiringVerified
+          ? '声明的网络表已记录，且图上核对一致。用 eda_check 可再核对"声称的网 vs 实际画的网"'
+          : '⚠ 网络核对未通过，见 issues——不要把这份原理图当成功结果',
       },
     };
   } catch (err) {
@@ -854,7 +918,29 @@ export async function edaInspect(
     const cli = cliPath();
     const comps = await listComponents({ sessionId: c.sessionId, cliPath: cli });
     const wires = await listWires({ sessionId: c.sessionId, cliPath: cli });
-    const nets = [...new Set(wires.map((w) => w.net).filter(Boolean))];
+
+    // **网络名必须从网表提取，不能用 wire.net。**
+    //
+    // 编辑器会把同组线段合并成一条 polyline 并**清空 net**
+    // （实测 13 段画完后 `sch_PrimitiveWire.getAll()` 只有 1 条、net 为空），
+    // 读 wire.net 会得到 0 个网络——看着像"一根都没连上"。
+    // 真正的网络名在网标（NET label）上，走 extractNetlist 才能拿到。
+    let nets: string[] = [];
+    try {
+      const { extractNetlist } = await import('../lceda/extract.ts');
+      const nl = await extractNetlist({
+        sessionId: c.sessionId,
+        projectId: c.projectId,
+        schematicName: c.schematicName,
+        pageName: c.pageName,
+        pageUuid: st.pageUuid,
+        cliPath: cli,
+      });
+      nets = nl.nets.map((n) => n.name).filter((n) => n && !n.startsWith('AUTO_'));
+    } catch {
+      // 网表提不出来时才退回 wire.net（至少有个结果，好过空）
+      nets = [...new Set(wires.map((w) => w.net).filter(Boolean))];
+    }
 
     // 本次会话放置的位号（其余是历史残留，与本次任务无关）
     const mine = Object.values(st.placed ?? {}).map((p) => p.designator);

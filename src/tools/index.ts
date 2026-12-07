@@ -34,6 +34,7 @@ import { select, type PartCandidate, type SlotRequirement } from '../kernel/sele
 import { validateSpec, type ProductSpec } from '../ir/spec.ts';
 import { fetchPartSource } from '../lib/partlib/build.ts';
 import { loadPool } from '../lib/partlib/part-pool.ts';
+import { refdesPrefix } from '../lib/partlib/refdes.ts';
 import { emitSymbolFromShape } from '../lib/shape/symbol.ts';
 import { emitFootprintFromShape } from '../lib/shape/footprint.ts';
 import { emitDevice } from '../lib/shape/device.ts';
@@ -69,29 +70,6 @@ const RES: SymbolDef = {
     { number: '2', name: '2', type: 'PASSIVE', x: 3.81, y: 0, modelRotation: 0 },
   ],
 };
-
-/** 位号前缀：按器件类别取标准前缀（R/C/D/Q/Y/U），未知才用型号首字母 */
-function refdesPrefix(category: string, modelOrTitle: string): string {
-  const cat = category.toLowerCase();
-  if (cat === 'resistor') return 'R';
-  if (cat === 'capacitor') return 'C';
-  if (cat === 'led' || cat === 'diode') return 'D';
-  if (cat === 'bjt' || cat === 'mosfet') return 'Q';
-  if (cat === 'crystal' || cat === 'oscillator') return 'Y';
-  if (cat === 'inductor') return 'L';
-  if (cat === 'connector' || cat === 'usb') return 'J';
-  if (cat === 'switch') return 'SW';
-  if (cat === 'ldo' || cat === 'dcdc' || cat === 'mcu' || cat === 'ic') return 'U';
-  // 池里查不到类别时（比如立创自编码器件 C99000xxxxx），按型号/标题关键词兜底，
-  // 直接取首字母会得到 I1/C1 这种不规范的位号
-  const t = (modelOrTitle ?? '').toUpperCase();
-  if (/LDO|REGULATOR|CONVERTER|MCU|CHIP|SENSOR|DRIVER|AMPLIFIER|OPAMP|LOGIC/.test(t)) return 'U';
-  if (/CONN|HEADER|USB|SOCKET|TERMINAL/.test(t)) return 'J';
-  if (/CRYSTAL|OSCILLATOR|XTAL/.test(t)) return 'Y';
-  if (/INDUCTOR|FERRITE/.test(t)) return 'L';
-  const m = (modelOrTitle ?? '').match(/^[A-Za-z]+/);
-  return (m?.[0]?.slice(0, 1) ?? 'U').toUpperCase();
-}
 
 function outDir(ctx: ToolContext): string {
   const dir = join(ctx.session.state.projectDir, 'build');

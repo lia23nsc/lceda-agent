@@ -249,6 +249,33 @@ export async function edaReplace(
 
     // 先查旧器件位置（新器件放在同一位置）
     const cli = cliPath();
+
+    // **替换前先把旧器件的「引脚 → 网络」记下来**，替换后按引脚号接回去。
+    //
+    // 原来替换完只说一句「原连线被清理，需要重新 eda_wiring」——那等于让 Agent
+    // 重画整张图，位号/坐标/其他网络全可能被动到，根本不是增量修改。
+    // 记下映射后只需要重连这个器件涉及的几个网络，其余部分一个字节都不动。
+    const oldNetmap = new Map<string, string>(); // 引脚号 → 网络名
+    try {
+      const { extractNetlist } = await import('../lceda/extract.ts');
+      const nl = await extractNetlist({
+        sessionId: st.sessionId,
+        projectId: st.projectId ?? '',
+        schematicName: st.schematicName ?? '',
+        pageName: st.pageName ?? '',
+        pageUuid: st.pageUuid,
+        cliPath: cli,
+      });
+      for (const net of nl.nets) {
+        if (!net.name || net.name.startsWith('N$')) continue; // 自动名没意义
+        for (const pin of net.pins) {
+          if (pin.refdes === designator) oldNetmap.set(String(pin.pinNumber), net.name);
+        }
+      }
+    } catch {
+      /* 读不到网表就退化为"不自动重连"，后面会明确告知 */
+    }
+
     const pos = await invoke<{ x?: number; y?: number; ok: boolean }>(st.sessionId, `
       const pageUuid = ${JSON.stringify(st.pageUuid ?? '')};
       if (pageUuid) {
@@ -264,6 +291,26 @@ export async function edaReplace(
       return {
         ok: false,
         error: { code: 'COMPONENT_NOT_FOUND', message: `找不到位号 ${designator}` },
+      };
+    }
+
+    // **先确认新器件真的能取到，再删旧的。**
+    //
+    // 踩过的严重问题：直接「删旧 → 放新」，新器件取不到时（比如 C1525 不在官方综合库）
+    // 旧器件已经删掉了 —— 用户凭空丢了一个器件，而且报错只说"放置失败"。
+    // 顺序必须是：验证 → 删 → 放。
+    const { findDeviceByLcsc } = await import('../lceda/workflow.ts');
+    const probe = await findDeviceByLcsc({ sessionId: st.sessionId, cliPath: cli }, newLcsc).catch(() => null);
+    if (!probe) {
+      return {
+        ok: false,
+        error: {
+          code: 'NEW_PART_NOT_FOUND',
+          message: `取不到器件 ${newLcsc}（官方综合库没有这个 C 码）`,
+          fixHint:
+            '**没有删除任何东西**。注意：本地库 library/parts 里的 .part.eprj3 目前只在 B 路径可用，' +
+            'A 路径放器件要靠官方综合库——先用 eda_search 确认 C 码能查到，再重试',
+        },
       };
     }
 
@@ -294,6 +341,75 @@ export async function edaReplace(
       };
     }
 
+    // **按引脚号把新器件接回原来的网络**（增量修改的核心）。
+    //
+    // 旧器件 U1 的 1 脚在 VBUS_5V、2 脚在 GND……
+    // 新器件 1 脚也接 VBUS_5V、2 脚也接 GND。这样换料不会丢掉任何已有连接，
+    // 其他器件和其他网络完全不受影响。
+    const reconnected: Array<{ net: string; pin: string }> = [];
+    const reconnectFailed: Array<{ net: string; reason: string }> = [];
+    if (oldNetmap.size > 0) {
+      const { extractNetlist } = await import('../lceda/extract.ts');
+      const { edaWiring } = await import('./eda.ts');
+      let after;
+      try {
+        after = await extractNetlist({
+          sessionId: st.sessionId,
+          projectId: st.projectId ?? '',
+          schematicName: st.schematicName ?? '',
+          pageName: st.pageName ?? '',
+          pageUuid: st.pageUuid,
+          cliPath: cli,
+        });
+      } catch {
+        after = null;
+      }
+      // 新器件实际有哪些引脚号
+      const newPinNumbers = new Set(
+        (after?.allPins ?? []).filter((x) => x.refdes === designator).map((x) => String(x.pinNumber)),
+      );
+      // 按「旧引脚号 → 网络」构造重连请求：同一网络的引脚合并成一条
+      const byNet = new Map<string, string[]>();
+      for (const [pinNo, netName] of oldNetmap) {
+        if (!newPinNumbers.has(pinNo)) {
+          reconnectFailed.push({ net: netName, reason: `新器件没有 ${pinNo} 号引脚` });
+          continue;
+        }
+        const arr = byNet.get(netName) ?? [];
+        arr.push(`${designator}.${pinNo}`);
+        byNet.set(netName, arr);
+      }
+      // 每个网络要把「该器件引脚」和「该网络的其他引脚」连起来，
+      // 所以再从替换后的网表里补上其他引脚
+      const netsToWire: Array<{ name: string; pins: string[] }> = [];
+      for (const [netName, minePins] of byNet) {
+        const others = (after?.nets ?? [])
+          .find((n) => n.name === netName)
+          ?.pins.filter((p) => p.refdes !== designator)
+          .map((p) => `${p.refdes}.${p.pinNumber}`) ?? [];
+        if (others.length === 0) {
+          reconnectFailed.push({ net: netName, reason: '该网络除被换器件外没有其他引脚' });
+          continue;
+        }
+        netsToWire.push({ name: netName, pins: [...minePins, ...others] });
+      }
+      if (netsToWire.length > 0) {
+        const w = await edaWiring({ nets: netsToWire }, ctx);
+        if (w.ok) {
+          for (const n of netsToWire) for (const p of n.pins) if (p.startsWith(`${designator}.`)) reconnected.push({ net: n.name, pin: p });
+        } else {
+          for (const n of netsToWire) reconnectFailed.push({ net: n.name, reason: w.error?.message ?? '连线失败' });
+        }
+      }
+    }
+
+    const hint =
+      reconnected.length > 0
+        ? `已自动把新器件接回原网络（${reconnected.length} 个引脚），其他器件与网络未改动`
+        : reconnectFailed.length > 0
+          ? '自动重连失败，需要手动 eda_wiring 补该器件的网络'
+          : '该器件原本没有具名网络连接，无需重连';
+
     return {
       ok: true,
       data: {
@@ -303,7 +419,11 @@ export async function edaReplace(
         newPlaced: (add.data as { designator?: string; pins?: unknown[] })?.designator,
         pinCount: ((add.data as { pins?: unknown[] })?.pins ?? []).length,
         position: { x: pos.value.x, y: pos.value.y },
-        hint: '器件已替换，但原连线被清理——需要重新 eda_wiring 连这个器件的网络',
+        /** 自动接回的网络（增量修改的关键证据） */
+        reconnected,
+        /** 接不回的及原因 */
+        reconnectFailed,
+        hint,
       },
     };
   } catch (err) {

@@ -170,16 +170,40 @@ export async function extractNetlist(
   for (const w of v.wires) {
     const line = w.line ?? [];
     if (line.length < 4) continue;
-    const ends: Array<[number, number]> = [
-      [Number(line[0]), Number(line[1])],
-      [Number(line[line.length - 2]), Number(line[line.length - 1])],
-    ];
+    // **必须遍历 polyline 的所有顶点，不能只取首尾。**
+    //
+    // 编辑器会把共线/同组的线段**合并成一条 polyline**：实测 13 段线合并后
+    // 只剩 1 条、18 个点。只取首尾两个端点的话，中间挂着的引脚全部丢失，
+    // 于是 9 个引脚只认出 2 个、3 个网络只认出 1 个——增量修改根本没法判断网络。
+    const ends: Array<[number, number]> = [];
+    for (let i = 0; i + 1 < line.length; i += 2) {
+      ends.push([Number(line[i]), Number(line[i + 1])]);
+    }
+    if (ends.length < 2) continue;
     const hitPins = v.pins.filter((p) =>
       ends.some(([x, y]) => Math.abs(p.x - x) < 0.6 && Math.abs(p.y - y) < 0.6),
     );
     if (hitPins.length === 0) continue;
 
-    const name = w.net || '';
+    // **网络名优先级：wire.net → 端点上的网络标签 → 合成名**
+    //
+    // 原来只认 `w.net`，但编辑器会把共线线段**合并成一条 polyline 并清空 net**
+    // （实测 13 段线合并后 `wire.net` 全是空），于是所有网络都变成 AUTO_1/AUTO_2…
+    // 而图上明明有 3 个网络标签（VBUS_5V / VCC_3V3 / GND）。
+    // 这就导致 A 路径读出来的网表丢名字，增量修改没法判断"哪个网络"。
+    let name = w.net || '';
+    if (!name) {
+      // 标签可能贴在 wire 端点，也可能贴在引脚位置 —— 两处都找
+      const cand = [...ends, ...hitPins.map((p) => [p.x, p.y] as [number, number])];
+      for (const lb of v.labels ?? []) {
+        if (!lb.net) continue;
+        if (cand.some(([x, y]) => Math.abs(lb.x - x) < 1.2 && Math.abs(lb.y - y) < 1.2)) {
+          name = lb.net;
+          break;
+        }
+      }
+    }
+
     if (name) {
       for (const p of hitPins) {
         if (!netOfPin.has(pinKey(p.compId, p.number))) netOfPin.set(pinKey(p.compId, p.number), name);

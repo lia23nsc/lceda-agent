@@ -55,6 +55,8 @@ export function planNetLayout(
   net: string,
   pins: Array<{ ref: string; geom: PinGeometry }>,
   stubLength = STUB_LENGTH,
+  /** 该网络在本次布线里的序号，用来错开标签位置（防重叠） */
+  netIndex = 0,
 ): NetLayout {
   const empty: NetLayout = {
     net,
@@ -98,6 +100,12 @@ export function planNetLayout(
     }
   }
 
+  // **主干高度按网络序号错开**：两个网络引脚 y 相同时 trunkY 相同，
+  // 它们的主干会画在同一条水平线上、直接连成一片 —— 编辑器随即把所有线
+  // 合并成一条 polyline（实测三个网络变成 1 条 30 点、net 只剩第一个名字），
+  // 电气上就是**短路**。错开 24 单位后各走各的，靠 drops 垂线仍然接到引脚。
+  trunkY += (netIndex % 5) * 24;
+
   const xs = pins.map((p) => p.geom.x);
   const minX = Math.min(...xs);
   const maxX = Math.max(...xs);
@@ -115,13 +123,20 @@ export function planNetLayout(
 
   // 标签：只在主干左端外延，放**一个**
   // y 向上偏移，避免压在元件引脚名上（实测正对时 VBUS_5V 会盖住 VIN/CE）
-  const stub: Segment = [[minX - stubLength, trunkY], [minX, trunkY]];
+  //
+  // **引出线长度必须按网络序号错开**：两个网络的 minX/trunkY 相同时
+  // （同一颗 IC 的相邻引脚就是这种情况），引出线末端会落在完全相同的坐标上。
+  // 而电源符号（Ground/Power flag）**就锚在引出线末端** —— 实测 VBUS_5V 的标签
+  // 和 GND 的电源符号都在 (140,690)，编辑器随即把两条 wire 并成一条 28 点的
+  // polyline，三个网络实际**短路**。这是会做出废板的错误。
+  const stubLen = stubLength * (1 + (netIndex % 4) * 0.7);
+  const stub: Segment = [[minX - stubLen, trunkY], [minX, trunkY]];
   return {
     ...empty,
     trunk,
     drops,
     stub,
-    labelAt: [minX - stubLength - stubLength * 0.6, trunkY + 12],
+    labelAt: [minX - stubLen - stubLength * 0.6, trunkY + 12 + (netIndex % 4) * 16],
     labelSide: 'left',
   };
 }
