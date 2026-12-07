@@ -119,8 +119,12 @@ export async function edaPcbRoute(
             await eda.pcb_PrimitiveLine.create(net, ${layer}, x1, y1, x2, y2, ${width});
             traces++;
           } else {
-            // L 形：先水平到 (x2, y1)，再垂直到 (x2, y2)。
-            // 两段都标同一个网络，保证电气连通。
+            // L 形：先水平到 (x2, y1)，再垂直到 (x2, y2)，两段同网络保证连通。
+            //
+            // 试过"按冲突评分在两条 L 路径间择优"，但**结果更差**
+            // （DRC 违规 83 → 133）：几何快照是布线前取的，看不到本轮回话内新增的走线，
+            // 评分依据本身是过期的。要做对必须每画一段就重建几何索引并做真正的迷宫布线，
+            // 那是另一个量级的工程。这里保留最简单的实现，并如实报告交叉问题。
             if (Math.abs(x2 - x1) > 0.01) {
               await eda.pcb_PrimitiveLine.create(net, ${layer}, x1, y1, x2, y1, ${width});
               traces++;

@@ -53,6 +53,8 @@ export type PcbActionResult = {
   outlineCount: number;
   /** 按原理图网表修正了多少个焊盘网络 */
   netFixed?: number;
+  /** 本次清掉的旧走线段数 */
+  removedTraces?: number;
   /** PCB 上实际存在的网络名 */
   pcbNets?: string[];
   /** 操作耗时（毫秒） */
@@ -70,7 +72,7 @@ export type PcbActionResult = {
  * 所以这里会先检查关联再动手。
  */
 export async function edaPcbSync(
-  input: { schematicUuid?: string },
+  input: { schematicUuid?: string; resetTraces?: boolean },
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -80,6 +82,8 @@ export async function edaPcbSync(
     }
     const cli = cliPath();
     const t0 = Date.now();
+    // 默认清掉旧走线：不清会不断叠加（实测三轮 DRC 违规 83→133→198）
+    const resetTraces = input.resetTraces !== false;
 
     const r = await invoke<{
       ok: boolean;
@@ -91,6 +95,7 @@ export async function edaPcbSync(
       designators?: string[];
       outlineCount?: number;
       netFixed?: number;
+      removedTraces?: number;
       pcbNets?: string[];
       imported?: string;
     }>(st.sessionId, `
@@ -113,6 +118,22 @@ export async function edaPcbSync(
       if (!ready) return { ok: false, reason: 'PCB 文档未就绪（waitForDocumentReady 超时）' };
 
       const before = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])).length;
+
+      // 清掉上次同步/布线留下的走线。
+      // 不清的话每轮都会往上叠加：实测同一个 PCB 连跑三次 e2e，
+      // DRC 间距违规从 83 → 133 → 198 一路涨，因为旧走线一直在。
+      // 只删走线（layer≠11），保留元件与板框。
+      let removedTraces = 0;
+      if (${resetTraces}) {
+        try {
+          const oldLines = (await eda.pcb_PrimitiveLine.getAll()) || [];
+          const ids = oldLines.filter(l => Number(l.layer) !== 11).map(l => l.primitiveId);
+          if (ids.length > 0) {
+            await eda.pcb_PrimitiveLine.delete(ids);
+            removedTraces = ids.length;
+          }
+        } catch (e) {}
+      }
 
       // 3) 导入（force=true 跳过弹窗，等待完成）
       let imported = 'undefined', err = '';
@@ -186,7 +207,7 @@ export async function edaPcbSync(
         pcbUuid: board.pcb.uuid,
         before, after: comps.length,
         designators: comps.map(c => c.designator || '').filter(Boolean).slice(0, 20),
-        outlineCount, imported, netFixed, pcbNets,
+        outlineCount, imported, netFixed, pcbNets, removedTraces,
       };
     `, { cliPath: cli, timeoutMs: 180_000 });
 
@@ -217,6 +238,7 @@ export async function edaPcbSync(
         designators: v.designators ?? [],
         outlineCount: v.outlineCount ?? 0,
         netFixed: v.netFixed ?? 0,
+        ...(v.removedTraces ? { removedTraces: v.removedTraces } : {}),
         pcbNets: v.pcbNets ?? [],
         ms: Date.now() - t0,
         ...(v.spread !== undefined ? { spread: v.spread } : {}),

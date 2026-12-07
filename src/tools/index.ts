@@ -767,11 +767,13 @@ export function createRegistry(): ToolRegistry {
       type: 'object',
       properties: {
         schematicUuid: { type: 'string', description: '指定原理图 uuid，默认用当前上下文' },
+        resetTraces: { type: 'boolean', description: '先清掉 PCB 上的旧走线，默认 true（不清会不断叠加）' },
       },
     },
     idempotent: false,
     implemented: true,
-    handler: async (i: { schematicUuid?: string }, ctx: ToolContext) => edaPcbSync(i, ctx),
+    handler: async (i: { schematicUuid?: string; resetTraces?: boolean }, ctx: ToolContext) =>
+      edaPcbSync(i, ctx),
   });
 
   reg.register({

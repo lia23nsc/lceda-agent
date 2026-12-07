@@ -27,7 +27,8 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 - eda_replace(designator,newLcsc)  **换器件**（增量改版）：保留位号与坐标，但会清线
 - eda_snapshot(path?)          导出 PNG 自查布局
 - eda_pcb_sync()               **原理图 → PCB**：导入器件与网络（含封装焊盘）
-- eda_pcb_layout(timeoutMs?)   **PCB 自动布局**（阻塞到结束）
+- eda_pcb_layout(engine?,gap?)  **PCB 布局**：默认网格（保证不重叠）；engine:auto 走官方 autoLayout
+- eda_pcb_route(style?)       **PCB 布线**：按飞线画走线（官方 autoRouting 缺板框会拒绝启动）
 - eda_pcb_status()             PCB 状态：元件/焊盘/板框/飞线
 - eda_fab(formats?)            **导出制造文件**：Gerber / BOM / 贴片坐标
 

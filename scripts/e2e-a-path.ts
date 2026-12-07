@@ -127,18 +127,17 @@ check('autoLayout', layout.ok, layout.ok ? `移动 ${layout.data.movedCount} 个
 
 // ---------- 7. 布线 ----------
 console.log('\n[7] 自动布线');
+// 用飞线驱动的自研布线：官方 autoRouting 在缺板框时会拒绝启动
 const t0 = Date.now();
-const route = await invoke<{ ok: boolean; err?: string }>(sess.state.design.eda.sessionId, `
-  try { await eda.pcb_Document.autoRouting(); return { ok: true }; }
-  catch (e) { return { ok: false, err: String(e && e.message ? e.message : e).slice(0, 200) }; }
-`, { cliPath: CLI, timeoutMs: 900000 });
-const traces = await invoke<{ traces: number }>(sess.state.design.eda.sessionId, `
-  const ls = (await eda.pcb_PrimitiveLine.getAll().catch(() => [])) || [];
-  return { traces: ls.filter(l => Number(l.layer) !== 11).length };
-`, { cliPath: CLI, timeoutMs: 90000 });
-console.log(`      autoRouting 用时 ${Math.round((Date.now() - t0) / 1000)}s`);
-check('autoRouting 调用', route.value?.ok === true, route.value?.err ?? 'ok');
-check('产生走线', (traces.value?.traces ?? 0) > 0, `${traces.value?.traces ?? 0} 段走线`);
+const route = await call('eda_pcb_route', {});
+console.log(`      布线用时 ${Math.round((Date.now() - t0) / 1000)}s`);
+if (route.ok) {
+  check('飞线全部连通', route.data.ratlinesAfter === 0,
+    `${route.data.ratlinesBefore} → ${route.data.ratlinesAfter} 条飞线，${route.data.traces} 段走线`);
+  for (const w of route.data.warnings) console.log(`      · ${w}`);
+} else {
+  check('布线', false, `${route.error?.code} ${route.error?.message}`);
+}
 
 // ---------- 8. PCB 审查 ----------
 console.log('\n[8] PCB 审查（DRC + DFM）');
