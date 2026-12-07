@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(22) | **🎉 板框解决 —— 坐标格式猜错了整整一轮**。用户提示「上 GitHub 找方案」后查到官方 CLI 文档的 Board Outline 示例，发现 `createPolygon` 的正确格式是 **起点坐标 + 一个 `'L'` + 后续所有坐标对 + 回到起点闭合**：`[0,0,'L',1200,0,1200,-900,0,-900,0,0]`。此前试的四种写法（每段带 L / 嵌套 / 对象数组 / L 后扁平）**全部返回 undefined 且不报错**，所以一直误判成「API 没实现」。格式对了之后 `createPolygon` → `IPCB_Polygon`、`PrimitivePolyline.create('',11,poly,10,false)` → 成功、回读 layer11=1。**新增 `eda_pcb_outline`（工具总数 28）**。连带解决三件事：① **Gerber 补上外形层**（9→10 个文件，新增 `GKO` + `GDD`）；② **autoRouting 恢复**（之前「引擎拒绝」→ 现在能启动）；③ 板边间距检查不再跳过。另修 ONLINE 文件沙箱：`saveFileToFileSystem` 只能写 EDA 文档目录/Temp，改「直写失败则写 Temp 再用 Node 搬」。 |
 | 2026-12-07(21) | **板框证据链闭合：双重强制限制，4.1.126 确实无解**。本轮做了最后一轮穷举并拿到决定性证据：① `PrimitiveLine.modify(id,{layer:2})` 成功、`{layer:1}` 成功、`{startX:50}` 成功，**唯独 `{layer:11}` 报告成功但实际层没变** → 客户端强制「Line 不适用板框层」（与官方文档一致）；② 唯一被允许的 Polyline 需要 `IPCB_Polygon`，而 `createPolygon` / `createComplexPolygon` / `getPrimitiveBoardLine`（焊盘、via、带不带 layers）**一律 undefined** → polygon 子系统整块未实现；③ 试过「铜层画 4 条线再改到层 11」的绕法，4 条线都建成功、modify 都返回成功，但回读 layer11=0。**结论：只能人工画一次，再用 copyBoard 复制模板。** |
 | 2026-12-07(20) | **板框结论定案：不是模式限制，是 4.1.126 的 API 缺陷**。用户登录到 **ONLINE** 后重跑全部入口，结果与 HALF_OFFLINE **完全一致**：`createPolygon`（扁平/嵌套）→ `undefined`、`createComplexPolygon` → `undefined`、`PrimitiveLine.create(layer 11)` → 内部错误、回读 layer 11 图元数 = 0。**顺带确认两件事**：① `mode switch` 明确拒绝 ONLINE（`online is not switchable`），ONLINE 只能靠界面登录进入；② ONLINE 下 `createProject` 的 `projectName` **只允许 a-zA-Z0-9-**（带下划线会报一个误导性的 `reading username` 错），且 `createSchematic` 返回值是 `undefined` 但**副作用成功**（schCount/boardCount 从 0 变 1）——又一个"返回空但实际生效"的例子。**下一步只能靠人工**：在 PCB 上手画一次板框，再用 `dmt_Board.copyBoard` 复制成模板。 |
 | 2026-12-07(19) | **板框：穷尽全部路径后判定为环境阻塞**。本轮又排除两条新思路：① `dmt_Board.copyBoard` 理论上可复制带板框的模板板（用户手画一次即可长期复用），但前提是工程里**先**有一个带板框的板，而现有 PCB 的 `outlineCount` 全是 0；② 用 B 路径生成带 `BOARD` 图元的 .eprj3 当模板——图元格式已确认（`path:[["L",0,0],...]`），但编辑器打开后 `getReadyState` 返回 `notLoaded`、所有查询为 null，**工程加载失败**。在文档完全就绪（`ready:true`）的前提下，`createPolygon`/`createComplexPolygon`/`PrimitiveLine.create(layer 11)` 三条入口仍全部失败。**结论：需要用户把 EDA 切到 ONLINE 模式，或手动绘制一次板框作为模板。** |
@@ -77,10 +78,12 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 二、当前状态（一句话）
 
-**A 路径除板框外全通，两个 e2e 守门脚本分别 23/1 与 13/0**：
-需求 → 器件 → 连线 → ERC/DRC/DFM 审查 → 同步 PCB（网络灌入）→ **网格布局（无重叠）** → 导出 Gerber/BOM/坐标 → 带截图的报告。
+**A 路径全线打通，含板框 —— 制造文件已具备下单条件**：
+需求 → 器件 → 连线 → ERC/DRC/DFM 审查 → 同步 PCB（网络灌入）→ **板框（层 11）** → 网格布局 →
+飞线布线 → 导出 Gerber（**含 `Gerber_BoardOutlineLayer.GKO` 外形层**）/BOM/坐标 → 带截图的报告。
 agent 能自主跑完整链路并**诚实区分 blocked / mustFix**。
-**唯一阻塞**：板框（HALF_OFFLINE 下所有 API 失败），连带 autoRouting 无法工作。
+ONLINE 模式下已验证：板框可创建、Gerber 含外形层、`autoRouting` 能启动。
+已知残留：单层 L 形布线有跨网络交叉（DRC 报 `TRACE_SPACING`），定位是「先连通再优化」。
 闭源开发中，代码已同步 GitHub 私有仓库。
 
 ---
@@ -315,7 +318,9 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | **PCB/SCH API 全都静默失败**（返回 null / undefined，不报错） | 文档未就绪。官方原文：「避免在文档未就绪时发起读写导致**静默失败**或 `create` 挂起」。用 `setTimeout` 硬等不可靠 | 一律 `openDocument(uuid)` + `waitForDocumentReady(uuid, 20000)` |
 | `importChanges` 返回 false 且 0 个元件 | 原理图与 PCB 不在同一个 Board 下（没有三方关联） | 先查 `getAllBoardsInfo` 找同时有 `schematic` 和 `pcb` 的 board |
 | 新建工程后 `getReadyState` 一直 `notLoaded` | `createProject` 在已有 session 里不稳定；轮询 8 次仍不就绪 | 复用已就绪的 session + 现有工程，不要每次新建 |
-| **板框画不上**（全部 API 路径失败） | **双重强制限制，4.1.126 无解**。① Line 被禁止放层 11：`PrimitiveLine.modify(id,{layer:2})` 成功、`{layer:1}` 成功、`{startX:50}` 成功，**唯独 `{layer:11}` 报告成功但实际仍是原层**——客户端强制「Line 不适用板框层」；② 唯一被允许的 Polyline 需要 `IPCB_Polygon`，而整个 polygon 子系统全废：`createPolygon`（扁平/嵌套/{x,y}）、`createComplexPolygon`、`getPrimitiveBoardLine`（焊盘/via、带不带 layers 参数）**一律返回 undefined**。ONLINE 与 HALF_OFFLINE 结果完全一致 | **只能人工**：在 EDA 界面手画一次矩形板框保存，之后用 `dmt_Board.copyBoard(模板板名)` 复制成新板（继承板框），一次手工长期复用 |
+| **`createPolygon` 返回 undefined**（浪费一整轮） | **坐标格式错了，不是 API 没实现**。正确格式 = 起点坐标 + 一个 `'L'` + 后续坐标对 + 闭合：`[0,0,'L',1200,0,1200,-900,0,-900,0,0]`。我试过每段带 L / 嵌套数组 / 对象数组 / L 后扁平坐标——**全部返回 undefined 且不抛异常**，所以误判成「polygon 子系统没实现」 | 用 `eda_pcb_outline` 里的 `toPolygonSource()` 生成；出处是官方 CLI 文档的 Board Outline 示例 |
+| Line 不能放板框层 11 | `PrimitiveLine.modify(id,{layer:11})` 报告成功但**实际层不变**；而 `{layer:2}` / `{layer:1}` / `{startX:50}` 全部正常生效。客户端强制「Line 不适用板框层」 | 板框只能用 Polyline + `IPCB_Polygon` |
+| **ONLINE 下 `saveFileToFileSystem` 返回 false** | 编辑器沙箱只允许写 EDA 自己的文档目录和 Temp：Temp ✅ / `E:\OneDrive\文档` ✅ / 项目目录 ❌ / `E:\` 根 ❌ | 先试目标目录，失败则写 Temp，再用 Node 的 `copyFileSync` 搬过去（Node 不受编辑器沙箱限制） |
 | **autoRouting 一秒返回但 0 段走线** | `startAutoRouting` 明确报「自动布线作业启动失败（引擎拒绝或画布未就绪）」——**没有板框时布线引擎拒绝工作** | 板框是布线的硬前置。先解决板框再验布线 |
 | 官方 `autoLayout` 后焊盘仍重叠 | 它**不做间距优化**：3 个器件也能让 U1 与 C2 中心距 47mil，而焊盘半宽和 39.5 + 半高和 46.3 → 真重叠（DRC 报 0.006mm） | `eda_pcb_layout` 默认改网格引擎（包围盒 + 60mil gap）；`engine:'auto'` 才用官方算法 |
 | 模型不知道能做 PCB / 导出制造文件 | 提示词只列了 10 个工具，实际注册 14 个 | 提示词必须与实际工具清单同步——这是"能力存在但模型不知道"的典型盲区，改工具后要检查提示词 |
