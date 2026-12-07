@@ -1,0 +1,216 @@
+/**
+ * PCB 板框：在层 11 上画闭合外形。
+ *
+ * **关键：坐标数组的格式很容易搞错。**
+ * `pcb_MathPolygon.createPolygon` 要的不是"每段都带 L"，而是
+ * **起点坐标 + 一个 'L' + 后续所有坐标对 + 回到起点闭合**：
+ *
+ * ```js
+ * // ✅ 正确（官方 CLI 文档示例）
+ * [0, 0, 'L', 1200, 0, 1200, -900, 0, -900, 0, 0]
+ * //  起点(0,0)  然后 'L' 表示后续走直线，逐点 (1200,0) (1200,-900) (0,-900) 回到 (0,0)
+ *
+ * // ❌ 错误（我试过的，全部返回 undefined）
+ * ['L', 0, 0, 'L', 1200, 0, ...]        // 每段都带 L
+ * [[‘L’,0,0],[‘L’,1200,0], ...]         // 嵌套数组
+ * [{x:0,y:0},{x:1200,y:0}, ...]         // 对象数组
+ * ```
+ *
+ * 格式对了之后 `createPolygon` 正常返回 `IPCB_Polygon`，
+ * 再交给 `PrimitivePolyline.create('', 11, poly, width, false)` 就落到板框层。
+ *
+ * 层 11 = BOARD_OUTLINE。**Line 不能放在层 11**（官方强制：
+ * `PrimitiveLine.modify({layer:11})` 会静默不生效），只能用 Polyline。
+ */
+
+import type { ToolContext, ToolResult } from '../agent/types.ts';
+import { invoke, locateCli } from '../lceda/cli.ts';
+
+type EdaState = { sessionId?: string };
+
+function edaState(ctx: ToolContext): EdaState {
+  const d = (ctx.session.state.design as { eda?: EdaState } | null) ?? {};
+  return d.eda ?? {};
+}
+
+function cliPath(): string {
+  const found = locateCli();
+  if (!found.path) throw new Error(found.error ?? '找不到嘉立创EDA CLI');
+  return found.path;
+}
+
+/**
+ * 把顶点列表转成 createPolygon 要的扁平数组。
+ * 输入 `[[0,0],[1200,0],[1200,-900],[0,-900]]` → `[0,0,'L',1200,0,1200,-900,0,-900,0,0]`
+ */
+export function toPolygonSource(points: Array<[number, number]>): number[] {
+  if (points.length < 3) throw new Error('板框至少需要 3 个顶点');
+  const [x0, y0] = points[0]!;
+  const out: number[] = [x0, y0, 'L' as unknown as number];
+  // 跳过起点，依次放其余顶点
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = points[i]!;
+    out.push(x, y);
+  }
+  // 闭合回起点
+  out.push(x0, y0);
+  return out;
+}
+
+/** 矩形四角（顺时针，起点在左下） */
+export function rectPoints(w: number, h: number, x0 = 0, y0 = 0): Array<[number, number]> {
+  return [
+    [x0, y0],
+    [x0 + w, y0],
+    [x0 + w, y0 - h],
+    [x0, y0 - h],
+  ];
+}
+
+/** 圆角矩形（用 arc 近似成多点折线，够 Gerber 用） */
+export function roundedRectPoints(
+  w: number,
+  h: number,
+  r: number,
+  x0 = 0,
+  y0 = 0,
+  seg = 6,
+): Array<[number, number]> {
+  const rr = Math.max(0, Math.min(r, Math.min(w, h) / 2));
+  if (rr <= 0) return rectPoints(w, h, x0, y0);
+  const pts: Array<[number, number]> = [];
+  // 四个圆心
+  const corners: Array<{ cx: number; cy: number; a0: number }> = [
+    { cx: x0 + rr, cy: y0 - rr, a0: 180 },      // 左下
+    { cx: x0 + w - rr, cy: y0 - rr, a0: 270 },  // 右下
+    { cx: x0 + w - rr, cy: y0 - h + rr, a0: 0 },// 右上
+    { cx: x0 + rr, cy: y0 - h + rr, a0: 90 },   // 左上
+  ];
+  for (const c of corners) {
+    for (let i = 0; i <= seg; i++) {
+      const a = ((c.a0 + (90 * i) / seg) * Math.PI) / 180;
+      pts.push([c.cx + rr * Math.cos(a), c.cy + rr * Math.sin(a)]);
+    }
+  }
+  return pts;
+}
+
+export type OutlineResult = {
+  width: number;
+  height: number;
+  origin: { x: number; y: number };
+  cornerRadius: number;
+  /** 落盘后的层 11 图元数（回读确认，不只看 API 返回值） */
+  layer11Count: number;
+  polylineId: string;
+  warnings: string[];
+};
+
+/**
+ * 画矩形板框（支持圆角）。
+ *
+ * @param input.width  宽（mil）
+ * @param input.height 高（mil）
+ * @param input.x/y    左下角坐标，默认 (0, 0)
+ * @param input.cornerRadius 圆角半径（mil），默认 0
+ */
+export async function edaPcbOutline(
+  input: { width: number; height: number; x?: number; y?: number; cornerRadius?: number },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  try {
+    const st = edaState(ctx);
+    if (!st.sessionId) {
+      return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project' } };
+    }
+    const w = Number(input.width);
+    const h = Number(input.height);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      return {
+        ok: false,
+        error: { code: 'INVALID_SIZE', message: `板框尺寸不合法：${input.width}×${input.height}（要正整数 mil）` },
+      };
+    }
+    const x0 = Number(input.x ?? 0);
+    const y0 = Number(input.y ?? 0);
+    const r = Number(input.cornerRadius ?? 0);
+    const points = r > 0 ? roundedRectPoints(w, h, r, x0, y0) : rectPoints(w, h, x0, y0);
+    const source = toPolygonSource(points);
+
+    const cli = cliPath();
+    const out = await invoke<{
+      ok: boolean;
+      err?: string;
+      polySource?: string;
+      polylineId?: string;
+      layer11?: number;
+    }>(st.sessionId, `
+      const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+      const board = (boards || []).find(b => b.pcb && b.schematic) || (boards || []).find(b => b.pcb);
+      if (!board) return { ok: false, err: '没有 PCB 文档' };
+      await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
+      const ready = await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
+      if (!ready) return { ok: false, err: 'PCB 未就绪' };
+
+      const src = ${JSON.stringify(source)};
+      let poly = null;
+      try { poly = await eda.pcb_MathPolygon.createPolygon(src); }
+      catch (e) { return { ok: false, err: 'createPolygon 异常：' + String(e && e.message ? e.message : e).slice(0,150) }; }
+      if (!poly) {
+        return { ok: false, err: 'createPolygon 返回 undefined（坐标格式必须是 [x0,y0,"L",x1,y1,...]）' };
+      }
+
+      const polySource = (() => { try { return JSON.stringify(poly.getSource()); } catch (e) { return ''; } })();
+
+      let pl = null;
+      try { pl = await eda.pcb_PrimitivePolyline.create('', 11, poly, 10, false); }
+      catch (e) { return { ok: false, err: 'PrimitivePolyline.create 异常：' + String(e && e.message ? e.message : e).slice(0,150) }; }
+      if (!pl) return { ok: false, err: 'PrimitivePolyline.create 返回 undefined' };
+
+      await new Promise(r => setTimeout(r, 600));
+
+      // 回读确认：API 说成功不算，要层 11 上真的有图元
+      const all = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];
+      const on11 = all.filter(x => Number(x.layer) === 11).length;
+
+      return {
+        ok: true,
+        polySource,
+        polylineId: String(pl.primitiveId || pl),
+        layer11: on11,
+      };
+    `, { cliPath: cli, timeoutMs: 150_000 });
+
+    const v = out.value;
+    if (!out.ok || !v?.ok) {
+      return {
+        ok: false,
+        error: {
+          code: 'PCB_OUTLINE_FAILED',
+          message: v?.err ?? JSON.stringify(out.error).slice(0, 250),
+          fixHint: '检查坐标格式：必须是 [x0, y0, "L", x1, y1, x2, y2, ..., x0, y0]',
+        },
+      };
+    }
+
+    const warnings: string[] = [];
+    if ((v.layer11 ?? 0) === 0) {
+      warnings.push('API 返回成功但层 11 上没有图元——板框可能没真正落盘');
+    }
+
+    return {
+      ok: true,
+      data: {
+        width: w,
+        height: h,
+        origin: { x: x0, y: y0 },
+        cornerRadius: r,
+        layer11Count: v.layer11 ?? 0,
+        polylineId: v.polylineId ?? '',
+        warnings,
+      } satisfies OutlineResult,
+    };
+  } catch (err) {
+    return { ok: false, error: { code: 'PCB_OUTLINE_FAILED', message: (err as Error).message } };
+  }
+}

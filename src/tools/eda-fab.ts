@@ -17,6 +17,7 @@
  */
 
 import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { mkdirSync, existsSync, statSync } from 'node:fs';
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
@@ -168,6 +169,8 @@ export async function edaFab(
     const files: FabFile[] = [];
 
     const exportOne = async (kind: FabFormat): Promise<void> => {
+      // 暂存路径：ONLINE 沙箱下编辑器只能写 Temp/文档目录
+      const staging = `${tmpdir().replace(/\\/g, '/')}/wish-fab-${kind}-${Date.now()}.raw`;
       const code = `
         const dir = ${q(dirUri)};
         const out = { ok: false, err: '', apiName: '', savedPath: '' };
@@ -188,15 +191,27 @@ export async function edaFab(
           // Gerber 实测返回的 name 不带扩展名，但内容是 ZIP，必须补 .zip 否则打不开
           if (${q(kind)} === 'gerber' && !/\.zip$/i.test(name)) name = name + '.zip';
           const path = dir + '/' + name;
-          const saved = await eda.sys_FileSystem.saveFileToFileSystem(path, f, name);
-          out.ok = saved === true;
-          if (!out.ok) out.err = 'saveFileToFileSystem 返回 ' + String(saved);
-          out.apiName = name;
-          out.savedPath = path;
+          // ONLINE 模式下 saveFileToFileSystem 只能写 EDA 自己的文档目录和 Temp，
+          // 写项目目录会**静默返回 false**（实测：Temp ✅ / 文档目录 ✅ / 项目目录 ❌ / E:\ 根 ❌）。
+          // 所以先试目标目录，失败就写暂存目录，再由 Node 的 fs 搬到目标（Node 不受编辑器沙箱限制）。
+          let saved = false;
+          try { saved = (await eda.sys_FileSystem.saveFileToFileSystem(path, f, name)) === true; } catch (e) {}
+          if (saved) {
+            out.ok = true; out.apiName = name; out.savedPath = path; out.viaStaging = false;
+            return out;
+          }
+          const staging = ${q(staging)};
+          let savedStage = false;
+          try { savedStage = (await eda.sys_FileSystem.saveFileToFileSystem(staging, f, name)) === true; } catch (e) {}
+          if (savedStage) {
+            out.ok = true; out.apiName = name; out.savedPath = staging; out.viaStaging = true;
+            return out;
+          }
+          out.err = '直接写与暂存写都返回 false';
         } catch (e) { out.err = String(e && e.message ? e.message : e).slice(0, 200); }
         return out;
       `;
-      const r = await invoke<{ ok: boolean; err: string; apiName: string; savedPath: string }>(sessionId, code, {
+      const r = await invoke<{ ok: boolean; err: string; apiName: string; savedPath: string; viaStaging: boolean }>(sessionId, code, {
         cliPath: cli,
         timeoutMs: 180_000,
       });
@@ -205,7 +220,19 @@ export async function edaFab(
         warnings.push(`${kind} 导出失败：${v?.err ?? '未知错误'}`);
         return;
       }
-      const localPath = resolve(absDir, v.apiName);
+      let localPath = resolve(absDir, v.apiName);
+      // 走了暂存目录：用 Node 搬到目标位置
+      if (v.viaStaging && v.savedPath) {
+        try {
+          const { copyFileSync, rmSync } = await import('node:fs');
+          copyFileSync(v.savedPath, localPath);
+          rmSync(v.savedPath, { force: true });
+          warnings.push(`${kind}：编辑器没法直写项目目录（ONLINE 沙箱），已用 Temp 中转`);
+        } catch (err) {
+          warnings.push(`${kind} 暂存文件搬运失败：${(err as Error).message}`);
+          return;
+        }
+      }
       let bytes = 0;
       try {
         bytes = existsSync(localPath) ? statSync(localPath).size : 0;

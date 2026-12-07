@@ -21,6 +21,7 @@ import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, ed
 import { edaFab } from './eda-fab.ts';
 import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
 import { edaPcbRoute } from './eda-route.ts';
+import { edaPcbOutline } from './eda-outline.ts';
 import { edaRemove, edaReplace } from './eda-change.ts';
 import { edaReview } from './eda-review.ts';
 import { parseRecords } from '../lib/eprj3/record.ts';
@@ -793,6 +794,28 @@ export function createRegistry(): ToolRegistry {
     implemented: true,
     handler: async (i: { timeoutMs?: number; engine?: 'grid' | 'auto'; gap?: number }, ctx: ToolContext) =>
       edaPcbLayout(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_pcb_outline',
+    title: 'PCB 板框',
+    description:
+      '在板框层(11)画矩形外形，支持圆角。没有板框时 Gerber 缺外形层无法下单、autoRouting 也会拒绝启动。返回回读的层 11 图元数（不只看 API 返回值）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        width: { type: 'number', description: '宽（mil），如 800 = 20.32mm' },
+        height: { type: 'number', description: '高（mil）' },
+        x: { type: 'number', description: '左下角 X，默认 0' },
+        y: { type: 'number', description: '左下角 Y，默认 0' },
+        cornerRadius: { type: 'number', description: '圆角半径（mil），默认 0 直角' },
+      },
+      required: ['width', 'height'],
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { width: number; height: number; x?: number; y?: number; cornerRadius?: number }, ctx: ToolContext) =>
+      edaPcbOutline(i, ctx),
   });
 
   reg.register({
