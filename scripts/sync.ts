@@ -6,6 +6,11 @@
  *
  *   node scripts/sync.ts "feat: 描述这次改了什么"
  *   node scripts/sync.ts --status           只看状态不提交
+ *   node scripts/sync.ts "msg" --only src   只提交指定路径（并行协作时必备）
+ *
+ * 为什么需要 --only：默认 git add -A 会把**同时在跑的子 agent** 的改动一起扫进来，
+ * 提交边界就糊了（实测发生过两次：一次扫进 532 个浏览器 profile，
+ * 一次把子 agent 正在写的 ui/ 改动混进三个不相关的提交）。
  *   node scripts/sync.ts --message "..."    等价于第一个参数
  *
  * 设计考虑：
@@ -17,6 +22,10 @@
 import { execFileSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
+const onlyIdx = args.indexOf('--only');
+const onlyPaths = onlyIdx >= 0
+  ? args.slice(onlyIdx + 1).filter((a) => !a.startsWith('--'))
+  : [];
 const statusOnly = args.includes('--status');
 const msgIdx = args.indexOf('--message');
 const message = msgIdx >= 0 ? args[msgIdx + 1] : args.find((a) => !a.startsWith('--'));
@@ -72,7 +81,7 @@ function main(): void {
   }
 
   if (!message) {
-    console.error('\n✘ 缺少提交信息。用法：node scripts/sync.ts "feat: 做了什么"');
+    console.error('\n✘ 缺少提交信息。用法：node scripts/sync.ts "feat: 做了什么" [--only 路径...]');
     process.exitCode = 1;
     return;
   }
@@ -80,7 +89,13 @@ function main(): void {
   if (!dirty) {
     console.log('\n没有需要提交的改动。');
   } else {
-    git(['add', '-A']);
+    if (onlyPaths.length > 0) {
+      // 只暂存指定路径：并行协作时避免把别人的改动扫进来
+      git(['add', '--', ...onlyPaths]);
+      console.log(`\n只提交指定路径：${onlyPaths.join(', ')}`);
+    } else {
+      git(['add', '-A']);
+    }
 
     // 暂存之后、提交之前剔除**新增**的临时脚本（`scripts/_xxx`）。
     // 注意：只拦新增（A），删除（D）必须放行——否则清理临时文件的提交永远进不来。
@@ -107,7 +122,7 @@ function main(): void {
       process.exitCode = 1;
       return;
     }
-    console.log(`\n✔ 已提交：${message}`);
+    console.log(`\n✔ 已提交：${message}${onlyPaths.length > 0 ? `（范围：${onlyPaths.join(', ')}）` : ''}`);
   }
 
   // 先 rebase 再推，减少无谓 merge
