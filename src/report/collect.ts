@@ -36,7 +36,7 @@ function edaState(ctx: ToolContext): EdaState {
 
 /** 报告结构（v2） */
 export type WishReportV2 = {
-  meta: { schema: string; generatedAt: string; reproduce: string; source: string };
+  meta: { schema: string; generatedAt: string; reproduce: string; source: string; warnings?: string[] };
   project: Record<string, unknown>;
   spec: Record<string, unknown>;
   select: unknown[];
@@ -46,7 +46,7 @@ export type WishReportV2 = {
   artifacts: Array<{ name: string; kind: string; sizeKb: number; sha256: string; verified: boolean }>;
   review?: Record<string, unknown>;
   pcb?: Record<string, unknown>;
-  shots?: Array<{ kind: string; path: string; bytes: number; dataUri: string }>;
+  shots?: Array<{ kind: string; path: string; bytes: number; dataUri: string; width?: number; height?: number }>;
 };
 
 /** 把本地文件转成 dataUri（内联，保证报告零外链） */
@@ -64,6 +64,19 @@ function toDataUri(path: string): string | null {
     return null;
   } catch {
     return null;
+  }
+}
+
+/** 读 PNG 的宽高（IHDR 前 24 字节，不需要解码整图） */
+function pngSize(path: string): { width?: number; height?: number } {
+  try {
+    const buf = readFileSync(path);
+    if (buf.length < 24) return {};
+    if (!(buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)) return {};
+    // IHDR: 8 字节签名 + 4 长度 + 4 类型，之后 width/height 各 4 字节大端
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  } catch {
+    return {};
   }
 }
 
@@ -117,14 +130,42 @@ export async function collectReportData(
   };
 
   // ---- review：优先用传入的结果，否则现场跑 ----
-  // 注意字段对齐：eda_review 里 PCB 的 DRC 结果放在 `pcb.drc`，
-  // 但契约（ui/DATA-CONTRACT-v2.md）把它平铺成 `pcbDrc`，前端按契约渲染。
+  // 字段对齐（见 ui/DATA-CONTRACT-v2.md v2.1）：
+  //  · eda_review 里 PCB 的 DRC 在 `pcb.drc`，契约平铺成 `pcbDrc`
+  //  · `mustFix` 是各块 issues 的聚合视图，每条带 `ref` 指回来源，前端据此去重
+  //  · `dfm.checked` 从 string[] 升级为 [{key, ok}]
   const normalizeReview = (raw: Record<string, unknown>): Record<string, unknown> => {
     const out: Record<string, unknown> = { ...raw };
     const pcbPart = raw.pcb as { drc?: Record<string, unknown>; skipped?: string[] } | undefined;
     if (pcbPart?.drc) {
       out.pcbDrc = { ...pcbPart.drc, ...(pcbPart.skipped ? { skipped: pcbPart.skipped } : {}) };
       delete out.pcb;
+    }
+
+    // mustFix 加 ref：pcb#DRC_CLEARANCE@0 形式，便于前端在 issues 里找到同一条
+    const mustFix = Array.isArray(raw.mustFix) ? (raw.mustFix as Array<Record<string, unknown>>) : [];
+    out.mustFix = mustFix.map((m) => {
+      const area = String(m.area ?? 'sch');
+      const block = area === 'sch' ? 'schematic.erc' : area === 'pcb' ? 'pcbDrc' : 'dfm';
+      const src = area === 'sch'
+        ? ((raw.schematic as { erc?: { issues?: unknown[] } } | undefined)?.erc?.issues ?? [])
+        : area === 'pcb'
+          ? ((out.pcbDrc as { issues?: unknown[] } | undefined)?.issues ?? [])
+          : ((raw.dfm as { issues?: unknown[] } | undefined)?.issues ?? []);
+      const idx = (src as Array<{ code?: string }>).findIndex((x) => x.code === m.code);
+      return { ...m, ref: `${block}#${m.code}@${idx >= 0 ? idx : 0}` };
+    });
+
+    // dfm.checked 带结论：ok = 该项没有对应 issue
+    const dfm = raw.dfm as { checked?: unknown; skipped?: string[]; issues?: Array<{ code?: string }> } | undefined;
+    if (dfm && Array.isArray(dfm.checked)) {
+      out.dfm = {
+        ...dfm,
+        checked: (dfm.checked as string[]).map((key) => ({
+          key,
+          ok: (dfm.issues ?? []).every((i) => String(i.code ?? '').indexOf(key) < 0),
+        })),
+      };
     }
     return out;
   };
@@ -224,7 +265,7 @@ export async function collectReportData(
     }
   }
 
-  // ---- shots：把截图内联 ----
+  // ---- shots：把截图内联（带宽高，防布局跳动）----
   const shotCandidates = [
     { kind: 'schematic', path: resolve(projectDir, input.snapshotPath ?? 'build/schematic.png') },
   ];
@@ -238,9 +279,24 @@ export async function collectReportData(
     } catch {
       /* 读不到大小不影响展示 */
     }
-    shots.push({ kind: s.kind, path: s.path, bytes, dataUri: uri });
+    const dim = pngSize(s.path);
+    shots.push({ kind: s.kind, path: s.path, bytes, dataUri: uri, ...dim });
   }
   if (shots.length > 0) report.shots = shots;
+
+  // ---- meta.source 按实际数据判断 ----
+  const hasA = Boolean(report.review || report.pcb || report.shots);
+  const hasB = Boolean(report.verify && Object.keys(report.verify).length > 0);
+  report.meta.source = hasA && hasB ? 'mixed' : hasA ? 'a-path' : 'b-path';
+
+  // verdict 规则（v2.1）：有 mustFix → fail；否则有 blocked → warn；不会出现 pass + blocked
+  if (report.review) {
+    const rv = report.review as { mustFix?: unknown[]; blocked?: unknown[]; verdict?: string; notes?: string[] };
+    const nMust = Array.isArray(rv.mustFix) ? rv.mustFix.length : 0;
+    const nBlock = Array.isArray(rv.blocked) ? rv.blocked.length : 0;
+    const nNotes = Array.isArray(rv.notes) ? rv.notes.length : 0;
+    rv.verdict = nMust > 0 ? 'fail' : nBlock > 0 || nNotes > 0 ? 'warn' : 'pass';
+  }
 
   if (warnings.length > 0) {
     (report.meta as Record<string, unknown>).warnings = warnings;

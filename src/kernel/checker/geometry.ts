@@ -162,8 +162,22 @@ export function padRadius(p: GeomPad): number {
   return Math.sqrt((p.w / 2) ** 2 + (p.h / 2) ** 2);
 }
 
-/** 两个矩形/椭圆之间的近似最小间距（中心距 − 双方半径） */
+/**
+ * 两个焊盘之间的最小间距。
+ *
+ * RECT 用 **AABB 距离**（矩形到矩形），ELLIPSE 用圆近似。
+ *
+ * 之前一律用「中心距 − 双方外接圆半径」，对外接圆来说过于保守：
+ * 实测 23.6×39.4 与 55.5×53.1 两个矩形焊盘中心距 61.2 mil，
+ * 外接圆半径和 61.3 mil → 算出间距 0（误报），而矩形实际相距 17.15 mil（0.44mm，合规）。
+ */
 export function padDistance(a: GeomPad, b: GeomPad): number {
+  const isRect = a.shape === 'RECT' && b.shape === 'RECT';
+  if (isRect) {
+    const dx = Math.max(0, Math.abs(a.x - b.x) - (a.w + b.w) / 2);
+    const dy = Math.max(0, Math.abs(a.y - b.y) - (a.h + b.h) / 2);
+    return Math.hypot(dx, dy);
+  }
   const d = Math.hypot(a.x - b.x, a.y - b.y);
   return Math.max(0, d - padRadius(a) - padRadius(b));
 }

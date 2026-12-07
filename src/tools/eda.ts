@@ -876,30 +876,57 @@ export async function edaSnapshot(
     const c = toCtx(edaState(ctx));
     const cli = cliPath();
     const width = input.width ?? 1600;
-    const code = `
-function toB64(b) {
-  return new Promise((res) => {
-    const fr = new FileReader();
-    fr.onload = () => res(String(fr.result).split(',')[1] || '');
-    fr.readAsDataURL(b);
-  });
-}
-const f = await eda.sch_ManufactureData.getPngFile(${JSON.stringify(c.schematicName)}, { width: ${width} });
-if (!f) return { err: 'no file' };
-return { name: f.name, size: f.size, b64: await toB64(f) };
-`;
-    const r = await invoke<{ name?: string; size?: number; b64?: string; err?: string }>(c.sessionId, code, { cliPath: cli });
-    const v = r.value;
-    if (!r.ok || !v?.b64) {
-      return { ok: false, error: { code: 'SNAPSHOT_FAILED', message: v?.err ?? '导出无数据' } };
-    }
-    const { writeFileSync, mkdirSync } = await import('node:fs');
-    const { extractImage } = await import('../lceda/zip-image.ts');
+    const { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } = await import('node:fs');
     const { dirname, resolve } = await import('node:path');
-    const raw = Buffer.from(v.b64, 'base64');
+
+    // 让编辑器直接把 PNG 写到磁盘，而不是转 base64 回传。
+    // 原因：`FileReader` 在这条链路上不可靠（实测抛错，导致 SNAPSHOT_FAILED），
+    // 而 `saveFileToFileSystem` 是官方推荐路径（fab 导出也用它）。
+    const finalOut = resolve(ctx.session.state.projectDir, input.path ?? 'build/schematic.png');
+    const rawOut = finalOut.replace(/\.(png|jpe?g)$/i, '') + '.raw';
+    mkdirSync(dirname(finalOut), { recursive: true });
+    if (existsSync(rawOut)) rmSync(rawOut, { force: true });
+
+    const code = `
+// 先确保停在原理图页：getPngFile 导出的是"当前图页"，
+// 若当前停在 PCB 页会拿不到文件（e2e 里最后一步是 PCB，就是踩了这个）。
+// 不依赖 ctx.pageUuid（它在长流程里可能已失效），直接从工程里找。
+let pageUuid = ${JSON.stringify(c.pageUuid ?? '')};
+if (!pageUuid) {
+  const schs = await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => []);
+  for (const s of (schs || [])) {
+    if (${JSON.stringify(c.schematicName)} && s.name !== ${JSON.stringify(c.schematicName)}) continue;
+    if (s.page && s.page.length > 0) { pageUuid = s.page[0].uuid; break; }
+  }
+}
+if (!pageUuid) return { err: '找不到可导出的原理图页' };
+await eda.dmt_EditorControl.openDocument(pageUuid);
+await eda.dmt_EditorControl.waitForDocumentReady(pageUuid, 20000);
+
+// 第一个参数是 **fileName** 不是 schematicName（传原理图名会被当成文件名）
+const f = await eda.sch_ManufactureData.getPngFile('schematic', { width: ${width} });
+if (!f) return { err: 'getPngFile 返回空（可能当前文档不是原理图）' };
+const saved = await eda.sys_FileSystem.saveFileToFileSystem(${JSON.stringify(rawOut.replace(/\\/g, '/'))}, f, 'schematic');
+return { name: f.name, size: f.size, saved: saved === true };
+`;
+    const r = await invoke<{ name?: string; size?: number; saved?: boolean; err?: string }>(c.sessionId, code, {
+      cliPath: cli,
+      timeoutMs: 180_000,
+    });
+    const v = r.value;
+    if (!r.ok || v?.saved !== true) {
+      return { ok: false, error: { code: 'SNAPSHOT_FAILED', message: v?.err ?? '导出落盘失败' } };
+    }
+    if (!existsSync(rawOut)) {
+      return { ok: false, error: { code: 'SNAPSHOT_FAILED', message: `文件没落到磁盘：${rawOut}` } };
+    }
+
+    const { extractImage } = await import('../lceda/zip-image.ts');
+    const raw = readFileSync(rawOut);
     // getPngFile 在多页工程里会返回 zip，必须抽出里面的图片，否则存下来是坏文件
-    const ex = extractImage(raw, ctx.session.state.design && edaState(ctx).pageName ? edaState(ctx).pageName : undefined);
+    const ex = extractImage(raw, edaState(ctx).pageName ?? undefined);
     if (!ex.image) {
+      rmSync(rawOut, { force: true });
       return {
         ok: false,
         error: {
@@ -909,10 +936,10 @@ return { name: f.name, size: f.size, b64: await toB64(f) };
         },
       };
     }
-    let out = resolve(ctx.session.state.projectDir, input.path ?? 'build/schematic.png');
+    let out = finalOut;
     if (ex.format === 'jpg' && out.endsWith('.png')) out = out.replace(/\.png$/, '.jpg');
-    mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, ex.image);
+    rmSync(rawOut, { force: true });
     return {
       ok: true,
       data: {

@@ -112,3 +112,80 @@ node ui/_src/check.mjs   # 必须"全部通过"
 ```
 
 `check.mjs` 的渲染计数断言要更新为包含新视图的项数（见 `ui/_src/check.mjs` 里的 expected 常量）。
+---
+
+## v2.1 修订（回应前端实现中的 7 个契约问题）
+
+### 1. `mustFix` 与各块 `issues` 的关系（已明确）
+
+**`mustFix` 是各块 issues 的聚合视图，不是独立问题集。** 每条必须带 `ref` 指回来源：
+
+```jsonc
+{
+  "area": "sch|pcb|dfm",
+  "code": "DRC_CLEARANCE",
+  "message": "...",
+  "fixHint": "...",
+  "ref": "pcb#DRC_CLEARANCE@0"   // 来源块#code@该块内序号
+}
+```
+
+**UI 渲染要求**：同一个 `ref` 不要在页面上出现两次。建议：
+- 分区列表里显示 `mustFix` 条目（带 `fixHint`）
+- 各检查块的 issues 列表里，已被 `mustFix` 收录的条目标注「↑ 已列入可修」并弱化，不重复展开 `fixHint`
+
+### 2. `dfm.checked` 改为带结论（已改）
+
+```jsonc
+"checked": [ { "key": "layerCount", "ok": true } ]
+```
+
+`ok=false` 表示这一项**检查了但没通过**（对应问题在 `issues` 里）。
+**UI 渲染要求**：绿/红双态，不要一律显示成"已检查"。
+
+### 3. `verdict` 与 `blocked` 的关系（已明确）
+
+规则（后端保证，前端可断言）：
+
+```
+mustFix.length > 0                    → verdict = "fail"
+mustFix 为空 且 blocked.length > 0    → verdict = "warn"
+两者都空 且 notes.length > 0          → verdict = "warn"
+全空                                  → verdict = "pass"
+```
+
+即：**存在 blocked ⇒ verdict 至少是 warn**，不会出现 `pass` + `PCB_NO_OUTLINE`。
+
+### 4. `meta.source` 改为枚举（已改）
+
+`"a-path"` | `"b-path"` | `"mixed"`。由后端按实际数据判断：
+有 `review`/`pcb`/`shots` 且无 `verify.layers` → a-path；反之 b-path；都有 → mixed。
+
+### 5. `shots` 增加尺寸字段（已改）
+
+```jsonc
+{ "kind": "schematic", "path": "...", "bytes": 283393, "width": 1200, "height": 900, "dataUri": "..." }
+```
+
+**UI 渲染要求**：`<img>` 上带 `width`/`height` 属性防布局跳动。没有 `dataUri` 的 shot **不上屏**（保持零外链）。
+
+### 6. demo 数据同源问题（保持并存，但标注清楚）
+
+`demo.json` 里 v1（B 路径氛围灯）与 v2（A 路径 3 器件实跑）**不是同一次运行**，这是故意的：
+它要让 UI 在两种数据形态下都能渲染。但必须满足：
+
+- `meta.source = "mixed"`
+- `review.notes` 第一条写明「v1 与 v2 来自不同运行，器件数不可跨块相加」
+- `check.mjs` 断言上述两条
+
+真实报告由 `wish report` 产出，两个部分天然同源。
+
+### 7. `check.mjs` 与 `WISH_REPORT_DATA` 的关系（已明确）
+
+`check.mjs` **永远校验 demo.json**，与构建时用的数据源无关：
+
+- 跑 `build.mjs`（不带变量）→ demo.json → 再跑 check：**深度等价应 PASS**
+- 跑 `build.mjs`（带 `WISH_REPORT_DATA`）→ 真实数据 → 再跑 check：深度等价必然 FAIL
+  这是预期行为，check 应打印「当前 report.html 不是 demo 数据构建的，请不带变量重跑 build」而不是简单报错
+
+不需要给 check 加 `--data` 参数。真实验证用 `scripts/e2e-a-path.ts`。

@@ -82,13 +82,25 @@ test('DRC：同封装内部焊盘靠近 → 不报（否则每个 0.5mm pitch �
 });
 
 test('DRC：不同元件焊盘过近 → DRC_CLEARANCE', () => {
-  // 两个焊盘中心相距 1.2mm，各自半径约 0.86mm → 间距约 0（小于 0.15mm）
-  const text = pcb([board(40, 30), pad('U1.1', 10, 10), pad('R1.1', 11.2, 10)]);
+  // 焊盘 1×1.4mm，中心距 1.05mm → 矩形边到边 = 1.05 − (1+1)/2 = 0.05mm < 0.15mm
+  const text = pcb([board(40, 30), pad('U1.1', 10, 10), pad('R1.1', 11.05, 10)]);
   const { diagnostics } = runDrc(text);
   const hit = diagnostics.find((d) => d.code === 'DRC_CLEARANCE');
   assert.ok(hit, '应报间距违规');
   assert.equal(hit!.severity, 'error');
   assert.ok((hit!.evidence as { actualMm: number }).actualMm < DEFAULT_DRC.minClearanceMm);
+});
+
+test('DRC：矩形焊盘按 AABB 算距离，不用外接圆（圆近似会误报）', () => {
+  // 中心距 1.2mm、焊盘 1×1.4mm → AABB 边距 0.2mm（合规）
+  // 但外接圆半径 0.86mm×2 = 1.72 > 1.2，用圆近似会算成 0 并误报
+  const text = pcb([board(40, 30), pad('U1.1', 10, 10), pad('R1.1', 11.2, 10)]);
+  const { diagnostics } = runDrc(text);
+  assert.equal(
+    diagnostics.filter((d) => d.code === 'DRC_CLEARANCE').length,
+    0,
+    '矩形边距 0.2mm 合规，不应报 DRC_CLEARANCE',
+  );
 });
 
 test('DRC：同网络焊盘靠近 → 不报', () => {
@@ -112,9 +124,11 @@ test('DRC：焊盘超板框 → error 级', () => {
 });
 
 test('DRC：规则可覆盖（收紧间距后原本合规的会报错）', () => {
+  // 中心距 3mm、焊盘 1×1.4mm → AABB 边距 2mm，默认 0.15mm 阈值下合规
   const text = pcb([board(40, 30), pad('U1.1', 10, 10), pad('R1.1', 13, 10)]);
   assert.equal(runDrc(text).diagnostics.filter((d) => d.code === 'DRC_CLEARANCE').length, 0);
-  const strict = runDrc(text, { minClearanceMm: 2 });
+  // 收紧到 2.5mm 后 2mm 边距就不够了
+  const strict = runDrc(text, { minClearanceMm: 2.5 });
   assert.ok(strict.diagnostics.some((d) => d.code === 'DRC_CLEARANCE'));
 });
 
