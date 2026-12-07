@@ -75,21 +75,34 @@ export function runErc(netlist: Netlist): Diagnostic[] {
     }
 
     // 2) 单引脚网络
+    //
+    // **信号网络只有 1 个引脚基本等于电路不通**，必须算 error。
+    // 之前一律判 warning，后果很严重：连线规划完全失败、每个引脚各自成网时，
+    // 报告依然显示 `erc 0 error`——产物其实是废的，却看起来成功。
+    // 电源/地符号单独存在是正常的，判 warning 即可。
     if (pins.length === 1) {
       const p = pins[0]!;
-      // 电源/地符号单独存在是正常的
-      if (!POWER_TYPES.has(String(p.pinType).toUpperCase()) && !GROUND_TYPES.has(String(p.pinType).toUpperCase())) {
-        out.push(
-          diag(
-            'ERC_SINGLE_PIN_NET',
-            'warning',
-            `网络 ${net.name} 只有 1 个引脚：${fmtPin(p)}（${p.pinName}）`,
-            { net: net.name, refdes: p.refdes },
-            { pin: fmtPin(p), pinType: p.pinType },
-            '确认是否为测试点；否则补连线或删除',
-          ),
-        );
-      }
+      const t = String(p.pinType).toUpperCase();
+      // 电源/地符号单独存在完全正常 → 不报
+      if (POWER_TYPES.has(t) || GROUND_TYPES.has(t)) continue;
+      // 引脚类型不是电源，但网络名是电源入口（如 VBUS_5V 挂了 PASSIVE 脚）→ warning
+      const powerNet = /^(GND|AGND|DGND|PGND|EARTH|VSS|VCC|VDD|AVDD|DVDD|VDDIO|VBUS|VBAT|VSYS|VIN|VOUT|VREG|\+\d|3V3|5V|12V|1V8|2V5)/i.test(
+        net.name.replace(/[^A-Za-z0-9+]/g, ''),
+      );
+      // 其余（真正的信号网络只有一个脚）→ **error**：
+      // 这基本等于电路不通。之前一律 warning，导致「连线完全失败、
+      // 每个引脚各自成网」时报告仍显示 0 error —— 产物是废的却看起来成功。
+      out.push(
+        diag(
+          'ERC_SINGLE_PIN_NET',
+          powerNet ? 'warning' : 'error',
+          `网络 ${net.name} 只有 1 个引脚：${fmtPin(p)}（${p.pinName}）` +
+            (powerNet ? '（电源入口，可接受）' : '（信号网络必须至少两端相连）'),
+          { net: net.name, refdes: p.refdes },
+          { pin: fmtPin(p), pinType: p.pinType },
+          powerNet ? '确认是否为测试点' : '补上这一端的连线；多器件拓扑的中间节点两边都要接',
+        ),
+      );
       continue;
     }
 

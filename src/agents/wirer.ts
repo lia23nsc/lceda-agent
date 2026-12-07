@@ -103,7 +103,19 @@ export function validateWiring(
 
     if (pinsRaw.length === 0) issues.push(`nets[${i}](${name}) 没有引脚`);
     // 单引脚网络：信号网络确实无意义，但"只有一个器件接 VBUS"是合法的电源入口，只记提示
-    if (pinsRaw.length === 1) notes.push(`nets[${i}](${name}) 只有 1 个引脚（若为电源入口可接受）`);
+    // 单引脚网络：电源/地可接受（板上只有一个器件接 VBUS 是正常的），
+    // **信号网络则必须阻断**——那通常意味着某个器件有一端忘了连，
+    // 实测分压器只连了一端，两个电阻各有 1 脚悬空，板上根本不能工作。
+    if (pinsRaw.length === 1) {
+      if (isPowerOrGroundNet(name)) {
+        notes.push(`nets[${i}](${name}) 只有 1 个引脚（电源入口，可接受）`);
+      } else {
+        issues.push(
+          `nets[${i}](${name}) 是信号网络但只有 1 个引脚（${pinsRaw[0]}）` +
+            '——多器件拓扑的中间节点必须两边都接上',
+        );
+      }
+    }
 
     const valid: string[] = [];
     for (const ref of pinsRaw) {
@@ -173,7 +185,26 @@ const SYSTEM_PROMPT = `你是硬件连接工程师。给定器件清单与它们
 - 每个器件的电源脚接到对应电源网络，地脚接到 GND；
 - 未使用的输入脚要么接电源/地，要么在 concerns 里说明；
 - 去耦电容一端接电源、一端接地；
-- 信号按功能连接（如 LED 的阳极经限流电阻接到驱动输出）。`;
+- 信号按功能连接（如 LED 的阳极经限流电阻接到驱动输出）。
+
+**多器件拓扑必须显式声明内部节点**（最容易漏的地方）：
+- 分压器（R1 上臂 + R2 下臂）：中间点要**单独成一个网络**（如 DIV_MID），
+  一端接输入、中点接输出/ADC、另一端接地。**绝不能让某个电阻有一端悬空**。
+- π 型滤波 / RC 滤波：电阻与电容之间的节点单独成网。
+- 串联限流（LED + R）：R 的一端接电源、另一端接 LED 阳极，LED 阴极接 GND。
+- 三极管/MOS 驱动：基极/栅极经电阻接控制信号，中间节点单独成网。
+
+**所有器件引脚都必须出现在某个网络里**。确实不用的（NC、悬空脚）写成独立网络名
+或在 concerns 里逐条说明——不允许悄悄留一个只含 1 个引脚的信号网络，
+它会被 ERC 判为错误、也让板子实际不能用。`;
+
+/** 判断一个网络名是否属于电源/地（这类允许只有 1 个引脚） */
+function isPowerOrGroundNet(name: string): boolean {
+  const t = String(name || '').replace(/[^A-Za-z0-9+]/g, '').toUpperCase();
+  return /^(GND|AGND|DGND|PGND|EARTH|VSS|VCC|VDD|AVDD|DVDD|VDDIO|VBUS|VBAT|VSYS|VIN|VOUT|VREG|\+|\d+V\d*|3V3|5V|12V|1V8|2V5)/.test(
+    t,
+  );
+}
 
 export type WirerOptions = {
   maxAttempts?: number;

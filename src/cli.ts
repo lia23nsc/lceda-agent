@@ -472,7 +472,9 @@ async function buildCmd(request: string, dir: string): Promise<void> {
     }
   }
   if (prePlaced.length > 0) {
-    const sup = supplementPassives(prePlaced, pool);
+    // 传入需求全文：分压配对规则必须确认是分压场景，否则会误伤 LED 限流电阻
+    const specText = `${wish.spec.title ?? ''} ${wish.spec.requirement ?? ''} ${(wish.spec.functions ?? []).map((f) => `${f.name} ${f.description ?? ''}`).join(' ')}`;
+    const sup = supplementPassives(prePlaced, pool, { specText });
     for (const s of sup.supplements) {
       // 不要因为"本地库还没这个件"就跳过——后面第 3 步会自动构建缺失器件。
       // 之前这里写 `if (!lp) continue`，结果补进来的电容全被静默丢弃，
@@ -536,13 +538,17 @@ async function buildCmd(request: string, dir: string): Promise<void> {
     for (const p of placed) p.refdes = lm[p.lcsc.toUpperCase()]?.refdes ?? '';
   }
 
+  let wiringFailed = false;
   const wire = await planWiring(resolved.provider, wish.spec, placed, {
     onAttempt: (n, issues) => console.log(`      第 ${n} 次 → ${issues} 个问题`),
   });
   if (!wire.ok) {
-    console.log(`      ⚠ 连线规划失败：${wire.error}`);
+    console.log(`      ✘ 连线规划失败：${wire.error}`);
     for (const i of wire.issues.slice(0, 5)) console.log(`         ${i}`);
-    console.log('      将生成不连线的原理图（ERC 会报未连线）');
+    // **不能静默继续**：不连线的原理图等于废板，但后面 ERC 之前只报 warning，
+    // 报告看起来仍是"0 error 成功"。这里明确标记失败并让退出码非 0。
+    console.log('      → 电路未连通，产物不可用（不是"通过"）。先修连线再继续。');
+    wiringFailed = true;
   } else {
     console.log(`      ✔ ${wire.plan.nets.length} 个网络`);
     for (const n of wire.plan.nets.slice(0, 8)) {
@@ -635,6 +641,11 @@ async function buildCmd(request: string, dir: string): Promise<void> {
     console.log(`\n✔ 产物: ${(exp.data as { artifacts: Array<{ path: string }> }).artifacts.map((a) => a.path).join(', ')} @ ${dir}/build/`);
   }
   console.log(`  修订: rev ${session.currentRev}${rounds > 0 ? ` | 自修复 ${rounds} 轮` : ''}`);
+  // 连线失败的产物不可用：明确非零退出码，别让调用方/脚本把它当成功
+  if (wiringFailed) {
+    console.log('  ✘ 结论：连线失败，产物不可用');
+    process.exitCode = 1;
+  }
 }
 
 /** 嘉立创EDA CLI 适配（A 路径：直接驱动编辑器） */

@@ -111,8 +111,12 @@ export const SUPPLEMENT_RULES: SupplementRule[] = [
     // **分压必须成对**：Spec 层模型通常只生成一个「分压电阻」功能块、
     // 选一个电阻，但分压器需要上臂 + 下臂两个。实测 5V→1.8V 分压
     // 只出了 1 个电阻（2 焊盘），输出端悬空、ERC 报单引脚网络。
-    trigger: ({ category, existingCount }) =>
-      category === 'resistor' && (existingCount?.get('resistor') ?? 0) === 1,
+    // **必须确认是分压场景**：只看「电阻数量===1」会误伤 LED 限流电阻
+    // （LED 场景也只有一个电阻），结果多补一个电阻、6 焊盘、ERC 报错。
+    trigger: ({ category, existingCount, specText }) =>
+      category === 'resistor' &&
+      (existingCount?.get('resistor') ?? 0) === 1 &&
+      /分压|divider|采样|分压器/i.test(specText ?? ''),
     match: (p) => p.category === 'resistor',
     count: 1,
     role: '分压/分压器第二只电阻（分压需要上臂+下臂）',
@@ -141,6 +145,7 @@ export type SupplementResult = {
 export function supplementPassives(
   placed: Array<{ refdes: string; lcsc: string; part: LocalPart }>,
   pool: PooledPart[],
+  opts: { specText?: string } = {},
 ): SupplementResult {
   const supplements: Supplement[] = [];
   const unmet: string[] = [];
@@ -165,7 +170,7 @@ export function supplementPassives(
     // 从池里查这个器件的 category（LocalPart 自己不带 category）
     const pooled = pool.find((x) => x.lcsc.toUpperCase() === item.lcsc.toUpperCase());
     for (const rule of SUPPLEMENT_RULES) {
-      if (!rule.trigger({ part: item.part, lcsc: item.lcsc, category: pooled?.category, existing, existingCount })) continue;
+      if (!rule.trigger({ part: item.part, lcsc: item.lcsc, category: pooled?.category, existing, existingCount, specText: opts.specText })) continue;
 
       // 已经有一个满足该规则的件就不再补（比如用户自己选了电容）
       // skipAlready 的规则除外：它们的语义是「要成对/要多个」

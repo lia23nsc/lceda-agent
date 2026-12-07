@@ -58,6 +58,17 @@ const LED: SymbolDef = {
   ],
 };
 
+const RES: SymbolDef = {
+  key: 'res-0805',
+  title: 'RES-0805',
+  description: 'Generic 0805 resistor',
+  body: { x1: -1.27, y1: -1.27, x2: 1.27, y2: 1.27 },
+  pins: [
+    { number: '1', name: '1', type: 'PASSIVE', x: -3.81, y: 0, modelRotation: 180 },
+    { number: '2', name: '2', type: 'PASSIVE', x: 3.81, y: 0, modelRotation: 0 },
+  ],
+};
+
 function outDir(ctx: ToolContext): string {
   const dir = join(ctx.session.state.projectDir, 'build');
   mkdirSync(dir, { recursive: true });
@@ -280,12 +291,45 @@ async function genSchematic(input: { parts?: string[]; nets?: Array<{ name: stri
     }
   } else {
     // 无 parts 时的最小示例（不是真实器件，仅用于跑通链路）
+    //
+    // **必须至少两个器件**：连线逻辑只画「≥2 引脚」的网络（单引脚网络不画线），
+    // 所以单器件示例不可能产生任何有效网络，ERC 必然判电路不通。
+    // 之前这里只有一个 D1，示例工程长期处于"未连通"状态，
+    // 只因 ERC 当时把单引脚网络判成 warning 才没暴露——看起来通过、实际是废的。
     const ledUuid = stableUuid(`symbol/${LED.key}`);
-    let partId = '';
+    const resUuid = stableUuid(`symbol/${RES.key}`);
+    let ledPartId = '';
+    let resPartId = '';
     file.doc('SYMBOL', ledUuid, (d) => {
-      partId = emitSymbol(d, LED, ledUuid, PROJECT_ID).partId;
+      ledPartId = emitSymbol(d, LED, ledUuid, PROJECT_ID).partId;
     });
-    placed.push({ refdes: 'D1', partId, symbolUuid: ledUuid, name: LED.title });
+    file.doc('SYMBOL', resUuid, (d) => {
+      resPartId = emitSymbol(d, RES, resUuid, PROJECT_ID).partId;
+    });
+    placed.push(
+      {
+        refdes: 'D1',
+        partId: ledPartId,
+        symbolUuid: ledUuid,
+        name: LED.title,
+        pins: LED.pins.map((pin) => ({ number: pin.number, x: pin.x, y: pin.y })),
+      },
+      {
+        refdes: 'R1',
+        partId: resPartId,
+        symbolUuid: resUuid,
+        name: RES.title,
+        pins: RES.pins.map((pin) => ({ number: pin.number, x: pin.x, y: pin.y })),
+      },
+    );
+    // 完整拓扑：VCC → R1（限流）→ 中点 → D1 → GND
+    if (nets.length === 0) {
+      nets.push(
+        { name: 'VCC_5V', pins: ['R1.1'], note: '示例电源' },
+        { name: 'LED_MID', pins: ['R1.2', 'D1.1'], note: '限流电阻到 LED 阳极' },
+        { name: 'GND', pins: ['D1.2'], note: '示例地' },
+      );
+    }
     notes.push('未指定 parts，使用内置示例器件（非真实料号）');
   }
 
