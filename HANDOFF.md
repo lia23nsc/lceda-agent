@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(15) | **UI v2.1 契约落地 + 报告输出分离**：子 agent 完成前端（check **114 PASS** / e2e **63 PASS** / 外链 0）——`mustFix.ref` 索引去重（被收录的 issue 弱化并标「↑ 已列入可修」，同一 fixHint 全页只出现一次，额外处理 orphan/dup 两种边界）、`dfm.checked` 绿/红双态、`shots` 的 img 带宽高防跳动、`meta.source` 顶栏三色徽标。另修：`wish report` 输出到工程目录（不再覆盖示例报告 `ui/report.html`）、`sync.ts` 加 `--only` 限定提交路径（之前 `git add -A` 两次把并行子 agent 的工作扫进无关提交）。 |
 | 2026-12-07(14) | **PCB 布局质量 + agent 能力对齐**：① `eda_pcb_layout` 默认改**网格引擎**——官方 autoLayout 实测不做间距优化（3 器件也能焊盘重叠，DRC 报 0.006mm），网格按焊盘包围盒排布留 60mil gap，实测 DRC 0 错误 mustFix 0；② 提示词从覆盖 10/14 个 EDA 工具补到 **14/14**（之前模型不知道能做 PCB 和导出制造文件），新增第 8 阶段流程与「pcb_sync 后必须核对 pcbNets」硬规则；③ 新增 `scripts/e2e-large.ts` 8 器件压力验证 **13/13 全过**（ERC 0 错误、DRC 0 违规、gerber 9845B）；④ `scripts/e2e-a-path.ts` 稳定在 **23/1**（唯一失败是缺板框导致 autoRouting 拒绝）。agent 实跑一次完整链路：原理图→审查→PCB→布局→导出→复查，且**诚实区分 blocked 与 mustFix**。 |
 | 2026-12-07(13) | **报告链路全通，e2e 23/1**：修 `padDistance` 精度（矩形焊盘改 AABB，原来一律外接圆会高估占位 → 误报，同步修了两个基于错误算法的测试夹具）；修 `eda_snapshot`（改用 `saveFileToFileSystem` 直接落盘——`FileReader` 转 base64 会抛错；且自己找原理图页不依赖 `pageUuid`；`getPngFile` 第一个参数是 fileName 不是 schematicName）；报告 v2.1 契约落地（`mustFix` 带 `ref`、`dfm.checked` 带 `ok`、`meta.source` 按数据判断、`shots` 带宽高）。实测报告 342 KB / 含 176KB 内联截图 / 0 外链。唯一失败项是 autoRouting 0 走线（缺板框，引擎拒绝）。 |
 | 2026-12-07(12) | **e2e 守门脚本 + 板框结论**：新增 `scripts/e2e-a-path.ts`（10 阶段 21 项断言，覆盖 工程→放置→连线→ERC→PCB同步→布局→布线→DRC→fab→报告），当前 **20 通过 / 1 失败**。修 PCB 网络灌入（importChanges 导入后 9 焊盘全 GND → 按网表用 `pcb_PrimitivePad.modify` 刷成 [GND,VBUS_5V,VCC_3V3]）；修 `eda_fab` 选中空 PCB（改选「与 Board 关联且元件最多」）；所有网络都加 NetLabel。**板框确认不可用**：HALF_OFFLINE + 4.1.126 下 `createPolygon` 试 4 种入参 + `createComplexPolygon` 全返回 undefined，`PrimitiveLine.create` 抛内部错误、`PrimitiveRegion.create` 报需要 IPCB_ComplexPolygon 对象。且 **autoRouting 因缺板框而拒绝启动**（"引擎拒绝或画布未就绪"）→ 板框是布线的硬前置。 |
@@ -312,6 +313,9 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | **autoRouting 一秒返回但 0 段走线** | `startAutoRouting` 明确报「自动布线作业启动失败（引擎拒绝或画布未就绪）」——**没有板框时布线引擎拒绝工作** | 板框是布线的硬前置。先解决板框再验布线 |
 | 官方 `autoLayout` 后焊盘仍重叠 | 它**不做间距优化**：3 个器件也能让 U1 与 C2 中心距 47mil，而焊盘半宽和 39.5 + 半高和 46.3 → 真重叠（DRC 报 0.006mm） | `eda_pcb_layout` 默认改网格引擎（包围盒 + 60mil gap）；`engine:'auto'` 才用官方算法 |
 | 模型不知道能做 PCB / 导出制造文件 | 提示词只列了 10 个工具，实际注册 14 个 | 提示词必须与实际工具清单同步——这是"能力存在但模型不知道"的典型盲区，改工具后要检查提示词 |
+| **提交扫进并行子 agent 的工作**（发生两次） | `sync.ts` 用 `git add -A`：一次扫进 532 个浏览器 profile，一次把子 agent 正在写的 ui/ 改动混进三个无关提交 | 用 `--only <路径>` 限定范围；并行协作时**一律**带它 |
+| `wish report` 覆盖示例报告 | 构建脚本固定输出 `ui/report.html`，而那是用 demo.json 构建的示例，被真实数据替换后 e2e/check 必然失败 | `build.mjs` 支持 `WISH_REPORT_OUT`，`runReport` 默认输出到 `<工程>/build/report.html` |
+| 官方 autoLayout 后焊盘仍重叠 | 它不做间距优化 | 见上一条：默认改网格引擎 |
 | DRC 报矩形焊盘间距 0.000mm（误报） | `padRadius` 用**外接圆**近似矩形，高估占位。实测 23.6×39.4 与 55.5×53.1 两矩形中心距 61.2mil、外接圆半径和 61.3mil → 算成 0，而 AABB 实际相距 17.15mil（合规） | `padDistance` 对 RECT-RECT 改用 AABB 距离；椭圆保留圆近似 |
 | `eda_snapshot` 报 `SNAPSHOT_FAILED` | ① `FileReader` 转 base64 在这条链路会抛错；② `getPngFile` 第一个参数是 **fileName** 不是 schematicName；③ 必须在**原理图页激活时**导出，e2e 最后停在 PCB 页 | 改用 `saveFileToFileSystem` 直接落盘 + 自己从工程里找原理图页 |
 | e2e 里 `meta.source` 判成 b-path | `runReport` 用 `Session.open` **从磁盘读**，而脚本里 `sess.save()` 写在它之后 | 调 `runReport` 前先 save |
@@ -400,13 +404,15 @@ src/lib/eprj3/precheck.ts      导入前自检（实测能复现"空壳"错误�
 
 ## 八、测试状态
 
-```
-node --test tests/*.test.ts   → 147 pass / 0 fail
-node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning）
-```
+| 套件 | 结果 | 覆盖 |
+|---|---|---|
+| 单测 `node --test tests/*.test.ts` | **155 / 155 通过** | 内核、选型、agent、快照、调度、DRC/DFM、netlist 等 |
+| A 路径端到端 `node scripts/e2e-a-path.ts` | **23 通过 / 1 失败** | 工程→放置→连线→ERC→PCB同步→布局→布线→DRC→fab→报告（失败项=板框阻塞布线） |
+| 大规模电路 `node scripts/e2e-large.ts` | **13 / 13 通过** | 8 器件 / 3 网络 / 19 段导线 |
+| UI 结构 `node ui/_src/check.mjs` | **114 PASS** | 外链 0、数据等价、渲染计数、契约 v2.1 全项 |
+| UI 交互 `node ui/_src/e2e.mjs` | **63 PASS** | 无头 Edge + CDP：路由、折叠、去重、双态、图片真实解码 |
 
-**注意**：这 147 个测试覆盖的是 B 路径内核 + 智能层。
-`src/lceda/*` 没有单元测试——它依赖真实客户端，只能集成验证。
+改动 `src/` 后至少跑单测 + e2e-a-path；改动 `ui/` 后跑 check + e2e。
 
 ---
 
