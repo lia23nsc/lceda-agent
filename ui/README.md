@@ -22,6 +22,18 @@
 2. **`skipped` 永远显式列出**：语义是"没检查"，不是"通过"。ERC / PCB DRC / DFM 三块各自列出，空也要说清楚。
 3. **没数据就整块隐藏**：`shots` 为空时不画空框；`pcb` / `dfm` 缺失时对应面板不出现。
 
+## v2.1 四条契约的落地方式
+1. **`mustFix` 与 issues 去重**：`mustFix` 是各块 issues 的聚合视图，每条带 `ref = 块#code@块内序号`。
+   页面按 `ref`（只按 ref，不比对 message）判定「同一条」。命中的 issue 在原检查块里标「↑ 已列入可修」并弱化，
+   **不再展开第二份 `fixHint`**；`fixHint` 全页只出现一次（在「可修」分区）。
+   边界情况都显式处理、不静默：`ref` 在页面上找不到对应 issue → 标 `data-mustfix-orphan` 并说明；`mustFix` 里同一 ref 重复 → 标 `data-mustfix-dup`，第二条不再展开提示。
+2. **`dfm.checked` 双态**：`[{key, ok}]` 逐条渲染绿（`ok=true`）/ 红（`ok=false`），块头给「x/y 通过 · n 项没通过」汇总与「n 项检查未过」chip。
+   `ok=false` 指向 `issues` 里的对应条目；v2.0 的 `string[]`（没有结论字段）渲染成中性虚线态 `.ck.na`，**不假装通过**。
+3. **`shots` 防跳版**：`<img>` 带 `width`/`height`（像素，取自数据），配合 CSS `max-width:100%; height:auto` 保证不溢出容器；
+   图注标出 `400×250px`。缺尺寸时不写死属性，标「尺寸未给」。
+4. **`meta.source` 枚举**：报告头部常驻徽标 —— `a-path → A 路径实跑`｜`b-path → B 路径文件`｜`mixed → 混合 + 「A+B 不同源」`。
+   未知枚举原样显示，字段缺失则不画徽标（不编来源）。
+
 ## 数据契约（唯一的换源点）
 - 完整字段定义见 `DATA-CONTRACT-v2.md`。
 - 渲染层只读 `window.__WISH__`：`meta / project / spec / select / bom / verify / diff / artifacts` + v2 的 `review / pcb / shots`。
@@ -32,8 +44,8 @@
 ## 重新构建与自检
 ```bash
 node ui/_src/build.mjs   # 内联 CSS / JS / 数据 → ui/report.html
-node ui/_src/check.mjs   # 外链=0、数据等价、渲染计数（3 槽位 / 6 层 / 5 约束 / 5 产物 / 2 分区 / 3 检查块 / 4 未检查 / PCB 4 读数 / 截图）
-node ui/_src/e2e.mjs     # 无头 Edge + CDP：路由、折叠、复制、快捷键、数据驱动、审查视图与截图解码
+node ui/_src/check.mjs   # 外链=0、数据等价、渲染计数（3 槽位 / 6 层 / 5 约束 / 5 产物 / 2 分区 / 3 检查块 / 2 issue / 2 已检查 / 4 未检查 / PCB 4 读数 / 2 截图）+ 契约 v2.1 四条（ref 去重、checked 双态、img 尺寸、source 徽标）
+node ui/_src/e2e.mjs     # 无头 Edge + CDP：路由、折叠、复制、快捷键、数据驱动、审查视图与截图解码（含宽高比/不溢出/双态/徽标）
 ```
 
 **换数据源**（A 路径实跑报告）：
