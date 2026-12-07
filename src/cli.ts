@@ -449,14 +449,16 @@ async function buildCmd(request: string, dir: string): Promise<void> {
   if (prePlaced.length > 0) {
     const sup = supplementPassives(prePlaced, pool);
     for (const s of sup.supplements) {
-      const lp = readLocalPart(s.lcsc);
-      if (!lp) continue;
+      // 不要因为"本地库还没这个件"就跳过——后面第 3 步会自动构建缺失器件。
+      // 之前这里写 `if (!lp) continue`，结果补进来的电容全被静默丢弃，
+      // 生成出来的电路只有裸 IC、VIN/VOUT 悬空，而日志里一行提示都没有。
+      const inLocal = readLocalPart(s.lcsc) !== null;
       arch.plan.choices.push({
         functionId: arch.plan.choices[0]?.functionId ?? 'f-support',
         lcsc: s.lcsc,
         reason: s.role,
       });
-      console.log(`      + ${s.lcsc.padEnd(10)} ${s.role}`);
+      console.log(`      + ${s.lcsc.padEnd(10)} ${s.role}${inLocal ? '' : '（本地库缺，稍后自动构建）'}`);
     }
     for (const u of sup.unmet) console.log(`      ⚠ ${u}`);
   }

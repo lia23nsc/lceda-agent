@@ -30,7 +30,14 @@ export type SupplementRule = {
 
 /** 引脚名里是否含电源 */
 function hasPowerPin(part: LocalPart): boolean {
-  return part.pins.some((p) => /^(VDD|VCC|AVDD|DVDD|VDDIO)/i.test(p.name || ''));
+  // 电源引脚命名远不止 VCC/VDD：
+  //  · LDO 常用 VIN / VOUT（AMS1117、XC6206 都是）
+  //  · 电池供电类用 VBAT / VSYS
+  //  · USB 取电用 VBUS
+  // 之前只认 VDD/VCC 系列，导致 AMS1117 被判定成"没有电源引脚"。
+  return part.pins.some((p) =>
+    /^(VDD|VCC|AVDD|DVDD|VDDIO|VIN|VOUT|VBAT|VBUS|VSYS|VREG|VDDA)/i.test(p.name || ''),
+  );
 }
 
 /** 是否是 LED（靠型号/描述判断） */
@@ -41,7 +48,12 @@ function looksLikeLed(part: LocalPart): boolean {
 
 /** 是否是需要去耦的有源器件（引脚数 ≥ 5 且有电源脚） */
 function isActiveIc(part: LocalPart): boolean {
-  return part.pins.length >= 5 && hasPowerPin(part);
+  // ≥3 脚 + 有电源引脚即视作有源器件。
+  // 原来写 ≥5，把 SOT-223 的 AMS1117（3 脚）、SOT-23-3 的 XC6206（3 脚）
+  // 这类小封装 LDO 全部排除，于是"补去耦电容"一条规则都触发不了，
+  // 生成出来的电路只有裸 IC、VIN/VOUT 悬空。
+  // 三极管/二极管不会被误判：它们的引脚名是 B/C/E、A/K，不含电源名。
+  return part.pins.length >= 3 && hasPowerPin(part);
 }
 
 const VALUE_PATTERNS = {
