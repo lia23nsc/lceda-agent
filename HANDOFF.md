@@ -27,6 +27,7 @@
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-07(6) | **历史记录体系完善**：① 新增 `scripts/history.ts` 合并三套记录（Git 提交 / agent transcript / 工程快照），支持 `--agent`、`--all`、`--commit <sha>`；② `sync.ts` 加临时脚本拦截（`scripts/_` 前缀提交前自动剔除——曾把 `_handoff-fab.mjs` 误提交进 f63e84a）；③ 清理误提交的两个临时脚本，`_a-demo.ts` 转正为 `demo-workflow.ts`；④ 提交粒度收紧：完成一个小步骤就提交，不再攒。当前 8 个提交、87 步 agent 工具调用全程可查。 |
 | 2026-12-07(5) | **fab 导出打通**：新增 `src/tools/eda-fab.ts` + `eda_fab` 工具（工具总数 20）。全走官方 `pcb_ManufactureData`：Gerber / BOM / PickAndPlace / 网表。实测导出 `gerber.zip`（9 个标准层文件，含板框 `.GKO`）、`bom.xlsx`（有效 ZIP）、`pick-and-place.csv`（UTF-16LE + TAB）。关键坑：BOM 的 fileName **不能带扩展名**（传 `bom.xlsx` 得 `bom.xlsx.xlsx`）、Gerber 返回的 name **不带 .zip** 但内容是 ZIP。同时加了诚实性检查：报告 PCB 元件数与板框状态，识别「导出成功但空板」。 |
 | 2026-12-07(4) | **原理图设计规则优化 + GitHub 私有仓库**：① **GND/电源改用符号直连**，不再放网络标签（`createNetFlag` 引脚就在锚点，把锚点放引出线末端即电气连通；实测符号无 `getState_*` 方法，`net` 是直接属性）；② **丝印防堆叠**：新增 `layoutSilkscreen()`，位号移到元件上方、长器件名默认隐藏（`updateAttribute` 支持 key/x/y/valueVisible，属性名 `Designator`/`Name`）；③ **原理图名唯一**：`createSchematic(name)` 的 name 被忽略（变成 parentBoardName），固定生成 `Schematic1/2…`，导致 Source API 报「原理图名称不唯一」——新增 `ensureUniqueSchematicName()` 创建后改名；④ 两个假成功改为诚实失败：`DEVICE_NO_PINS`（库器件符号无引脚）、`WIRING_NO_SEGMENTS`（一条线都没画成）；⑤ GitHub 私有仓库 `eda_mxrsphj/lceda-agent`：`.gitignore`、首次提交、`scripts/sync.ts` 一键同步；本机无认证凭据待用户处理。真跑验证 `intentCheck consistent:true`、原理图名 `3V3_LDO_Regulator_..._7ac4bc`。测试 154 全绿 |
 | 2026-12-07(3) | **半离线生效 + 三层闭环全部达成**：① 用户切 HALF_OFFLINE：建工程免登录（直接 ready）、**工程落盘本地** `E:\OneDrive\文档\LCEDA-Pro\projects\`（双向同步）；② 官方校验器验磁盘产物 `P1.esch2` **ok:true**（90 记录）——"模型决策→invoke 编辑器→落盘→官方校验"全链路闭环；③ 修 `drcOk` 假阴性：`sch_Drc.check()` 需先激活 SCH 文档（不激活抛 `doctype(0) not support` 被吞成 false），`eda_check` 开头统一激活后，空页 true / NC 悬空 false（真实反映）；④ 确认 `sch_SourceDrc.check` alpha 未实装（"尚未实现"）。测试 154 全绿 |
@@ -372,6 +373,16 @@ node scripts/ci-gate.ts       → 全通过（官方校验器 0 error 0 warning�
 | 分支 | `main` |
 | 首次提交 | `77656af` |
 | 第三方资产 | 只有 `vendor/easyeda-format-skill-main`（MIT，保留原 LICENSE） |
+
+### 三套历史记录（都能查）
+
+| 记录 | 存哪 | 查法 |
+|---|---|---|
+| **代码改动** | Git（`.git`） | `node scripts/history.ts` |
+| **agent 决策链** | `projects/*/transcripts/*.jsonl` | `node scripts/history.ts --agent` |
+| **工程状态** | `projects/*/.wish/snapshots` | `node scripts/history.ts --all` |
+
+看某一次提交改了什么：`node scripts/history.ts --commit <sha>`
 
 ### 每次改动后的同步
 
