@@ -198,11 +198,62 @@ export async function edaReview(
         if (ex.geometry.lines.length === 0) skipped.push('走线间距与线宽（还没有布线）');
         if (ex.geometry.pads.length === 0) skipped.push('焊盘间距（PCB 上没有焊盘）');
 
+        // ---- 布线完整度：板上还有几条飞线没连 ----
+        //
+        // **这是可制造性的底线，之前完全没查。**
+        // 实测踩过：Type-C 板布完还剩 9 条飞线，而 eda_pcb_route 报 failed:0、
+        // eda_review 给 verdict:pass —— 两块工具都说「没问题」，板子实际不能用。
+        //
+        // 判据：同一网络的焊盘必须被走线连通；只要还有飞线（ratsnest），就有未连接项。
+        // 这里用「网络 → 焊盘数 vs 走线端点覆盖」粗算，宁可误报也不漏报。
+        let unrouted: string[] = [];
+        try {
+          // 飞线要从 `pcb_Document.getRatlines()` 读（和 eda_pcb_route 同一套），
+          // `pcb_PrimitiveRatline` 这个类**不存在**——别按名字猜。
+          //
+          // 注意：**不能用 PCB_PICK_RETURN_JS**，它自带 `return`，
+          // 后面的代码永远执行不到（踩过一次，导致"读飞线失败"）。
+          const rats = await invoke<{ nets: string[]; count: number; err?: string }>(c.sessionId, `
+            ${PCB_PICK_JS}
+            if (!pickedBoard || !pickedBoard.pcb) return { nets: [], count: -1, err: '没有可用的 PCB' };
+            const pu = String(pickedBoard.pcb.uuid);
+            await eda.dmt_EditorControl.openDocument(pu);
+            await eda.dmt_EditorControl.waitForDocumentReady(pu, 20000);
+            try {
+              const rl = await eda.pcb_Document.getRatlines();
+              const items = (rl && rl.items) ? rl.items : [];
+              return { nets: items.map(it => String(it.net || '')).filter(Boolean), count: items.length };
+            } catch (e) {
+              return { nets: [], count: -1, err: String(e && e.message ? e.message : e).slice(0, 100) };
+            }
+          `, { cliPath: cli.path, timeoutMs: 90_000 });
+          const cnt = rats.value?.count ?? -1;
+          if (cnt > 0) {
+            unrouted = [...new Set(rats.value?.nets ?? [])];
+            mustFix.push({
+              area: 'pcb',
+              code: 'PCB_UNROUTED',
+              message:
+                `板上还有 ${cnt} 条飞线未布通` +
+                (unrouted.length ? `（涉及网络：${unrouted.slice(0, 6).join('/')}）` : ''),
+              fixHint:
+                '这块板不能直接制造。加大板框或拉开器件间距后重跑 eda_pcb_route；' +
+                '器件密集时单层布线会布不通，需要手工补线或改成双面板',
+            });
+          } else if (cnt < 0) {
+            skipped.push('布线完整度（读飞线失败）');
+          }
+        } catch {
+          /* 飞线 API 不可用就跳过，不假装查过了 */
+          skipped.push('布线完整度（该版本没有飞线查询 API）');
+        }
+
         result.pcb = {
           pads: ex.geometry.pads.length,
           traces: ex.geometry.lines.length,
           hasOutline: ex.geometry.board !== null,
           outlineSegments: ex.outlineSegments,
+          ...(unrouted.length ? { unroutedNets: unrouted } : {}),
           drc: {
             errors: drcErrs.length,
             warnings: drc.diagnostics.filter((d) => d.severity === 'warning').length,

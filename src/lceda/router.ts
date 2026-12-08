@@ -275,10 +275,27 @@ export function routeOnGrid(input: RouterInput): RouterResult {
   }
   raw.reverse();
 
-  // 首尾换回真实引脚坐标（吸附会让端点偏移半格）
-  if (raw.length > 0) {
-    raw[0] = { x: input.start.x, y: input.start.y };
-    raw[raw.length - 1] = { x: input.end.x, y: input.end.y };
+  // 首尾要接到真实引脚坐标上，但**不能直接替换**。
+  //
+  // 踩过的坑：直接 `raw[0] = input.start` 会让路径的第一段变成
+  // 「焊盘中心 → 第一个网格点」这条斜线，而它**绕过了障碍检查**
+  // （障碍检查是在 simplifyPathSafe 里按网格做的，这条斜线插在网格点之外）。
+  // 实测结果：GND 的斜线从焊盘中心 (310.322,-257.106) 出发，
+  // 恰好穿过 VBUS_5V 的垂线 (x=310.450)，DRC 报「走线间距 0.13mil」——
+  // 制造出来就是短路。
+  //
+  // 正确做法：**保留网格点**，在首尾各补一个真实坐标点，
+  // 让路径变成「焊盘中心 → 网格点 → … → 网格点 → 焊盘中心」。
+  // 补出来的那两小段都在焊盘内部（长度 ≤ 半格），不会压到别的网络。
+  const onGrid = raw.length > 0;
+  if (onGrid) {
+    const first = raw[0]!;
+    const last = raw[raw.length - 1]!;
+    const near = (a: { x: number; y: number }, b: { x: number; y: number }): boolean =>
+      Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01;
+    // 只有焊盘中心确实偏离网格点时才补——重合就什么都不做，避免零长度段
+    if (!near(first, input.start)) raw.unshift({ x: input.start.x, y: input.start.y });
+    if (!near(last, input.end)) raw.push({ x: input.end.x, y: input.end.y });
   }
 
   // 简化时必须带障碍校验：直线不能穿过障碍，否则会与别的网络重叠

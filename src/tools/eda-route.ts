@@ -112,6 +112,8 @@ function segCost(
 export type RouteResult = {
   ratlinesBefore: number;
   ratlinesAfter: number;
+  /** 是否全部布通（false 说明板上还有飞线，不能直接制造） */
+  complete?: boolean;
   traces: number;
   nets: string[];
   failed: number;
@@ -120,6 +122,7 @@ export type RouteResult = {
   /** 每条飞线的路径选择（越靠前越说明冲突多） */
   picks: Array<{ net: string; path: 'H-then-V' | 'V-then-H' | 'straight'; cost: number }>;
   warnings: string[];
+  hint?: string;
 };
 
 /**
@@ -282,7 +285,8 @@ export async function edaPcbRoute(
         } catch (e) { return { ok: false }; }
       `, { cliPath: cli, timeoutMs: 60_000 });
       if (r.value?.ok) {
-        // 立刻并入本地几何，让后续飞线的评分看到它
+        // 立刻并入本地几何，让后续飞线的评分看到它。
+        // 字段名对齐内部 `Geom` 类型：net / layer / width（**不是** GeomLine 的 netName/layerId）
         geom.lines.push({ net, layer, width, x1, y1, x2, y2 });
         traces++;
         return true;
@@ -291,6 +295,41 @@ export async function edaPcbRoute(
     };
 
     let skippedByNet = 0;
+
+    // ---- 可制造性预检：是不是物理上就布不下 ----
+    //
+    // 实测踩过的死局：SOP 封装引脚 pitch 只有 37.4mil，
+    // 而 U1.2(GND) 焊盘高 39.4mil、障碍带再外扩 18mil →
+    // 它的障碍范围完全盖住了旁边的 U1.1(VBUS) 引脚位置。
+    // 这时无论 A* 怎么绕都出不去：起点自己被别人的障碍包住了。
+    // router 会 snap 到最近空格硬走，结果画出一条穿过 U1.2 的线（真短路）。
+    //
+    // 与其硬布出废板，不如**提前算出来并明确告知**：
+    // 这块板的引脚太密，单层 10mil 线布不通，要减线宽或上双面板。
+    const confPins: string[] = [];
+    const padClearEdge = clearanceMil + width;
+    for (const a of geom.pads) {
+      if (!a.net) continue;
+      for (const b of geom.pads) {
+        if (a === b) continue;
+        if (b.net && b.net === a.net) continue;
+        // b 的障碍带是否覆盖 a 的中心
+        const coveredX = Math.abs(b.x - a.x) < b.hw + padClearEdge;
+        const coveredY = Math.abs(b.y - a.y) < b.hh + padClearEdge;
+        if (coveredX && coveredY) {
+          const tag = `${a.net}@(${Math.round(a.x)},${Math.round(a.y)})`;
+          if (!confPins.includes(tag)) confPins.push(tag);
+        }
+      }
+    }
+    const tooDense = confPins.length > 0;
+    if (tooDense) {
+      // 不阻止布线（也许能勉强绕开一部分），但先把话说清楚
+      // —— 下面会把它变成 warnings，并在 DRC 侧体现
+      console.error(
+        `[route] 引脚密度警告：${confPins.length} 个引脚落在异网络焊盘的障碍带内 —— ${confPins.slice(0, 4).join(' ')}`,
+      );
+    }
     for (const rl of ratlines) {
       const net = rl.net;
       if (net) seenNets.add(net);
@@ -321,6 +360,9 @@ export async function edaPcbRoute(
           start: { x: rl.x1, y: rl.y1 },
           end: { x: rl.x2, y: rl.y2 },
           net,
+          // 注意：`geom` 是 route 内部的 `Geom` 类型（字段 hw/hh/net/layer），
+          // **不是** extract 的 `GeomPad`（那是 w/h/netName/layerId）。
+          // 两者字段名不同，混用会得到 undefined → 障碍尺寸 NaN → 布线不再避让。
           traces: geom.lines.map((l) => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, net: l.net })),
           pads: geom.pads.map((p) => ({ x: p.x, y: p.y, w: p.hw * 2, h: p.hh * 2, net: p.net })),
           bounds,
@@ -334,6 +376,8 @@ export async function edaPcbRoute(
           for (let i = 0; i + 1 < res.path.length; i++) {
             const a = res.path[i]!;
             const b = res.path[i + 1]!;
+            // drawSeg 内部已把成功的线段并入 geom.lines（供后续飞线避让），
+            // 这里不要重复 push，否则同一段会被算两次障碍。
             if (!(await drawSeg(net, a.x, a.y, b.x, b.y))) ok = false;
           }
           if (!ok) failed++;
@@ -381,11 +425,36 @@ export async function edaPcbRoute(
       );
     }
 
+    // **`failed` 只数「这一轮尝试了但失败」的网络，不代表全部连通。**
+    // 实测踩过：Type-C 场景返回 failed:0 但 ratlinesAfter:9 ——
+    // 调用方看到 failed 为 0 就以为板子布通了，其实还剩 9 条飞线。
+    // 所以必须单独给出「未布通」的明确信号，并且不要把这种情况说成成功。
+    const ratlinesBefore = prep.value.ratlines.length;
+    const remaining = after;
+    const complete = remaining === 0;
+    if (tooDense) {
+      warnings.push(
+        `**引脚太密，单层布线布不通**：${confPins.length} 个引脚被异网络焊盘的禁布区包住` +
+          `（${confPins.slice(0, 4).join('、')}…）。` +
+          `当前线宽 ${width}mil + 间距 ${clearanceMil}mil 在这块板放不下。` +
+          '出路：① 减小线宽（比如 6mil）② 当前是单层，这种密引脚器件需要双面板+过孔 ③ 加大板框并拉开器件',
+      );
+    }
+    if (!complete) {
+      warnings.push(
+        `**板子没有布通**：还剩 ${remaining} 条飞线（开始 ${ratlinesBefore} 条）。` +
+          '单层布线在器件密集/引脚多时会布不通——加大板框、拉开器件间距，' +
+          '或者接受这部分需要手工补线。**不要把这块板直接下单**',
+      );
+    }
+
     return {
       ok: true,
       data: {
-        ratlinesBefore: prep.value.ratlines.length,
+        ratlinesBefore,
         ratlinesAfter: after,
+        /** 是否全部布通（false 说明板子还不能直接制造） */
+        complete,
         traces,
         nets: [...seenNets],
         failed,
@@ -393,6 +462,9 @@ export async function edaPcbRoute(
         widthMil: width,
         picks,
         warnings,
+        hint: complete
+          ? '全部飞线已布通。用 eda_review({scope:"pcb"}) 再确认 DRC'
+          : `⚠ 还有 ${remaining} 条飞线未布通，这块板不能直接制造`,
       } satisfies RouteResult,
     };
   } catch (err) {
