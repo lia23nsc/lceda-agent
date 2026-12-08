@@ -267,3 +267,62 @@ test('补齐规则表至少覆盖去耦/限流/上拉', () => {
   assert.ok(ids.includes('led-limit'));
   assert.ok(ids.includes('pullup'));
 });
+
+// ---------------------------------------------------------------------------
+// 电安全：只声明部分引脚会拆掉已有连接
+// ---------------------------------------------------------------------------
+
+test('连线：eda_wiring 拒绝缩小已有网络的声明', async () => {
+  // 这条防的是实测事故：agent 换完器件后只声明 VBUS_5V:[C1.1]，
+  // eda_wiring 会重画该网络在本页全部走线 → U1.1/U1.3 被断开，整图坏掉。
+  const { edaWiring } = await import('../src/tools/eda.ts');
+  const ctx = {
+    session: {
+      state: {
+        design: {
+          eda: {
+            sessionId: 'fake',
+            projectId: 'p',
+            schematicName: 'S',
+            pageName: 'P1',
+            intent: {
+              nets: [
+                { name: 'VBUS_5V', pins: ['U1.1', 'C1.1', 'U1.3'] },
+                { name: 'GND', pins: ['U1.2', 'C1.2', 'C2.2'] },
+              ],
+              unresolved: 0,
+              declaredAt: '',
+              unresolvedPins: [],
+            },
+          },
+        },
+      },
+    },
+  };
+  const r = await edaWiring({ nets: [{ name: 'VBUS_5V', pins: ['C1.1'] }] }, ctx as never);
+  assert.equal(r.ok, false, '应拒绝');
+  assert.equal(r.error?.code, 'WIRING_WOULD_BREAK_NET');
+  assert.match(String(r.error?.message), /U1\.1|U1\.3/, '应指出漏了哪些引脚');
+});
+
+test('连线：声明完整成员时不会被拦', async () => {
+  const { edaWiring } = await import('../src/tools/eda.ts');
+  const ctx = {
+    session: {
+      state: {
+        design: {
+          eda: {
+            sessionId: 'fake',
+            projectId: 'p',
+            schematicName: 'S',
+            pageName: 'P1',
+            intent: { nets: [{ name: 'VBUS_5V', pins: ['U1.1', 'C1.1'] }], unresolved: 0, declaredAt: '', unresolvedPins: [] },
+          },
+        },
+      },
+    },
+  };
+  // 完整声明 → 不应被 WIRING_WOULD_BREAK_NET 拦住（会往下走去真的画线，这里只验证不拦）
+  const r = await edaWiring({ nets: [{ name: 'VBUS_5V', pins: ['U1.1', 'C1.1'] }] }, ctx as never);
+  assert.notEqual(r.error?.code, 'WIRING_WOULD_BREAK_NET');
+});

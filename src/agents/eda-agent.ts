@@ -71,6 +71,9 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
      看返回的 reconnected（接回了哪些）与 netmapSource（映射来自 intent 还是几何）。
      **不要用 eda_place 放一个同名器件**——eda_place 会拒绝重复位号（DUPLICATE_DESIGNATOR），这是故意的。
      返回 NEW_PART_NOT_FOUND 说明新料取不到，此时**没有删除任何东西**，换个 C 码重试即可。
+     ⚠️ **用户点名的料换不成时，必须停下来告诉用户"这个 C 码查不到"，
+     绝不能自作主张换成它能查到的别的料**。实测 agent 被要求换 C1525，
+     因查不到而静默换成了 C9900014224（原型号），等于什么都没改，却报告"已完成"。
    - 删器件 → eda_remove({designators:["U2"]})，连带删导线、释放网络名，并同步更新 intent
    - 加器件 → eda_place 换一个**新位号**放到空位，先看 eda_inspect 的位号分布避免压件
 4. **只有 eda_replace 自动重连失败时才手动 eda_wiring** —— 必须把这些网络的**全部成员**都列进去，

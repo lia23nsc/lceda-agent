@@ -708,6 +708,38 @@ export async function edaWiring(
     }
     const powerSymbols = Array.isArray(input) ? true : (input as { powerSymbols?: boolean })?.powerSymbols;
 
+    // ---- 拦住「只连部分引脚」的自毁操作（在 toCtx 之前，避免被别的错误遮住）----
+    //
+    // 实测：agent 换完器件后看到报错，自己调 eda_wiring 只声明了
+    // `VBUS_5V: [C1.1]` / `GND: [C1.2]` —— eda_wiring 会**重画该网络在本页的所有线**，
+    // 结果 U1.1/U1.3/C2.2 全被断开，整张图坏掉，而工具返回成功。
+    //
+    // 判据：该网络在 intent 里原有 N 个成员，这次只声明 M 个且 M < N → 拒绝并点名漏了谁。
+    const shrink: string[] = [];
+    for (const n of nets) {
+      const prev = (edaState(ctx).intent?.nets ?? []).find((p) => p.name === n.name);
+      if (!prev) continue;
+      const prevPins = new Set((prev.pins ?? []).map(String));
+      const nowPins = new Set((n.pins ?? []).map(String));
+      const dropped = [...prevPins].filter((p) => !nowPins.has(p));
+      if (dropped.length > 0) {
+        shrink.push(`${n.name} 少了 ${dropped.join('/')}（原 ${prevPins.size} 个引脚，现在只声明 ${nowPins.size} 个）`);
+      }
+    }
+    if (shrink.length > 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'WIRING_WOULD_BREAK_NET',
+          message: `这次 eda_wiring 会拆掉已有连接：${shrink.join('；')}`,
+          fixHint:
+            'eda_wiring 会重画该网络在本页的全部走线，所以**必须声明该网络的完整成员**。' +
+            '如果你只是想换一个器件，用 eda_replace 即可（它会自动按引脚号接回原网络）。' +
+            '确实要改网络拓扑时，把所有应该相连的引脚都列进来。',
+        },
+      };
+    }
+
     const c = toCtx(edaState(ctx));
     const st = edaState(ctx);
     const placed = st.placed ?? {};
