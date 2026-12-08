@@ -90,6 +90,22 @@ export class AgentLoop {
     return kept.length > 0 ? kept : all;
   }
 
+  /**
+   * 中止时统一拼摘要：**任何一条中止路径都要带进度**。
+   * 原来只有「超步数」那条带了，LLM 报错和连续失败这两条还是光秃秃一句 ——
+   * 而后者恰恰是用户最需要知道「做到哪了」的时候（说明前面已经干了不少活）。
+   */
+  private abortSummary(reason: string, steps: Step[]): string {
+    const report = summarizeProgress(
+      steps.map((st) => ({
+        tool: st.tool,
+        ok: st.result?.ok === true,
+        data: st.result?.ok === true ? st.result.data : undefined,
+      })),
+    );
+    return steps.length > 0 ? `${reason}\n${renderProgress(report)}` : reason;
+  }
+
   async run(goal: string): Promise<RunResult> {
     const steps: Step[] = [];
     const messages: LlmMessage[] = [
@@ -107,7 +123,12 @@ export class AgentLoop {
       try {
         response = await this.provider.complete(messages, this.exposedTools() as never);
       } catch (err) {
-        return { ok: false, steps, failedAt: 'llm', summary: `LLM 调用失败：${(err as Error).message}` };
+        return {
+          ok: false,
+          steps,
+          failedAt: 'llm',
+          summary: this.abortSummary(`LLM 调用失败：${(err as Error).message}`, steps),
+        };
       }
 
       // assistant 轮：内容与 tool_calls 一起入历史（缺了 tool_calls，回填的 tool 消息会被模型拒绝）
@@ -172,7 +193,10 @@ export class AgentLoop {
             ok: false,
             steps,
             failedAt: call.name,
-            summary: `连续 ${maxFails} 次失败，已中止：${result.ok ? '' : result.error.message}`,
+            summary: this.abortSummary(
+              `连续 ${maxFails} 次失败，已中止：${result.ok ? '' : result.error.message}`,
+              steps,
+            ),
           };
         }
       }
@@ -180,24 +204,15 @@ export class AgentLoop {
       if (steps.length >= maxSteps) break;
     }
 
-    // **超步数不能只丢一句「已中止」。**
-    // 实测踩过：某次两级电路跑到 40 步被截断，其实原理图 ERC 已通过、PCB 已同步、
-    // 只差最后布线——但输出让人以为什么都没做成，用户只能从头再来。
-    // 这里按工具历史还原进度，给出「做到哪了 + 下一步做什么」。
-    const report = summarizeProgress(
-      steps.map((s) => ({
-        tool: s.tool,
-        ok: s.result?.ok === true,
-        data: s.result?.ok === true ? s.result.data : undefined,
-      })),
-    );
+    // 超步数：走统一的 abortSummary（和 LLM 失败、连续失败用的是同一套进度还原）
     return {
       ok: false,
       steps,
       failedAt: 'maxSteps',
-      summary:
-        `超过最大步数 ${maxSteps}（工具调用 ${toolCallsTotal} 次），已中止。\n` +
-        renderProgress(report),
+      summary: this.abortSummary(
+        `超过最大步数 ${maxSteps}（工具调用 ${toolCallsTotal} 次），已中止`,
+        steps,
+      ),
     };
   }
 }
@@ -206,7 +221,7 @@ const DEFAULT_SYSTEM_PROMPT = `你是硬件设计 Agent。规则：
 1. 任何设计结论都必须来自工具结果，不得凭空断言。
 2. 工具返回 ok:false 时，先读 error.code 与 fixHint，再决定下一步；不要重复同样的失败调用。
 3. 涉及器件选型时，必须展示被淘汰项与理由，不得只给一个结论。
-4. 产出前必须跑 wish_verify；有 error 不得声称完成。`;
+4. 产出前必须跑 eda_review；有 error 不得声称完成。`;
 
 // ---------------------------------------------------------------------------
 // 确定性流水线
