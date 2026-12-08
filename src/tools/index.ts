@@ -941,7 +941,7 @@ export function createRegistry(): ToolRegistry {
     name: 'eda_pcb_route',
     title: 'PCB 布线（飞线驱动）',
     description:
-      '按飞线画走线（官方 autoRouting 不可用）。默认 astar 网格寻路，能在障碍间绕行、尽量避免交叉；engine:lshape 是旧的两条 L 形候选。返回布线前后飞线数与每条的路径类型。',
+      '按飞线画走线（官方 autoRouting 不可用）。默认 astar 网格寻路，能在障碍间绕行、尽量避免交叉。\n\n**引脚密集（SOP/QFN 等 pitch < 50mil）必须用双面板**：传 layers:[1,2]，先用顶层布，布不通的自动换到基层并打两个过孔。单层在这种情况下物理上布不下（焊盘障碍带会盖住邻脚），硬布会画出穿越线导致短路。\n\n返回 complete 字段说明是否全部布通——false 说明这块板还不能制造。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -953,6 +953,14 @@ export function createRegistry(): ToolRegistry {
         clearanceMil: { type: 'number', description: '最小间距 mil，默认 8' },
         skipNets: { type: 'array', items: { type: 'string' }, description: '跳过这些网络不布线（典型：GND 交给铺铜）' },
         maxTraces: { type: 'number', description: '最多处理多少条飞线，默认 60' },
+        layers: {
+          type: 'array',
+          items: { type: 'number' },
+          description:
+            '要布哪几层，默认 [layer] 即单层。**引脚密集时传 [1,2] 走双面板**：顶层布不通的自动换到底层并打过孔',
+        },
+        viaHoleMil: { type: 'number', description: '双面板过孔孔径 mil，默认 12' },
+        viaDiaMil: { type: 'number', description: '双面板过孔外径 mil，默认 24' },
       },
     },
     idempotent: false,
@@ -961,6 +969,9 @@ export function createRegistry(): ToolRegistry {
       i: {
         style?: 'L' | 'straight';
         layer?: number;
+        layers?: number[];
+        viaHoleMil?: number;
+        viaDiaMil?: number;
         widthMil?: number;
         maxTraces?: number;
         engine?: 'astar' | 'lshape';

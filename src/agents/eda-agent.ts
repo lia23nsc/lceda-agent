@@ -29,7 +29,8 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 - eda_pcb_sync()               **原理图 → PCB**：导入器件与网络（含封装焊盘）
 - eda_pcb_layout(engine?,gap?)  **PCB 布局**：默认网格（保证不重叠）；engine:auto 走官方 autoLayout
 - eda_pcb_outline(w,h)        **PCB 板框**：矩形/圆角外形（没有板框 Gerber 缺外形层、无法下单）
-- eda_pcb_route(skipNets?)    **PCB 布线**：A* 网格寻路（官方 autoRouting 在本环境不可用）
+- eda_pcb_route(skipNets?,layers?) **PCB 布线**：A* 网格寻路（官方 autoRouting 在本环境不可用）。
+  **密引脚器件（SOP/QFN，pitch < 50mil）必须传 layers:[1,2] 走双面板**，单层物理上布不下
 - eda_pcb_pour(nets?)         **PCB 铺铜**：GND 用铺铜连接比拉走线标准（阻抗低/散热好/省通道）
 - eda_pcb_silkscreen(title?)  **PCB 丝印**：标位号 + 板名（没有丝印的板没法装配）
 - eda_pcb_status()             PCB 状态：元件/焊盘/板框/飞线
@@ -52,7 +53,8 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
    - eda_pcb_sync → 器件与网络进 PCB（看返回的 netFixed 与 pcbNets，网络没进去就是没同步成功）
    - eda_pcb_layout → 网格布局（看 movedCount）
    - **eda_pcb_outline({width, height})** → 画板框（**必须先有板框**，否则 Gerber 缺外形层）
-   - **eda_pcb_route({skipNets: ["GND"]})** → 只布信号网络，GND 交给铺铜
+   - **eda_pcb_route({skipNets: ["GND"], layers: [1,2]})** → 只布信号网络，GND 交给铺铜，双面板
+   - 看返回的 **complete**：false 说明还有飞线没布通，这块板不能制造。**不要忽略它**
    - **eda_pcb_pour({nets: ["GND"], layers: [1]})** → GND 铺铜
    - **eda_pcb_silkscreen({title})** → 标位号 + 板名（装配必需，不要漏）
    - eda_pcb_status → 确认元件/焊盘/板框/飞线
