@@ -649,7 +649,66 @@ export async function edaPcbRoute(
     //  ② 更糟的是它会去改布局/改线宽，结果把 **剩 3 条弄成剩 7 条**——
     //     因为重新布局会清掉已布好的走线，之前 16 段的成果全丢。
     // 所以这里不只说「别重试」，还要说「什么时候可以收手」。
-    // 先把精确复核出的间距风险报出来（这是 DRC 一定会挑的）
+    // **走线压焊盘**的精确复核（不同网络 = 短路，比间距问题严重）。
+    // 网格 A* 把焊盘当"加 expand 的矩形"避让，但实际线段可能擦过。
+    // 实测 DRC 会报 DRC_PAD_TRACE × 4~6，而 router 一无所知，
+    // Agent 只能「布线 → review → 报错 → 改 → 重布」地循环。
+    const padHits: string[] = [];
+    {
+      const { padLineDistance } = await import('../kernel/checker/geometry.ts');
+      const seen = new Set<string>();
+      // **注意字段名**：这里的 geom.pads 是 route 内部类型
+      // { net, layer, x, y, hw, hh }，**没有 num，也没有 w/h**；
+      // 而 padLineDistance 要的 GeomPad 是 { num, netName, layerId, w, h, shape }。
+      // 两套类型字段名完全不同，直接传会拿到 undefined（焊盘编号显示成 "?"）。
+      // 这是 HANDOFF 里记过的坑，这里必须显式映射。
+      for (const ln of geom.lines) {
+        if ((ln.width ?? 0) >= viaDia) continue; // 跳过过孔伪线（由 viaBlocked 管）
+        for (const pad of geom.pads) {
+          if (pad.layer !== ln.layer) continue;
+          if (pad.net && ln.net && pad.net === ln.net) continue; // 同网络是连通，不是短路
+          const padLabel = `(${Math.round(pad.x)},${Math.round(pad.y)})`;
+          const d = padLineDistance(
+            {
+              num: padLabel,
+              netName: pad.net ?? '',
+              layerId: pad.layer,
+              x: pad.x,
+              y: pad.y,
+              w: pad.hw * 2,
+              h: pad.hh * 2,
+              shape: 'RECT',
+            },
+            {
+              x1: ln.x1, y1: ln.y1, x2: ln.x2, y2: ln.y2,
+              width: ln.width ?? width,
+              netName: ln.net,
+              layerId: ln.layer,
+            },
+          );
+          if (d > 0) continue; // 相交或重叠才算压上
+          const key = `${ln.net ?? '?'}|${padLabel}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          padHits.push(`${ln.net ?? '?'} 的走线压在 ${pad.net || '无名'} 焊盘 ${padLabel} 上`);
+          if (padHits.length >= 6) break;
+        }
+        if (padHits.length >= 6) break;
+      }
+    }
+
+    // 先报最短路的短路风险
+    if (padHits.length > 0) {
+      warnings.push(
+        `**⛔ ${padHits.length} 处走线压在异网络焊盘上（短路，绝不能下单）**：` +
+          padHits.slice(0, 3).join('；') +
+          (padHits.length > 3 ? ` …共 ${padHits.length} 处` : '') +
+          '。处理：`eda_pcb_layout({engine:"cluster",gap:120})` 拉开器件后重布，' +
+          '或减小线宽/间距（widthMil:6, clearanceMil:6）',
+      );
+    }
+
+    // 再把精确复核出的间距风险报出来（这是 DRC 一定会挑的）
     if (spacingRisks.length > 0) {
       // **区分「短路」和「间距紧张」——两者严重性差一个量级。**
       // 实测出现过 `边距 0.0mil`：那不是间距不足，是两条不同网络的走线重叠 = 短路。
@@ -740,6 +799,7 @@ export async function edaPcbRoute(
         warnings,
         /** 精确复核出的「边距不足」段落（route 认为过、DRC 可能会报） */
         ...(spacingRisks.length ? { spacingRisks } : {}),
+        ...(padHits.length ? { padShortRisks: padHits } : {}),
         hint: complete
           ? '全部飞线已布通。用 eda_review({scope:"pcb"}) 再确认 DRC'
           : `⚠ 还有 ${remaining} 条飞线未布通，这块板不能直接制造`,
