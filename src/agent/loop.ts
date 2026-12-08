@@ -10,6 +10,7 @@
 import { ToolRegistry, type Session } from './session.ts';
 import type { LlmMessage, LlmProvider, RunResult, Step, ToolResult } from './types.ts';
 import { renderPlaybook } from './error-playbook.ts';
+import { summarizeProgress, renderProgress } from './progress.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -179,11 +180,24 @@ export class AgentLoop {
       if (steps.length >= maxSteps) break;
     }
 
+    // **超步数不能只丢一句「已中止」。**
+    // 实测踩过：某次两级电路跑到 40 步被截断，其实原理图 ERC 已通过、PCB 已同步、
+    // 只差最后布线——但输出让人以为什么都没做成，用户只能从头再来。
+    // 这里按工具历史还原进度，给出「做到哪了 + 下一步做什么」。
+    const report = summarizeProgress(
+      steps.map((s) => ({
+        tool: s.tool,
+        ok: s.result?.ok === true,
+        data: s.result?.ok === true ? s.result.data : undefined,
+      })),
+    );
     return {
       ok: false,
       steps,
       failedAt: 'maxSteps',
-      summary: `超过最大步数 ${maxSteps}（工具调用 ${toolCallsTotal} 次），已中止`,
+      summary:
+        `超过最大步数 ${maxSteps}（工具调用 ${toolCallsTotal} 次），已中止。\n` +
+        renderProgress(report),
     };
   }
 }

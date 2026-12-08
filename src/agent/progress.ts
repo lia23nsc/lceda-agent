@@ -1,0 +1,184 @@
+/**
+ * 运行进度摘要：超步数/中途失败时，告诉调用方「做到哪了、下一步该干什么」。
+ *
+ * **为什么需要**：原来超步数只返回一句「超过最大步数 40，已中止」——
+ * 用户不知道板子画到哪了、要不要重跑、还是接着做。而 Agent 明明已经走完十几步，
+ * 那些工作全被一句话抹掉。
+ *
+ * 实测踩过：某次两级电路跑到 40 步被截断，其实原理图已经 ERC 通过、
+ * PCB 已同步、只差最后布线——但输出让人以为什么都没做成。
+ *
+ * 这里按工具调用历史还原里程碑，产出人能直接看的进度。
+ */
+
+export type ProgressStep = {
+  tool: string;
+  ok: boolean;
+  /** 工具返回的 data（可能没有） */
+  data?: unknown;
+};
+
+export type ProgressReport = {
+  /** 一句话进度，如「原理图完成，PCB 布到一半」 */
+  headline: string;
+  /** 已完成的里程碑 */
+  done: string[];
+  /** 还差的步骤 */
+  remaining: string[];
+  /** 给下一步的具体建议 */
+  nextAction: string;
+};
+
+function num(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function field(data: unknown, key: string): unknown {
+  return data && typeof data === 'object' ? (data as Record<string, unknown>)[key] : undefined;
+}
+
+/**
+ * 从步骤历史还原进度。纯函数，方便单测。
+ */
+export function summarizeProgress(steps: ProgressStep[]): ProgressReport {
+  const done: string[] = [];
+  const remaining: string[] = [];
+
+  const okTools = steps.filter((s) => s.ok).map((s) => s.tool);
+  const has = (t: string): boolean => okTools.includes(t);
+  const last = (t: string): ProgressStep | undefined =>
+    [...steps].reverse().find((s) => s.tool === t && s.ok);
+
+  // ---- 原理图 ----
+  const projectStep = last('eda_project');
+  if (projectStep) {
+    done.push('工程与图页已建立');
+  } else {
+    remaining.push('eda_project 建工程');
+  }
+
+  const placeCount = okTools.filter((t) => t === 'eda_place').length;
+  if (placeCount > 0) done.push(`已放置 ${placeCount} 个器件`);
+  else if (projectStep) remaining.push('eda_place 放器件');
+
+  const wired = last('eda_wiring');
+  if (wired) {
+    const wires = num(field(wired.data, 'wires'));
+    const single = field(wired.data, 'singlePinNets');
+    const unchanged = field(wired.data, 'unchanged') === true;
+    done.push(
+      wired && unchanged
+        ? '连线保持有效（幂等短路，未改动）'
+        : `已连线${wires !== undefined ? `（${wires} 段）` : ''}`,
+    );
+    if (Array.isArray(single) && single.length > 0) {
+      remaining.push(`处理 ${single.length} 个单引脚网络（等于没连）`);
+    }
+  } else if (placeCount > 0) {
+    remaining.push('eda_wiring 连线');
+  }
+
+  const schReview = [...steps]
+    .reverse()
+    .find((s) => s.tool === 'eda_review' && s.ok && field(s.data, 'scope') !== 'pcb');
+  if (schReview) {
+    const v = String(field(schReview.data, 'verdict') ?? '');
+    if (v === 'pass') done.push('原理图审查通过（ERC 0 error）');
+    else remaining.push('按 eda_review 的 mustFix 修原理图问题');
+  }
+
+  // ---- PCB ----
+  const pcbStages: Array<[string, string]> = [
+    ['eda_pcb_sync', 'PCB 网络已同步'],
+    ['eda_pcb_outline', '板框已画'],
+    ['eda_pcb_layout', '器件已布局'],
+    ['eda_pcb_route', '已布线'],
+    ['eda_pcb_pour', 'GND 已铺铜'],
+    ['eda_pcb_silkscreen', '丝印已加'],
+  ];
+  let lastPcbIdx = -1;
+  for (const [tool, label] of pcbStages) {
+    if (has(tool)) {
+      done.push(label);
+      lastPcbIdx = pcbStages.findIndex(([t]) => t === tool);
+    }
+  }
+
+  // 布线是否真的布通（route 返回 complete:false 说明还有飞线）
+  const routeStep = last('eda_pcb_route');
+  let routingIncomplete = false;
+  if (routeStep) {
+    const after = num(field(routeStep.data, 'ratlinesAfter'));
+    const complete = field(routeStep.data, 'complete');
+    if (complete === false || (after !== undefined && after > 0)) {
+      routingIncomplete = true;
+      done.pop(); // 把「已布线」换成更准确的说法
+      done.push(`布线未完成（还剩 ${after ?? '若干'} 条飞线）`);
+    }
+  }
+
+  // ---- 制造文件 ----
+  const fabbed = last('eda_fab');
+  if (fabbed) {
+    done.push('制造文件已导出（Gerber/BOM/贴片坐标）');
+  } else if (has('eda_pcb_sync')) {
+    remaining.push('eda_fab 导出制造文件');
+  }
+
+  // 还没开始的 PCB 阶段
+  for (let i = lastPcbIdx + 1; i < pcbStages.length; i++) {
+    remaining.push(`${pcbStages[i]![0]} ${pcbStages[i]![1]}`);
+  }
+
+  // ---- 生成 headline 与 nextAction ----
+  let headline: string;
+  if (fabbed) {
+    headline = '已到导出阶段';
+  } else if (has('eda_pcb_sync')) {
+    headline = routingIncomplete ? 'PCB 布到一半' : 'PCB 进行中';
+  } else if (wired) {
+    headline = '原理图已连好，还没同步到 PCB';
+  } else if (placeCount > 0) {
+    headline = `已放 ${placeCount} 个器件，还没连线`;
+  } else if (projectStep) {
+    headline = '工程已建，还没放器件';
+  } else {
+    headline = '刚开始，还没建立工程';
+  }
+
+  let nextAction: string;
+  if (fabbed) {
+    // 已导出的优先级最高：说明主线走完了。remaining 里可能只是没做的可选步骤
+    // （比如没铺铜、没加丝印），不能因此把「再去做那些」当成下一步主线。
+    nextAction =
+      remaining.length > 0
+        ? `主线已完成（制造文件已导出）。还剩这些可完善：${remaining.slice(0, 3).join('、')}；` +
+          '要交付的话先用 eda_review({scope:"pcb"}) 确认没有 DRC 错误'
+        : '流程已走完，用 eda_review({scope:"pcb"}) 确认没有 DRC 错误后即可交付';
+  } else if (routingIncomplete) {
+    nextAction =
+      '接着 eda_pcb_route({layers:[1,2]})；若剩 ≤5 条属于可接受范围，' +
+      '记为需手工补线后继续 eda_pcb_pour / eda_pcb_silkscreen / eda_fab';
+  } else if (remaining.length > 0) {
+    nextAction = `下一步：${remaining[0]}`;
+  } else {
+    nextAction = '继续按流程推进';
+  }
+
+  return { headline, done, remaining, nextAction };
+}
+
+/** 把进度渲染成一段人能直接读的文本 */
+export function renderProgress(r: ProgressReport): string {
+  const lines: string[] = [`进度：${r.headline}`];
+  if (r.done.length > 0) {
+    lines.push('已完成：');
+    for (const d of r.done) lines.push(`  · ${d}`);
+  }
+  if (r.remaining.length > 0) {
+    lines.push('还没做：');
+    for (const x of r.remaining.slice(0, 5)) lines.push(`  · ${x}`);
+  }
+  lines.push(`建议：${r.nextAction}`);
+  return lines.join('\n');
+}
