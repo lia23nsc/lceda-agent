@@ -34,6 +34,7 @@ import { select, type PartCandidate, type SlotRequirement } from '../kernel/sele
 import { validateSpec, type ProductSpec } from '../ir/spec.ts';
 import { fetchPartSource } from '../lib/partlib/build.ts';
 import { loadPool } from '../lib/partlib/part-pool.ts';
+import { findSubstitutes } from '../lib/partlib/substitute.ts';
 import { refdesPrefix } from '../lib/partlib/refdes.ts';
 import { emitSymbolFromShape } from '../lib/shape/symbol.ts';
 import { emitFootprintFromShape } from '../lib/shape/footprint.ts';
@@ -1033,6 +1034,38 @@ export function createRegistry(): ToolRegistry {
     idempotent: true,
     implemented: true,
     handler: async (i: { scope?: 'sch' | 'pcb' | 'all' }, ctx: ToolContext) => edaReview(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_find_substitute',
+    title: '找同规格替代件',
+    description:
+      '给定一个 C 码，找同类别同规格（如 100nF 0402）的其他料。用于「用户点名的料换不成」时自己找等效件，而不是停下来问人。LED/IC/MCU 这类会拒绝——换型号改变功能。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lcsc: { type: 'string', description: '原器件 C 码，如 C1525' },
+        limit: { type: 'number', description: '最多返回几个，默认 8' },
+      },
+      required: ['lcsc'],
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { lcsc?: string; limit?: number }, _ctx: ToolContext): Promise<ToolResult> => {
+      const code = (i.lcsc ?? '').trim().toUpperCase();
+      if (!/^C\d+$/.test(code)) {
+        return { ok: false, error: { code: 'INVALID_LCSC', message: '需要形如 C1234 的 C 码' } };
+      }
+      const r = findSubstitutes(code, i.limit ?? 8);
+      const data = {
+        ...r,
+        hint:
+          r.candidates.length > 0
+            ? `可换用 ${r.candidates[0]!.lcsc}（${r.candidates[0]!.spec ?? '同规格'}）——先确认它能在 eda_search 里查到再用 eda_replace`
+            : r.warnings[0] ?? '没有可替换件',
+      };
+      return { ok: true, data };
+    },
   });
 
   reg.register({

@@ -14,6 +14,7 @@
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
 import { readLocalPart } from '../lib/partlib/local-lib.ts';
+import { findSubstitutes } from '../lib/partlib/substitute.ts';
 
 type EdaState = {
   sessionId?: string;
@@ -405,13 +406,32 @@ export async function edaReplace(
                 return false;
               }
             })();
+
+            // **自动带上同规格替代件**：大多数情况 Agent 自己能换成"另一个厂的 100nF 0402"，
+            // 不该停下来问人。这里直接查好候选塞进 fixHint，省掉一次工具往返。
+            const subs = (() => {
+              try {
+                return findSubstitutes(newLcsc);
+              } catch {
+                return null;
+              }
+            })();
+            const alt =
+              subs && subs.candidates.length > 0
+                ? `\n可直接换用：${subs.candidates
+                    .slice(0, 3)
+                    .map((c) => `${c.lcsc}(${c.package}/${c.spec ?? '同规格'}/库存${c.stock})`)
+                    .join('、')}` +
+                  `（匹配策略：${subs.strategy}）` +
+                  (subs.warnings.length ? `\n注意：${subs.warnings.join('；')}` : '')
+                : '\n没有找到同规格替代件，需要 eda_search 按参数搜，或换设计方案。';
+
             return inLocal
               ? `**没有删除任何东西**。${newLcsc} 在**本地库**里有，但 A 路径（驱动编辑器）只能放官方综合库的器件——` +
                 '编辑器的 replace 要求目标器件已在某个库中，本地库的 .part.eprj3 它不认识。' +
-                '两条路：① 用 eda_search 找官方库里的等效器件（同规格不同厂商）再 eda_replace；' +
-                '② 如果必须用这个料，改用 `wish build`（B 路径直接生成工程文件，能用全部本地库器件）'
-              : `**没有删除任何东西**。官方综合库和本地库都没有 ${newLcsc}。` +
-                '先用 eda_search 搜规格（如 "MLCC 100nF 0402"）找到真实存在的 C 码再重试，不要自己编。';
+                alt +
+                '\n如果必须用这个料，改用 `wish build`（B 路径直接生成工程文件，能用全部本地库器件）'
+              : `**没有删除任何东西**。官方综合库和本地库都没有 ${newLcsc}。` + alt;
           })(),
         },
       };
