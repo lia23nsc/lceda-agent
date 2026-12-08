@@ -11,6 +11,7 @@ import type { ToolResult, ToolContext } from '../agent/types.ts';
 import { listSessions, invoke, locateCli } from '../lceda/cli.ts';
 import { refdesPrefix, nextDesignator } from '../lib/partlib/refdes.ts';
 import { loadPool } from '../lib/partlib/part-pool.ts';
+import { findSpot } from '../kernel/layout/spot.ts';
 import { toolFailure } from './tool-error.ts';
 import {
   ensureProject,
@@ -59,20 +60,10 @@ type EdaState = {
 const MIN_GAP_X = 220;
 const MIN_GAP_Y = 160;
 
-function avoidCollision(
-  wanted: { x: number; y: number },
-  taken: Array<{ designator: string; x: number; y: number }>,
-): { x: number; y: number; adjusted: boolean } {
-  let { x, y } = wanted;
-  let adjusted = false;
-  for (let guard = 0; guard < 12; guard++) {
-    const hit = taken.find((p) => Math.abs(p.x - x) < MIN_GAP_X && Math.abs(p.y - y) < MIN_GAP_Y);
-    if (!hit) break;
-    x = hit.x + MIN_GAP_X;
-    adjusted = true;
-  }
-  return { x, y, adjusted };
-}
+// 旧的 avoidCollision 已移除：它只会「发现冲突就 x = hit.x + gap」，
+// 也就是**只往右挪**，实测把 (280,420) 一路推到 (600,420)；
+// 而且没有边界约束、循环 12 次后仍冲突就硬放，留下重叠。
+// 现在用 kernel/layout/spot.ts 的 findSpot（环向外扩找最近空位，确定性、有边界、找不到就失败）。
 
 function edaState(ctx: ToolContext): EdaState {
   const d = (ctx.session.state.design as { eda?: EdaState } | null) ?? {};
@@ -586,7 +577,21 @@ export async function edaPlace(
     // 自动避让：模型给的坐标往往太近，这里保证不会和已放置的元件挤在一起
     const taken = edaState(ctx).positions ?? [];
     const wanted = { x: input.x ?? 160, y: input.y ?? 520 };
-    const spot = avoidCollision(wanted, taken);
+    const spot = findSpot(wanted, taken, { gapX: MIN_GAP_X, gapY: MIN_GAP_Y, maxRings: 8 });
+    if (!spot.ok) {
+      // **找不到空位就明确失败**，不要偷偷塞在一个重叠的位置上。
+      // 原来循环 12 次后硬放，留下重叠的器件——后面 review 报「元件重叠」，
+      // Agent 还得回头查是哪两个、为什么重叠，比一开始就报错成本高得多。
+      return {
+        ok: false,
+        error: {
+          code: 'PLACE_NO_SPACE',
+          message: spot.reason ?? '附近没有可用空位',
+          fixHint:
+            '把坐标挪远一点（比如 x 再 +400），或者先 eda_remove 删掉不用的器件腾地方',
+        },
+      };
+    }
     const { x, y } = spot;
     const { componentId } = await placeComponent({ sessionId: c.sessionId, cliPath: cli }, dev, x, y);
     if (!componentId) {
