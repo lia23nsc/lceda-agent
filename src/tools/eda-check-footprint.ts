@@ -162,32 +162,80 @@ export async function edaCheckFootprint(
     const failed = results.filter((r) => r.ok && r.data.verdict === 'overlap');
     const errored = results.filter((r) => !r.ok);
 
+    // **给每个 blocked 的器件直接配上替代件建议。**
+    //
+    // 实测踩过：Agent 看到「C9900012741 焊盘重叠」之后，自己用 eda_search
+    // 连搜 10 次找替代料（C9900016143 → LDO 3.3V SOT-23-5 → C2873606 → …），
+    // 把 30 步预算烧掉三分之一。它不知道有 eda_find_substitute 能直接给候选。
+    //
+    // 与其在提示词里反复强调，不如**在这里就把答案给它**：
+    // blocked 项直接带 substitutes，Agent 一步就能换料。
+    const blocked: Array<{
+      lcsc: string;
+      reason: string;
+      substitutes: Array<{ lcsc: string; spec: string | null; stock: number }>;
+      /** 没有现成替代件时，给一个能直接拿去 eda_search 的关键词 */
+      searchHint?: string;
+    }> = [];
+    for (const r of failed) {
+      if (!r.ok) continue;
+      const worst = r.data.overlaps[0];
+      let subs: Array<{ lcsc: string; spec: string | null; stock: number }> = [];
+      try {
+        const { findSubstitutes } = await import('../lib/partlib/substitute.ts');
+        const s = findSubstitutes(r.data.lcsc, 3);
+        subs = s.candidates.map((x) => ({ lcsc: x.lcsc, spec: x.spec, stock: x.stock }));
+      } catch {
+        /* 器件不在池里就没有建议，不影响体检结论 */
+      }
+      // 池里没有原器件时（很常见：立创自编码）给个搜索关键词，
+      // 免得 Agent 自己瞎试——实测它为此连搜了 10 次。
+      let searchHint: string | undefined;
+      if (subs.length === 0) {
+        const name = r.data.deviceName || '';
+        // 器件名形如 "IC,LDO,PT5108-33,3.3V,SOT23-5" → 提取类别 + 关键参数
+        const parts = name.split(/[,;]/).map((x) => x.trim()).filter(Boolean);
+        const cat = parts.find((x) => /LDO|DCDC|MCU|MOS|BJT|LED|OPAMP|LDO|Regulator/i.test(x));
+        const volt = parts.find((x) => /^\d+(\.\d+)?V$/i.test(x));
+        const pkgRaw = parts.find((x) => /SOT|SOP|QFN|DFN|SOIC|TSSOP|MSOP|BGA|LQFP/i.test(x));
+        const pkg = pkgRaw?.replace(/_/g, ' ').split('_')[0];
+        const kw = [cat?.replace(/^IC,?/i, '').trim(), volt, pkg].filter(Boolean).join(' ').trim();
+        if (kw) searchHint = kw;
+      }
+      blocked.push({
+        lcsc: r.data.lcsc,
+        reason: worst ? `${worst.a}与${worst.b} 沿${worst.axis}压进${worst.depth}mil` : '焊盘重叠',
+        substitutes: subs,
+        ...(searchHint ? { searchHint } : {}),
+      });
+    }
+
+    const blockedText = blocked
+      .map((b) =>
+        b.substitutes.length
+          ? `${b.lcsc}（${b.reason}）→ 可换 ${b.substitutes.map((s) => `${s.lcsc}/${s.spec ?? '同规格'}`).join('、')}`
+          : `${b.lcsc}（${b.reason}）→ 没有现成替代件` +
+            (b.searchHint ? `，用 eda_search({keyword:"${b.searchHint}"}) 找同规格的` : '，要 eda_search 按参数找'),
+      )
+      .join('；');
+
     return {
       ok: true,
       data: {
         checked: uniq.length,
         /** 封装没问题、可直接放的 */
         usable: passed.map((r) => (r.ok ? r.data.lcsc : '')),
-        /** 焊盘重叠、放上板会短路的 */
-        blocked: failed.map((r) => {
-          if (!r.ok) return { lcsc: '', reason: '' };
-          const worst = r.data.overlaps[0];
-          return {
-            lcsc: r.data.lcsc,
-            reason: worst ? `${worst.a}与${worst.b} 沿${worst.axis}压进${worst.depth}mil` : '焊盘重叠',
-          };
-        }),
+        /** 焊盘重叠、放上板会短路的（带替代件建议） */
+        blocked,
         /** 查不到的 */
         errors: errored.map((r) => (r.ok ? { lcsc: '', code: '', message: '' } : { lcsc: r.lcsc, code: r.code, message: r.message })),
         details: results.map((r) => (r.ok ? r.data : { lcsc: r.lcsc, error: r.message })),
         hint:
           passed.length > 0
             ? `**可用：${passed.map((r) => (r.ok ? r.data.lcsc : '')).join('、')}**` +
-              (failed.length > 0
-                ? `；排除 ${failed.length} 个（焊盘重叠）：${failed.map((r) => (r.ok ? r.data.lcsc : '')).join('、')}`
-                : '')
-            : failed.length > 0
-              ? `这批 ${failed.length} 个器件封装都有问题，换一批候选（eda_search 搜别的厂商/规格）`
+              (blocked.length > 0 ? `。要排除：${blockedText}` : '')
+            : blocked.length > 0
+              ? `这批都不行：${blockedText}`
               : '一个都没查到，先用 eda_search 确认 C 码真实存在',
       },
     };
