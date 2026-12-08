@@ -118,6 +118,10 @@ export type RouteResult = {
   nets: string[];
   failed: number;
   layer: number;
+  /** 实际用到的层（双面板时是 [1,2]） */
+  usedLayers?: number[];
+  /** 打的过孔数 */
+  vias?: number;
   widthMil: number;
   /** 每条飞线的路径选择（越靠前越说明冲突多） */
   picks: Array<{ net: string; path: 'H-then-V' | 'V-then-H' | 'straight'; cost: number }>;
@@ -147,6 +151,16 @@ export async function edaPcbRoute(
     clearanceMil?: number;
     /** 跳过这些网络（比如 GND 交给铺铜连接），默认 [] */
     skipNets?: string[];
+    /**
+     * 要布哪几层，默认 `[layer]` 即只布主层。
+     * 传 `[1,2]` 走**双面板**：先在顶层布，布不通的自动换到底层并打两个过孔。
+     * 引脚密集（SOP/QFN）的板单层物理上布不下，必须用这个。
+     */
+    layers?: number[];
+    /** 过孔孔径（mil），默认 12 */
+    viaHoleMil?: number;
+    /** 过孔外径（mil），默认 24 */
+    viaDiaMil?: number;
   },
   ctx: ToolContext,
 ): Promise<ToolResult> {
@@ -163,6 +177,16 @@ export async function edaPcbRoute(
     const useAstar = (input.engine ?? 'astar') === 'astar';
     const gridStep = Math.max(4, Math.min(40, input.gridStep ?? 10));
     const clearanceMil = Math.max(4, input.clearanceMil ?? 8);
+    // 过孔尺寸（mil）：常见 0.3/0.6mm ≈ 12/24mil
+    const viaHole = Math.max(6, input.viaHoleMil ?? 12);
+    const viaDia = Math.max(viaHole + 6, input.viaDiaMil ?? 24);
+    // 要布几层：默认只布主层；传 [1,2] 就走双面板（布不通的自动换到底层 + 过孔）
+    const routeLayers = (() => {
+      const raw = input.layers?.length ? input.layers : [layer];
+      const clean = [...new Set(raw.map((x) => Number(x)))].filter((x) => x === 1 || x === 2);
+      return clean.length > 0 ? clean : [1];
+    })();
+    const dualLayer = routeLayers.length > 1;
     // 跳过的网络（典型用途：GND 不拉走线，靠铺铜连接）
     const skipSet = new Set((input.skipNets ?? []).map((n) => n.trim()).filter(Boolean));
     const sessionId = st.sessionId;
@@ -275,11 +299,19 @@ export async function edaPcbRoute(
     let traces = 0;
     let failed = 0;
 
-    const drawSeg = async (net: string, x1: number, y1: number, x2: number, y2: number): Promise<boolean> => {
+    // `onLayer` 默认用主层；双面板时第二遍会传 2（Bottom）
+    const drawSeg = async (
+      net: string,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      onLayer = layer,
+    ): Promise<boolean> => {
       if (Math.abs(x2 - x1) < 0.01 && Math.abs(y2 - y1) < 0.01) return true;
       const r = await invoke<{ ok: boolean }>(sessionId, `
         try {
-          await eda.pcb_PrimitiveLine.create(${JSON.stringify(net)}, ${layer},
+          await eda.pcb_PrimitiveLine.create(${JSON.stringify(net)}, ${onLayer},
             ${x1}, ${y1}, ${x2}, ${y2}, ${width});
           return { ok: true };
         } catch (e) { return { ok: false }; }
@@ -287,14 +319,32 @@ export async function edaPcbRoute(
       if (r.value?.ok) {
         // 立刻并入本地几何，让后续飞线的评分看到它。
         // 字段名对齐内部 `Geom` 类型：net / layer / width（**不是** GeomLine 的 netName/layerId）
-        geom.lines.push({ net, layer, width, x1, y1, x2, y2 });
+        geom.lines.push({ net, layer: onLayer, width, x1, y1, x2, y2 });
         traces++;
         return true;
       }
       return false;
     };
 
+    /** 打一个过孔（把顶层和底层连起来） */
+    const placeVia = async (net: string, x: number, y: number): Promise<boolean> => {
+      const r = await invoke<{ ok: boolean }>(sessionId, `
+        try {
+          await eda.pcb_PrimitiveVia.create(${JSON.stringify(net)}, ${x}, ${y}, ${viaHole}, ${viaDia});
+          return { ok: true };
+        } catch (e) { return { ok: false }; }
+      `, { cliPath: cli, timeoutMs: 60_000 });
+      if (r.value?.ok) {
+        vias++;
+        // 过孔是双面连接点：两层都算「已有铜」，后续布线要避让
+        geom.lines.push({ net, layer: 1, width: viaDia, x1: x, y1: y, x2: x, y2: y });
+        return true;
+      }
+      return false;
+    };
+
     let skippedByNet = 0;
+    let vias = 0;
 
     // ---- 可制造性预检：是不是物理上就布不下 ----
     //
@@ -330,7 +380,20 @@ export async function edaPcbRoute(
         `[route] 引脚密度警告：${confPins.length} 个引脚落在异网络焊盘的障碍带内 —— ${confPins.slice(0, 4).join(' ')}`,
       );
     }
-    for (const rl of ratlines) {
+    // ---- 分层布线 ----
+    //
+    // 引脚密集时单层物理上布不下（SOP pitch 37.4mil，焊盘 39.4mil，
+    // 光焊盘障碍带就把邻脚盖住了）。双面板是第一轮的失败项换到另一层再试，
+    // 成功的话在两端各打一个过孔把两层连起来。
+    const failedByLayer: Ratline[] = [];
+    const layerPlan = dualLayer ? routeLayers : [layer];
+    for (let layerIdx = 0; layerIdx < layerPlan.length; layerIdx++) {
+      const activeLayer = layerPlan[layerIdx]!;
+      const isFallbackRound = layerIdx > 0;
+      // 第二轮只处理第一轮没布通的
+      const todo = isFallbackRound ? failedByLayer.splice(0) : ratlines;
+
+    for (const rl of todo) {
       const net = rl.net;
       if (net) seenNets.add(net);
       if (net && skipSet.has(net)) {
@@ -340,7 +403,7 @@ export async function edaPcbRoute(
       }
 
       if (style === 'straight') {
-        const ok = await drawSeg(net, rl.x1, rl.y1, rl.x2, rl.y2);
+        const ok = await drawSeg(net, rl.x1, rl.y1, rl.x2, rl.y2, activeLayer);
         if (!ok) failed++;
         picks.push({ net, path: 'straight', cost: 0 });
         continue;
@@ -348,11 +411,11 @@ export async function edaPcbRoute(
 
       // L 形两条候选（作为 A* 的兜底，也便于对比）
       const costA =
-        segCost(rl.x1, rl.y1, rl.x2, rl.y1, net, layer, geom) +
-        segCost(rl.x2, rl.y1, rl.x2, rl.y2, net, layer, geom);
+        segCost(rl.x1, rl.y1, rl.x2, rl.y1, net, activeLayer, geom) +
+        segCost(rl.x2, rl.y1, rl.x2, rl.y2, net, activeLayer, geom);
       const costB =
-        segCost(rl.x1, rl.y1, rl.x1, rl.y2, net, layer, geom) +
-        segCost(rl.x1, rl.y2, rl.x2, rl.y2, net, layer, geom);
+        segCost(rl.x1, rl.y1, rl.x1, rl.y2, net, activeLayer, geom) +
+        segCost(rl.x1, rl.y2, rl.x2, rl.y2, net, activeLayer, geom);
 
       if (useAstar) {
         // A* 网格寻路：障碍 = 其他网络的焊盘 + 已有走线（含本轮刚画的）
@@ -363,7 +426,8 @@ export async function edaPcbRoute(
           // 注意：`geom` 是 route 内部的 `Geom` 类型（字段 hw/hh/net/layer），
           // **不是** extract 的 `GeomPad`（那是 w/h/netName/layerId）。
           // 两者字段名不同，混用会得到 undefined → 障碍尺寸 NaN → 布线不再避让。
-          traces: geom.lines.map((l) => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, net: l.net })),
+          // **只把同一层的线当障碍**：底层的走线不该挡住顶层布线。
+          traces: geom.lines.filter((l) => l.layer === activeLayer).map((l) => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, net: l.net })),
           pads: geom.pads.map((p) => ({ x: p.x, y: p.y, w: p.hw * 2, h: p.hh * 2, net: p.net })),
           bounds,
           step: gridStep,
@@ -378,13 +442,25 @@ export async function edaPcbRoute(
             const b = res.path[i + 1]!;
             // drawSeg 内部已把成功的线段并入 geom.lines（供后续飞线避让），
             // 这里不要重复 push，否则同一段会被算两次障碍。
-            if (!(await drawSeg(net, a.x, a.y, b.x, b.y))) ok = false;
+            if (!(await drawSeg(net, a.x, a.y, b.x, b.y, activeLayer))) ok = false;
           }
-          if (!ok) failed++;
+          if (!ok) { failed++; }
+          else if (isFallbackRound) {
+            // **换层布线必须在两端打过孔。**
+            // 底层走线如果不打孔，SMD 焊盘（只在顶层有铜）根本没连上——
+            // 飞线会「看起来消失了」但实际是断路。
+            await placeVia(net, rl.x1, rl.y1);
+            await placeVia(net, rl.x2, rl.y2);
+          }
           picks.push({ net, path: 'astar', cost: res.path.length });
           continue;
         }
-        // A* 找不到 → 退回 L 形（低成本路径），并记入失败统计
+        // A* 找不到 → 若还有下一层可换，记下来交给下一轮；否则才退回 L 形
+        if (isFallbackRound === false && dualLayer) {
+          failedByLayer.push(rl);
+          picks.push({ net, path: 'astar', cost: -2 });
+          continue;
+        }
         picks.push({ net, path: costA <= costB ? 'H-then-V' : 'V-then-H', cost: Math.min(costA, costB) + 1000 });
       } else {
         picks.push({ net, path: costA <= costB ? 'H-then-V' : 'V-then-H', cost: costA <= costB ? costA : costB });
@@ -392,10 +468,17 @@ export async function edaPcbRoute(
 
       const useA = costA <= costB;
       const ok = useA
-        ? (await drawSeg(net, rl.x1, rl.y1, rl.x2, rl.y1)) && (await drawSeg(net, rl.x2, rl.y1, rl.x2, rl.y2))
-        : (await drawSeg(net, rl.x1, rl.y1, rl.x1, rl.y2)) && (await drawSeg(net, rl.x1, rl.y2, rl.x2, rl.y2));
+        ? (await drawSeg(net, rl.x1, rl.y1, rl.x2, rl.y1, activeLayer)) && (await drawSeg(net, rl.x2, rl.y1, rl.x2, rl.y2, activeLayer))
+        : (await drawSeg(net, rl.x1, rl.y1, rl.x1, rl.y2, activeLayer)) && (await drawSeg(net, rl.x1, rl.y2, rl.x2, rl.y2, activeLayer));
       if (!ok) failed++;
     }
+
+    // 换层轮：本层布完还有失败的（且没有下一层了）→ 记失败
+    if (failedByLayer.length > 0 && layerIdx === layerPlan.length - 1) {
+      failed += failedByLayer.length;
+      failedByLayer.length = 0;
+    }
+    } // 结束 layerPlan 循环
 
     // ---- 3) 重算飞线，验证连通性 ----
     const verify = await invoke<{ after: number }>(sessionId, `
@@ -459,6 +542,8 @@ export async function edaPcbRoute(
         nets: [...seenNets],
         failed,
         layer,
+        usedLayers: layerPlan,
+        vias,
         widthMil: width,
         picks,
         warnings,
