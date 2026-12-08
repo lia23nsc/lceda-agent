@@ -20,6 +20,7 @@ import { precheckForImport } from '../lib/eprj3/precheck.ts';
 import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, edaCheck } from './eda.ts';
 import { edaFab } from './eda-fab.ts';
 import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
+import { edaPcbFixPads } from './eda-pad-fix.ts';
 import { edaPcbRoute } from './eda-route.ts';
 import { edaPcbOutline } from './eda-outline.ts';
 import { edaPcbPour } from './eda-pour.ts';
@@ -829,6 +830,24 @@ export function createRegistry(): ToolRegistry {
     idempotent: true,
     implemented: true,
     handler: async (i: { formats?: never; outDir?: string }, ctx: ToolContext) => edaFab(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_pcb_fix_pads',
+    title: '修焊盘重叠',
+    description:
+      '把同一封装内**物理重叠**的焊盘缩小到不再重叠。实测有些封装焊盘比引脚 pitch 还大（39.4mil 焊盘 / 37.4mil pitch），相邻焊盘粘在一起导致飞线混乱、过孔短路、板子报废。只缩小不放大，最多缩到 60%。注意：这只改当前板，不改封装库。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dryRun: { type: 'boolean', description: '只计算不落盘，默认 false' },
+        minScale: { type: 'number', description: '最小缩放比例，默认 0.6（最多缩到原尺寸 60%）' },
+      },
+    },
+    idempotent: false,
+    implemented: true,
+    handler: async (i: { dryRun?: boolean; minScale?: number }, c: ToolContext): Promise<ToolResult> =>
+      edaPcbFixPads(i, c),
   });
 
   reg.register({
