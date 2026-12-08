@@ -397,7 +397,7 @@ export async function edaPcbLayout(
         return { des: nd.id, x: Math.round(targetCenterX - offX), y: Math.round(targetCenterY - offY) };
       });
 
-      const apply = await invoke<{ ok: boolean; done: number; err?: string }>(st.sessionId, `
+      const apply = await invoke<{ ok: boolean; done: number; err?: string; clearedTraces?: number }>(st.sessionId, `
         const moves = ${JSON.stringify(moves)};
         const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
         const byDes = new Map(cs.map(c => [String(c.designator || ''), String(c.primitiveId || '')]));
@@ -408,7 +408,29 @@ export async function edaPcbLayout(
           try { await eda.pcb_PrimitiveComponent.modify(cid, { x: m.x, y: m.y }); done++; } catch (e) {}
         }
         await new Promise(r => setTimeout(r, 600));
-        return { ok: true, done };
+
+        // **挪了器件就必须清掉旧走线。**
+        // 走线的两个端点固定在画布坐标上，器件一移动，走线就成了「挂在空气里的悬空段」，
+        // 但 router 的几何里它们还在（当障碍、当已连通），于是：
+        //   · 新布线和旧走线互相挡
+        //   · 「已连通」判断失真，飞线数不降反增
+        // 实测证据：某块板 route 剩 3 条 → 重排 layout → route 变成剩 7 条。
+        // 所以只要真挪动了器件，就把旧走线和过孔一起清掉（板框/器件/焊盘都保留）。
+        let clearedTraces = 0;
+        if (done > 0) {
+          try {
+            const oldLines = (await eda.pcb_PrimitiveLine.getAll().catch(() => [])) || [];
+            const ids = oldLines.filter(l => Number(l.layer) !== 11).map(l => l.primitiveId).filter(Boolean);
+            if (ids.length > 0) { await eda.pcb_PrimitiveLine.delete(ids); clearedTraces += ids.length; }
+          } catch (e) {}
+          try {
+            const oldVias = (await eda.pcb_PrimitiveVia.getAll().catch(() => [])) || [];
+            const vids = oldVias.map(v => v.primitiveId).filter(Boolean);
+            if (vids.length > 0) { await eda.pcb_PrimitiveVia.delete(vids); clearedTraces += vids.length; }
+          } catch (e) {}
+          await new Promise(r => setTimeout(r, 400));
+        }
+        return { ok: true, done, clearedTraces };
       `, { cliPath: cli, timeoutMs: budget });
 
       const warnings: string[] = [];
@@ -478,6 +500,8 @@ export async function edaPcbLayout(
           engine: 'cluster',
           components: nodes.length,
           movedCount: apply.value?.done ?? 0,
+          /** 挪器件时一并清掉的旧走线/过孔数（器件一动原来的走线就失效了） */
+          clearedTraces: apply.value?.clearedTraces ?? 0,
           placed: moves,
           usedNets: nets.length,
           bbox: laid.bbox,
