@@ -412,12 +412,63 @@ export async function edaPcbLayout(
       `, { cliPath: cli, timeoutMs: budget });
 
       const warnings: string[] = [];
-      if (laid.bbox.w + 400 > 0 && laid.bbox.h + 400 > 0) {
-        warnings.push(
-          '连接感知布局排出的占位是 ' + Math.round(laid.bbox.w + 2 * gap) + 'x' +
-          Math.round(laid.bbox.h + 2 * gap) + 'mil，' +
-          '板框至少要这么大才不会越界',
-        );
+
+      // **板框不够大就自动撑开。**
+      // 实测踩过：Agent 自己拍板框尺寸（840x494）比布局需要的还小，
+      // 于是陷入「layout → outline → route → 还是不通 → 再 outline」的循环，
+      // 40 步都没走完。布局本来就知道自己需要多大地方，顺手把框撑好，省掉 2-3 步。
+      const needW = Math.ceil((laid.bbox.w + 2 * gap + 200) / 50) * 50;
+      const needH = Math.ceil((laid.bbox.h + 2 * gap + 200) / 50) * 50;
+      let outlineFixed = false;
+      {
+        const cur = await invoke<{ ok: boolean; w: number; h: number }>(st.sessionId, `
+          const polys = ((await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [])
+            .filter(p => Number(p.layer) === 11);
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+          for (const p of polys) {
+            let raw = p.polygon;
+            if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (e) { continue; } }
+            const flat = (raw && raw.polygon) || raw;
+            if (!Array.isArray(flat)) continue;
+            const nums = [];
+            for (const v of flat) { const n = Number(v); if (Number.isFinite(n)) nums.push(n); }
+            for (let k = 0; k + 1 < nums.length; k += 2) {
+              x0 = Math.min(x0, nums[k]); x1 = Math.max(x1, nums[k]);
+              y0 = Math.min(y0, nums[k+1]); y1 = Math.max(y1, nums[k+1]);
+            }
+          }
+          return { ok: Number.isFinite(x0), w: Number.isFinite(x0) ? x1 - x0 : 0, h: Number.isFinite(y0) ? y1 - y0 : 0 };
+        `, { cliPath: cli, timeoutMs: budget });
+        const haveW = cur.value?.w ?? 0;
+        const haveH = cur.value?.h ?? 0;
+        if (haveW + 1 < needW || haveH + 1 < needH) {
+          const { rectPoints, toPolygonSource } = await import('./eda-outline.ts');
+          const src = toPolygonSource(rectPoints(needW, needH, 0, 0));
+          const made = await invoke<{ ok: boolean; err?: string }>(st.sessionId, `
+            const oldOnes = ((await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [])
+              .filter(x => Number(x.layer) === 11);
+            const oldIds = oldOnes.map(x => x.primitiveId).filter(Boolean);
+            if (oldIds.length > 0) { try { await eda.pcb_PrimitivePolyline.delete(oldIds); } catch (e) {} }
+            const poly = await eda.pcb_MathPolygon.createPolygon(${JSON.stringify(src)});
+            if (!poly) return { ok: false, err: 'createPolygon 失败' };
+            const pl = await eda.pcb_PrimitivePolyline.create('', 11, poly, 10, false);
+            if (!pl) return { ok: false, err: 'PrimitivePolyline.create 失败' };
+            await new Promise(r => setTimeout(r, 400));
+            return { ok: true };
+          `, { cliPath: cli, timeoutMs: budget });
+          if (made.value?.ok) {
+            outlineFixed = true;
+            warnings.push(
+              `板框原来是 ${Math.round(haveW)}x${Math.round(haveH)}mil，放不下布局，` +
+                `**已自动撑到 ${needW}x${needH}mil**`,
+            );
+          } else {
+            warnings.push(
+              `板框只有 ${Math.round(haveW)}x${Math.round(haveH)}mil，布局需要 ${needW}x${needH}mil，` +
+                `自动撑开失败（${made.value?.err ?? '未知'}）——请手动 eda_pcb_outline({width:${needW},height:${needH}})`,
+            );
+          }
+        }
       }
       warnings.push('按「共享网络数」把器件拉近再分离重叠；不是最优解，但比按数量摆网格更贴布线需求');
 

@@ -333,11 +333,23 @@ export async function edaPcbRoute(
      * 在 VBUS 焊盘上钻一个 GND 孔 —— 直接短路。
      * 所以打孔前必须确认这个位置没有被异网络的焊盘占住。
      */
+    /** 本次布线已放过的过孔。**必须记下来**——原来只查焊盘、不查自己刚打的孔，
+     *  实测 cluster 布局排紧后有块板换了 14 次层，过孔互撞出 3 个 DRC_VIA_VIA，
+     *  而 placeVia 一声不响全放行了（板子直接短路）。 */
+    const placedVias = [];
+
     const viaBlocked = (net: string, x: number, y: number): string | null => {
       for (const p of geom.pads) {
         if (p.net && p.net === net) continue;         // 自己网络的焊盘：连通是目的
         if (Math.abs(p.x - x) < p.hw + viaDia / 2 && Math.abs(p.y - y) < p.hh + viaDia / 2) {
           return `${p.net || '(无名)'}@(${Math.round(p.x)},${Math.round(p.y)})`;
+        }
+      }
+      // 已放的过孔也要查：异网过孔孔心距小于孔径就是短路
+      for (const v of placedVias) {
+        if (v.net === net) continue;                  // 同网过孔本来就该连
+        if (Math.hypot(v.x - x, v.y - y) < viaDia) {
+          return `已放过孔 ${v.net}@(${Math.round(v.x)},${Math.round(v.y)})`;
         }
       }
       return null;
@@ -358,6 +370,7 @@ export async function edaPcbRoute(
       `, { cliPath: cli, timeoutMs: 60_000 });
       if (r.value?.ok) {
         vias++;
+        placedVias.push({ net, x, y }); // 记下来，后面打孔要避开
         // 过孔是双面连接点：两层都算「已有铜」，后续布线要避让
         geom.lines.push({ net, layer: 1, width: viaDia, x1: x, y1: y, x2: x, y2: y });
         geom.lines.push({ net, layer: 2, width: viaDia, x1: x, y1: y, x2: x, y2: y });
