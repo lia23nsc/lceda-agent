@@ -342,7 +342,38 @@ export async function edaSearch(
       }
     }
 
-    if (hits.length === 0) {
+    // ---- 同时查本地库 ----
+    //
+    // 本地库（library/parts/*.part.eprj3）里的器件是 B 路径自己构建出来的，
+    // 官方综合库里查不到。之前 eda_search 只查官方库，于是
+    // 「搜 C1525 返回一堆 UC1525AL / CY7C1525 芯片」——按 C 码搜反而不准，
+    // 而 C1525 明明就在本地库里。
+    const { localPartPath, readLocalPart } = await import('../lib/partlib/local-lib.ts');
+    const { existsSync } = await import('node:fs');
+    const localHits: Array<{ lcsc: string; name: string; package: string }> = [];
+    const kwUpper = kw.toUpperCase();
+    // 直接给 C 码：本地库有就是精确命中
+    if (/^C\d+$/i.test(kw)) {
+      const lp = readLocalPart(kwUpper);
+      if (lp) localHits.push({ lcsc: kwUpper, name: lp.title, package: lp.package });
+    } else {
+      // 关键词：在本地库的 26+ 个器件里做个包含匹配
+      try {
+        const { loadPool } = await import('../lib/partlib/part-pool.ts');
+        for (const p of loadPool()) {
+          if (localPartPath(p.lcsc) && existsSync(localPartPath(p.lcsc))) {
+            const hay = `${p.name} ${p.model} ${p.package} ${p.category}`.toLowerCase();
+            if (hay.includes(kw.toLowerCase())) {
+              localHits.push({ lcsc: p.lcsc, name: p.name, package: p.package });
+            }
+          }
+        }
+      } catch {
+        /* 本地库读不到不影响主流程 */
+      }
+    }
+
+    if (hits.length === 0 && localHits.length === 0) {
       return {
         ok: true,
         data: {
@@ -357,13 +388,19 @@ export async function edaSearch(
       ok: true,
       data: {
         keyword: kw,
-        count: hits.length,
+        count: hits.length + localHits.length,
+        /** 本地库命中（优先用，A 路径可直接放） */
+        ...(localHits.length ? { localDevices: localHits } : {}),
+        /** 官方综合库命中 */
         devices: hits.map((h) => ({
           lcsc: h.supplierId ?? '',
           name: h.name,
           libraryUuid: h.libraryUuid,
         })),
-        hint: '用上面 devices[].lcsc 里真实的 C 码去 eda_place，不要编造',
+        hint:
+          localHits.length > 0
+            ? `本地库命中 ${localHits.length} 个（${localHits.map((x) => x.lcsc).join('/')}），这些可直接 eda_place；其余来自官方综合库`
+            : '用上面 devices[].lcsc 里真实的 C 码去 eda_place，不要编造',
       },
     };
   } catch (err) {
