@@ -187,11 +187,41 @@ export async function edaPcbOutline(
       const all = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];
       const on11 = all.filter(x => Number(x.layer) === 11).length;
 
+      // **顺手检查：新板框放得下现有焊盘吗。**
+      // 踩过的坑：cluster 布局会自动把板框撑到够大，但 Agent 紧跟着又调一次
+      // eda_pcb_outline({width:1200,height:800}) 把它改小，于是 8 个焊盘跑到框外，
+      // review 报 DRC_BOARD_EDGE——白折腾好几步。
+      // 这里只报警不阻止（用户可能真想缩小），但要把该用的尺寸算出来。
+      let overflow = 0;
+      let needW = 0;
+      let needH = 0;
+      try {
+        const padsNow = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
+        let px0 = Infinity, py0 = Infinity, px1 = -Infinity, py1 = -Infinity;
+        for (const p of padsNow) {
+          const pd = p.pad;
+          const pw = Array.isArray(pd) && pd.length >= 3 ? Number(pd[1]) || 0 : 0;
+          const ph = Array.isArray(pd) && pd.length >= 3 ? Number(pd[2]) || 0 : 0;
+          const x = Number(p.x), y = Number(p.y);
+          px0 = Math.min(px0, x - pw / 2); px1 = Math.max(px1, x + pw / 2);
+          py0 = Math.min(py0, y - ph / 2); py1 = Math.max(py1, y + ph / 2);
+          // 新板框从 (x0,y0) 画到 (x0+w, y0-h)
+          if (x - pw / 2 < x0 || x + pw / 2 > x0 + w || y - ph / 2 < y0 - h || y + ph / 2 > y0) overflow++;
+        }
+        if (overflow > 0) {
+          needW = Math.ceil((px1 - Math.min(x0, px0) + 200) / 50) * 50;
+          needH = Math.ceil((Math.max(y0, py1) - py0 + 200) / 50) * 50;
+        }
+      } catch (e) {}
+
       return {
         ok: true,
         polySource,
         polylineId: String(pl.primitiveId || pl),
         layer11: on11,
+        overflow,
+        needW,
+        needH,
       };
     `, { cliPath: cli, timeoutMs: 150_000 });
 
@@ -210,6 +240,19 @@ export async function edaPcbOutline(
     const warnings: string[] = [];
     if ((v.layer11 ?? 0) === 0) {
       warnings.push('API 返回成功但层 11 上没有图元——板框可能没真正落盘');
+    }
+
+    // 板框比器件还小 = 器件跑出框外，Gerber 会被切掉
+    const overflow = (v as { overflow?: number }).overflow ?? 0;
+    const needW = (v as { needW?: number }).needW ?? 0;
+    const needH = (v as { needH?: number }).needH ?? 0;
+    if (overflow > 0) {
+      warnings.push(
+        `**板框放不下现有器件**：${overflow} 个焊盘跑到框外（这块板框是 ${w}x${h}mil）。` +
+          (needW > 0 ? `至少要 ${needW}x${needH}mil。` : '') +
+          '要么加大板框，要么先 eda_pcb_layout({engine:"cluster"}) 让布局自动撑到合适大小' +
+          '——注意 **layout 之后再调 outline 会把它撑开的尺寸改回去**',
+      );
     }
 
     return {

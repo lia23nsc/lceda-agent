@@ -608,6 +608,29 @@ export async function edaPcbRoute(
     const ratlinesBefore = prep.value.ratlines.length;
     const remaining = after;
     const complete = remaining === 0;
+
+    // **密度导致的剩余飞线：要明确说「重试没用」，并给出「什么时候该接受」。**
+    // 实测两件事：
+    //  ① Agent 拿到「剩 1 条」会再调一次 route，白费一步；
+    //  ② 更糟的是它会去改布局/改线宽，结果把 **剩 3 条弄成剩 7 条**——
+    //     因为重新布局会清掉已布好的走线，之前 16 段的成果全丢。
+    // 所以这里不只说「别重试」，还要说「什么时候可以收手」。
+    if (tooDense && remaining > 0) {
+      const acceptable = remaining <= 5;
+      warnings.push(
+        `**剩下这 ${remaining} 条，重试 eda_pcb_route 不会有改善**——` +
+          '它们是「引脚被异网络焊盘的禁布区包住」，是布局层面的死结（Type-C/密引脚封装常见）。' +
+          (acceptable
+            ? `**${remaining} 条属可接受范围**：把它们记为「需手工补线」，` +
+              '**直接继续 eda_pcb_pour / eda_pcb_silkscreen / eda_fab 导出制造文件**，' +
+              '在总结里如实说明这几条要手工补。不要为了这几条去重排布局——' +
+              '重新 layout 会清掉已布好的走线，实测有人把剩 3 条弄成剩 7 条'
+            : `条数偏多（>5），值得试一次改布局：eda_pcb_layout({engine:"cluster",gap:120})` +
+              ' 然后再 route；仍然不够就减小线宽（widthMil:6, clearanceMil:6）。' +
+              '**但最多试 2 次**，否则会把已布好的走线反复清掉'),
+      );
+    }
+
     if (tooDense) {
       // **文案必须区分单层/双面板**——实测用着双面板却报「单层布不通」，
       // Agent 会以为再调一次就能换层解决，白试一轮（实测 route[27] 0 段）。

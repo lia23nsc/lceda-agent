@@ -75,8 +75,15 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
    - eda_pcb_sync → 器件与网络进 PCB（看返回的 netFixed 与 pcbNets，网络没进去就是没同步成功）
    - eda_pcb_layout({engine:"cluster"}) → **连接感知布局**（推荐，器件按网络关系排），看 movedCount
    - **eda_pcb_outline({width, height})** → 画板框（**必须先有板框**，否则 Gerber 缺外形层）
+     顺序很重要：**先 outline 再 layout**。cluster 布局会自动把板框撑到够大，
+     若在 layout 之后再调 outline，会把它撑开的尺寸改回去，器件立刻跑出框外
    - **eda_pcb_route({skipNets: ["GND"], layers: [1,2]})** → 只布信号网络，GND 交给铺铜，双面板
    - 看返回的 **complete**：false 说明还有飞线没布通，这块板不能制造。**不要忽略它**
+   - **布不通时的收手规则**（很重要）：看 warnings 里那条「剩下这 N 条」
+     · **N ≤ 5 就收手**：记为「需手工补线」，继续 pour / silkscreen / fab 导出制造文件，
+       在总结里如实说明。**别为了这 N 条重排布局**——重新 layout 会清掉已布好的走线，
+       实测有人把剩 3 条弄成剩 7 条
+     · N > 5 才值得试一次 cluster 重排、或减小线宽（widthMil:6, clearanceMil:6），**最多试 2 次**
    - **eda_pcb_pour({nets: ["GND"], layers: [1]})** → GND 铺铜
    - **eda_pcb_silkscreen({title})** → 标位号 + 板名（装配必需，不要漏）
    - eda_pcb_status → 确认元件/焊盘/板框/飞线
