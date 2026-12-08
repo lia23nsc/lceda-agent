@@ -12,6 +12,7 @@ import type { LlmMessage, LlmProvider, RunResult, Step, ToolResult } from './typ
 import { renderPlaybook } from './error-playbook.ts';
 import { summarizeProgress, renderProgress } from './progress.ts';
 import { clusterFailures, renderClusters } from './failure-cluster.ts';
+import { loadSnapshot, saveSnapshot, renderResumeContext } from './resume.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -32,6 +33,8 @@ export type AgentLoopOptions = {
   hardMaxSteps?: number;
   /** 超过软预算后，连续多少步没有新里程碑就提前收手。默认 6 */
   stallSteps?: number;
+  /** 是否注入「上次运行的进度」（同工程重复运行时有用）。默认 true */
+  resume?: boolean;
   systemPrompt?: string;
   /**
    * **工具白名单**：只有名字匹配的工具会暴露给模型。
@@ -149,6 +152,34 @@ export class AgentLoop {
     };
   }
 
+  /**
+   * 把这次运行的进度落盘，供**下一次运行**接着做。
+   *
+   * 四条出口都要调（超步数 / 连续失败 / LLM 报错 / 正常完成）——
+   * 尤其前三条：那正是用户最需要「下次接着来」的时候。
+   * 正常完成也存（endedBy:'done'），因为 loadSnapshot 会据此判断「不用再恢复」。
+   */
+  private persistRun(goal: string, steps: Step[], endedBy: 'budget' | 'failed' | 'llm' | 'done'): void {
+    try {
+      const report = summarizeProgress(
+        steps.map((st) => ({
+          tool: st.tool,
+          ok: st.result?.ok === true,
+          data: st.result?.ok === true ? st.result.data : undefined,
+        })),
+      );
+      saveSnapshot(this.session.state, {
+        at: new Date().toISOString(),
+        goal,
+        report,
+        endedBy,
+      });
+      this.session.save();
+    } catch {
+      /* 快照存不下不影响本次运行结果 */
+    }
+  }
+
   private abortSummary(reason: string, steps: Step[]): string {
     const report = summarizeProgress(
       steps.map((st) => ({
@@ -164,8 +195,21 @@ export class AgentLoop {
     const steps: Step[] = [];
     const messages: LlmMessage[] = [
       { role: 'system', content: this.opts.systemPrompt ?? DEFAULT_SYSTEM_PROMPT },
-      { role: 'user', content: goal },
     ];
+
+    // **跨会话恢复**：同工程上次跑到一半被截断时，把进度注入上下文。
+    // 不做这件事的话，用户只能从头再来——而中止时打印的那段摘要只是给人看的文本，
+    // 下一次运行完全不知道它存在。
+    // 注入措辞明确区分「相关就接着做 / 全新任务就忽略」，避免把新任务带偏。
+    let resumed = false;
+    if (this.opts.resume !== false) {
+      const snap = loadSnapshot(this.session.state);
+      if (snap && snap.endedBy !== 'done') {
+        messages.push({ role: 'user', content: renderResumeContext(snap) });
+        resumed = true;
+      }
+    }
+    messages.push({ role: 'user', content: goal });
 
     const maxSteps = this.opts.maxSteps ?? 24;
     const maxFails = this.opts.maxConsecutiveFailures ?? 3;
@@ -208,6 +252,7 @@ export class AgentLoop {
       try {
         response = await this.provider.complete(messages, this.exposedTools() as never);
       } catch (err) {
+        this.persistRun(goal, steps, 'llm');
         return {
           ok: false,
           steps,
@@ -287,6 +332,7 @@ export class AgentLoop {
             content: JSON.stringify({ ok: false, ...blockedPayload }).slice(0, 6000),
           });
           if (consecutiveFailures >= maxFails) {
+            this.persistRun(goal, steps, 'failed');
             return {
               ok: false,
               steps,
@@ -357,6 +403,7 @@ export class AgentLoop {
 
         consecutiveFailures = result.ok ? 0 : consecutiveFailures + 1;
         if (consecutiveFailures >= maxFails) {
+          this.persistRun(goal, steps, 'failed');
           return {
             ok: false,
             steps,
@@ -372,6 +419,7 @@ export class AgentLoop {
     }
 
     // 超步数：走统一的 abortSummary（和 LLM 失败、连续失败用的是同一套进度还原）
+    this.persistRun(goal, steps, 'budget');
     return {
       ok: false,
       steps,
