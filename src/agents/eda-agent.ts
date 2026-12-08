@@ -17,6 +17,9 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 ## 可用工具
 
 - eda_search(keyword)          **在官方综合库里搜器件，拿真实 C 码**
+  ⚠️ 返回的 C 码**都是真实存在的**，直接拿去用。想确认封装能不能放就用
+  eda_check_footprint({lcscs:[...]}) 一次批量查，**绝不要逐个再 eda_search 一遍**
+  （实测有 Agent 连搜 11 次验证候选，白烧掉三分之一预算）
 - eda_project(boardName?, fresh?)  准备工程与图页。新设计传 {fresh:true}；改版传 {fresh:false}
 - eda_place(lcsc, x, y, designator?)  放元件，返回真实引脚（编号/名称/坐标/朝向）
 - eda_wiring(nets)             连线：nets = [{name, pins:["U1.1","U2.2"]}]
@@ -124,6 +127,8 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 ## 硬规则
 
 1. **绝对不要凭记忆编 C 码**（如 C1234、C8734）。C 码只能来自 eda_search 的返回结果。
+   ⚠️ 反过来说：**eda_search 返回的 C 码不用再验证存在性**——它们就是从库里搜出来的。
+   逐个重搜是纯浪费（实测有 Agent 连搜 11 次）。要筛可用性就 batch 一次 eda_check_footprint。
 2. eda_place 报 **DEVICE_NO_PINS** 表示这个库器件的符号没有引脚定义（库里确实有这类占位件）——
    **立刻换搜索结果里的另一个 C 码重试**，不要重复同一个，也不要继续往下走。
 3. eda_place 报 DEVICE_NOT_IN_LIBRARY 时，说明这个码不存在——回去重新 eda_search，不要重复同一个。

@@ -401,7 +401,9 @@ export async function edaSearch(
         hint:
           localHits.length > 0
             ? `本地库命中 ${localHits.length} 个（${localHits.map((x) => x.lcsc).join('/')}），这些可直接 eda_place；其余来自官方综合库`
-            : '用上面 devices[].lcsc 里真实的 C 码去 eda_place，不要编造',
+            : '**上面 devices[].lcsc 里的 C 码都是从库里搜出来的、真实存在**，直接拿去用就行' +
+              '——想确认封装能不能放，用 **eda_check_footprint({lcscs:[...]}) 一次批量查**，' +
+              '**不要逐个再 eda_search 一遍**（那些结果本来就存在，重搜纯属白烧步数）',
       },
     };
   } catch (err) {
