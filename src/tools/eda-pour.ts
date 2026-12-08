@@ -16,6 +16,7 @@
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
 import { toPolygonSource } from './eda-outline.ts';
+import { toolFailure } from './tool-error.ts';
 
 type EdaState = { sessionId?: string };
 
@@ -212,6 +213,6 @@ export async function edaPcbPour(
       } satisfies PourResult,
     };
   } catch (err) {
-    return { ok: false, error: { code: 'PCB_POUR_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'PCB_POUR_FAILED');
   }
 }

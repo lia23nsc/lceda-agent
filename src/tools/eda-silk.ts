@@ -350,6 +350,6 @@ export async function edaPcbSilkscreen(
       } satisfies SilkResult,
     };
   } catch (err) {
-    return { ok: false, error: { code: 'PCB_SILK_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'PCB_SILK_FAILED');
   }
 }

@@ -11,6 +11,7 @@ import type { ToolResult, ToolContext } from '../agent/types.ts';
 import { listSessions, invoke, locateCli } from '../lceda/cli.ts';
 import { refdesPrefix, nextDesignator } from '../lib/partlib/refdes.ts';
 import { loadPool } from '../lib/partlib/part-pool.ts';
+import { toolFailure } from './tool-error.ts';
 import {
   ensureProject,
   ensureBoard,
@@ -309,7 +310,7 @@ export async function edaCheck(_input: unknown, ctx: ToolContext): Promise<ToolR
       },
     };
   } catch (err) {
-    return { ok: false, error: { code: 'EDA_CHECK_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'EDA_CHECK_FAILED');
   }
 }
 
@@ -404,7 +405,7 @@ export async function edaSearch(
       },
     };
   } catch (err) {
-    return { ok: false, error: { code: 'EDA_SEARCH_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'EDA_SEARCH_FAILED');
   }
 }
 
@@ -551,7 +552,7 @@ export async function edaProject(
       },
     };
   } catch (err) {
-    return { ok: false, error: { code: 'EDA_PROJECT_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'EDA_PROJECT_FAILED');
   }
 }
 
@@ -674,7 +675,7 @@ export async function edaPlace(
       },
     };
   } catch (err) {
-    return { ok: false, error: { code: 'EDA_PLACE_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'EDA_PLACE_FAILED');
   }
 }
 
@@ -1132,7 +1133,7 @@ export async function edaWiring(
       },
     };
   } catch (err) {
-    return { ok: false, error: { code: 'EDA_WIRING_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'EDA_WIRING_FAILED');
   }
 }
 
@@ -1217,7 +1218,7 @@ export async function edaInspect(
       },
     };
   } catch (err) {
-    return { ok: false, error: { code: 'EDA_INSPECT_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'EDA_INSPECT_FAILED');
   }
 }
 

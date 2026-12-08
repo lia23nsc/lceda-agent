@@ -603,6 +603,6 @@ export async function edaPcbRoute(
       } satisfies RouteResult,
     };
   } catch (err) {
-    return { ok: false, error: { code: 'PCB_ROUTE_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'PCB_ROUTE_FAILED');
   }
 }

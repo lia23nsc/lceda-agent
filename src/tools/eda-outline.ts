@@ -211,6 +211,6 @@ export async function edaPcbOutline(
       } satisfies OutlineResult,
     };
   } catch (err) {
-    return { ok: false, error: { code: 'PCB_OUTLINE_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'PCB_OUTLINE_FAILED');
   }
 }

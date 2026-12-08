@@ -239,7 +239,7 @@ export async function edaRemove(
       } satisfies RemoveResult,
     };
   } catch (err) {
-    return { ok: false, error: { code: 'EDA_REMOVE_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'EDA_REMOVE_FAILED');
   }
 }
 
@@ -553,6 +553,6 @@ export async function edaReplace(
       },
     };
   } catch (err) {
-    return { ok: false, error: { code: 'EDA_REPLACE_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'EDA_REPLACE_FAILED');
   }
 }

@@ -152,6 +152,26 @@ const PLAYBOOKS: Record<string, Playbook> = {
     wrongMove: '不要用完全相同的参数重试',
     steps: ['看 message 里的异常原因', '改参数或换工具', '连续 2 次同样异常就停下来报告'],
   },
+
+  // ---- CLI 层（所有 EDA 操作的地基）----
+  CLI_TIMEOUT: {
+    retryable: true,
+    wrongMove: '不要连续重试同一个长时间操作——编辑器卡住了重试也一样卡',
+    steps: [
+      'CLI 已经自动重试过 1 次，还失败说明是真的卡住了',
+      '先 eda_diagnostics 看编辑器状态，或者 eda_project({fresh:false}) 重新握手',
+      '文档可能没就绪：等一下再单独调一次原操作',
+      '连续 2 次超时就停下来如实报告，不要耗光步数',
+    ],
+  },
+  CLI_NO_BINARY: {
+    retryable: false,
+    steps: [
+      '找不到嘉立创EDA CLI 可执行文件',
+      '确认编辑器已安装并至少启动过一次，或用环境变量 LCEDA_CLI 指定路径',
+      '这个错误重试没用，直接告诉用户',
+    ],
+  },
 };
 
 /** 查询某个错误码的修法；没有专门条目时返回 null */

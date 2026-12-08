@@ -246,7 +246,7 @@ export async function edaPcbSync(
       } satisfies PcbActionResult,
     };
   } catch (err) {
-    return { ok: false, error: { code: 'PCB_SYNC_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'PCB_SYNC_FAILED');
   }
 }
 
@@ -380,7 +380,7 @@ export async function edaPcbLayout(
       },
     };
   } catch (err) {
-    return { ok: false, error: { code: 'PCB_LAYOUT_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'PCB_LAYOUT_FAILED');
   }
 }
 
@@ -429,6 +429,6 @@ export async function edaPcbStatus(_input: unknown, ctx: ToolContext): Promise<T
 
     return { ok: true, data: { ...v, warnings } };
   } catch (err) {
-    return { ok: false, error: { code: 'PCB_STATUS_FAILED', message: (err as Error).message } };
+    return toolFailure(err, 'PCB_STATUS_FAILED');
   }
 }

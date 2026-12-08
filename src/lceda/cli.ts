@@ -86,6 +86,12 @@ export type CliOptions = {
   /** 可执行文件路径；不传则用 LCEDA_CLI 或自动探测 */
   cliPath?: string;
   timeoutMs?: number;
+  /**
+   * 瞬时故障重试次数上限（含首次），默认 2 即「失败后重试 1 次」。
+   * 只对超时/被杀/管道断这类**与状态无关**的失败重试；
+   * 业务错误（ok:false、参数不对）不重试——重试也不会变对。
+   */
+  retries?: number;
 };
 
 function resolveCli(opts: CliOptions): string {
@@ -97,35 +103,119 @@ function resolveCli(opts: CliOptions): string {
   return found.path;
 }
 
+/**
+ * 判断一个失败是不是「瞬时故障」，值得重试一次。
+ *
+ * 实测踩过：Agent 换料时 `sch_PrimitiveComponent.create` 偶发失败，
+ * 报出来的只有 `Command failed: ...`（没有真原因），
+ * Agent 只能放弃换料、绕一大圈。这类失败重试一次就好了。
+ *
+ * 只认**明确与状态无关**的信号：超时、进程被信号杀、管道断。
+ * 业务错误（ok:false、参数不对）绝不重试——重试也不会变对。
+ */
+export function isTransient(err: { code?: string; killed?: boolean; signal?: string; message?: string }): boolean {
+  const msg = String(err.message ?? '');
+  if (err.killed === true) return true; // 超时被杀
+  if (err.signal) return true;
+  if (err.code === 'ETIMEDOUT' || err.code === 'ECONNRESET' || err.code === 'EPIPE') return true;
+  // execFile 超时的典型措辞
+  if (/timed?\s*out|timeout/i.test(msg)) return true;
+  return false;
+}
+
+/** 带错误码的 CLI 失败，让上层（工具 / playbook）能按码处置 */
+export class CliError extends Error {
+  code: 'CLI_TIMEOUT' | 'CLI_NO_BINARY' | 'CLI_BAD_OUTPUT' | 'CLI_FAILED';
+  constructor(code: CliError['code'], message: string) {
+    super(message);
+    this.name = 'CliError';
+    this.code = code;
+  }
+}
+
+/** 把 CLI 失败整理成**能诊断**的信息：原因 + 退出码 + stderr + stdout 片段 */
+export function describeFailure(err: {
+  code?: string | number;
+  stdout?: string;
+  stderr?: string;
+  message?: string;
+  killed?: boolean;
+  signal?: string;
+}): string {
+  const bits: string[] = [];
+  // 先说「是什么性质的失败」——超时和业务失败的处理方式完全不同
+  if (err.killed === true || /timed?\s*out|timeout/i.test(String(err.message ?? ''))) {
+    bits.push('**超时**（编辑器可能卡住或文档没就绪）');
+  } else if (err.signal) {
+    bits.push(`被信号 ${err.signal} 终止`);
+  } else if (err.code === 'ENOENT') {
+    bits.push('**找不到 CLI 可执行文件**（检查 LCEDA_CLI 或安装路径）');
+  } else if (err.code !== undefined && err.code !== null) {
+    bits.push(`exit=${String(err.code)}`);
+  }
+  const stderr = String(err.stderr ?? '').trim();
+  if (stderr) bits.push(`stderr=${stderr.slice(0, 300)}`);
+  const stdout = String(err.stdout ?? '').trim();
+  if (stdout) bits.push(`stdout=${stdout.slice(0, 300)}`);
+  if (bits.length === 0) bits.push(String(err.message ?? '未知原因').slice(0, 400));
+  return bits.join(' | ');
+}
+
 /** 统一执行：返回解析后的 JSON envelope */
 export async function runCli<T = unknown>(
   args: string[],
   opts: CliOptions = {},
 ): Promise<CliEnvelope<T>> {
   const cli = resolveCli(opts);
-  try {
-    const { stdout } = await execFileAsync(cli, args, {
-      timeout: opts.timeoutMs ?? 120_000,
-      maxBuffer: 32 * 1024 * 1024,
-      windowsHide: true,
-    });
+  const attempts = Math.max(1, Math.min(3, opts.retries ?? 2));
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      return JSON.parse(stdout) as CliEnvelope<T>;
-    } catch {
-      throw new Error(`CLI 输出不是 JSON：${stdout.slice(0, 300)}`);
-    }
-  } catch (err) {
-    const e = err as { stdout?: string; stderr?: string; message?: string };
-    // CLI 在业务失败时可能仍以 0 退出但 ok:false；非 0 则把 stdout 里的 envelope 也解出来
-    if (e.stdout && e.stdout.trim().startsWith('{')) {
+      const { stdout } = await execFileAsync(cli, args, {
+        timeout: opts.timeoutMs ?? 120_000,
+        maxBuffer: 32 * 1024 * 1024,
+        windowsHide: true,
+      });
       try {
-        return JSON.parse(e.stdout) as CliEnvelope<T>;
+        return JSON.parse(stdout) as CliEnvelope<T>;
       } catch {
-        /* 落到下面统一抛 */
+        throw new CliError('CLI_BAD_OUTPUT', `CLI 输出不是 JSON：${stdout.slice(0, 300)}`);
       }
+    } catch (err) {
+      const e = err as {
+        code?: string | number;
+        stdout?: string;
+        stderr?: string;
+        message?: string;
+        killed?: boolean;
+        signal?: string;
+      };
+      // CLI 在业务失败时可能仍以 0 退出但 ok:false；非 0 则把 stdout 里的 envelope 也解出来
+      if (e.stdout && e.stdout.trim().startsWith('{')) {
+        try {
+          return JSON.parse(e.stdout) as CliEnvelope<T>;
+        } catch {
+          /* 落到下面 */
+        }
+      }
+      // 瞬时故障重试一次（间隔 600ms，给编辑器一点时间）
+      if (attempt < attempts && isTransient(e)) {
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+      const retried = attempt > 1 ? `（已重试 ${attempt - 1} 次仍失败）` : '';
+      // 带上错误码，让工具层和 error-playbook 能按码给出对症修法
+      const kind: CliError['code'] =
+        e.killed === true || /timed?\s*out|timeout/i.test(String(e.message ?? ''))
+          ? 'CLI_TIMEOUT'
+          : e.code === 'ENOENT'
+            ? 'CLI_NO_BINARY'
+            : 'CLI_FAILED';
+      throw new CliError(kind, `CLI 执行失败${retried}：${describeFailure(e)}`);
     }
-    throw new Error(`CLI 执行失败：${(e.stderr || e.message || '').slice(0, 400)}`);
   }
+  // 理论到不了这里
+  throw new Error('CLI 执行失败：未知');
 }
 
 /** 探测环境（--help / doctor） */
