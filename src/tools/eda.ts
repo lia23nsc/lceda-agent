@@ -1091,6 +1091,19 @@ export async function edaWiring(
     // 读不出来和真失败是两件完全不同的事，必须分开。
     const canVerify = actualNets.length > 0;
     const wiringVerified: boolean | null = !canVerify ? null : missingNets.length === 0;
+
+    // **单引脚网络**：声明里只有 1 个引脚的，等于没连。
+    // 这是最高频的漏连形态，之前要 Agent 另调 eda_check 才知道。
+    const singlePinNets = nets
+      .filter((n) => (n.pins ?? []).length <= 1)
+      .map((n) => `${n.name}(${(n.pins ?? []).join(',') || '无引脚'})`);
+    if (singlePinNets.length > 0) {
+      issues.push(
+        `**${singlePinNets.length} 个网络只有 1 个引脚**（等于没连）：${singlePinNets.join('、')}。` +
+          '信号网络两端都要连；确实不用的脚命名成 NC_xxx；接固定电平就并进 VCC/GND',
+      );
+    }
+
     if (wiringVerified !== true && declared.length > 0) {
       issues.push(
         !canVerify
@@ -1121,6 +1134,11 @@ export async function edaWiring(
         netsOnCanvas: actualNets,
         /** 网络核对结果：true=一致 / false=可能短路 / null=读不出来无法核对 */
         wiringVerified,
+        /**
+         * **单引脚网络**——最常见的「看起来连了其实没连」。
+         * 直接在这里给出来，Agent 就不用再单独调 eda_check 才知道漏连。
+         */
+        ...(singlePinNets.length ? { singlePinNets } : {}),
         ...(missingNets.length ? { missingNets } : {}),
         issues,
         ...(unresolved.length ? { unresolved } : {}),

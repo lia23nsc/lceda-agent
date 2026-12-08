@@ -805,7 +805,7 @@ export function createRegistry(): ToolRegistry {
     name: 'eda_check',
     title: '自查',
     description:
-      '原理图 DRC + 元件重叠 + intent 对比：核对你声明的网络表与实际画的网络是否一致。连线后必查。',
+      '**轻量自查**（DRC + 元件重叠 + intent 对比）。\n\n⚠️ **完整检查请用 eda_review({scope:"sch"})** —— 它包含 ERC 全量诊断，覆盖这里的每一项，而且能发现单引脚网络/悬空网络等更多问题。\n\n这个工具留作快速单点核对；正常流程用 review 就够了，别两个都调（白费一步）。',
     inputSchema: { type: 'object', properties: {} },
     idempotent: true,
     implemented: true,
