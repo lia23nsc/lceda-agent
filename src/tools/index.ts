@@ -21,6 +21,7 @@ import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, ed
 import { edaFab } from './eda-fab.ts';
 import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
 import { edaPcbFixPads } from './eda-pad-fix.ts';
+import { edaCheckFootprint } from './eda-check-footprint.ts';
 import { edaPcbRoute } from './eda-route.ts';
 import { edaPcbOutline } from './eda-outline.ts';
 import { edaPcbPour } from './eda-pour.ts';
@@ -830,6 +831,27 @@ export function createRegistry(): ToolRegistry {
     idempotent: true,
     implemented: true,
     handler: async (i: { formats?: never; outDir?: string }, ctx: ToolContext) => edaFab(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_check_footprint',
+    title: '封装体检（焊盘重叠）',
+    description:
+      '**放置前**检查一个器件的封装焊盘是否物理重叠。实测 15% 的器件焊盘比引脚间距还大（最严重重叠 93.6mil），放上板就是一大片短路。官方库封装改不了，但能提前发现、换料或放上去后用 eda_pcb_fix_pads 修。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lcsc: { type: 'string', description: 'C 码，如 C1525（会自动查它的封装）' },
+        footprintUuid: { type: 'string', description: '也可以直接给封装 uuid' },
+        libraryUuid: { type: 'string', description: '封装所属库 uuid（配合 footprintUuid）' },
+      },
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (
+      i: { lcsc?: string; footprintUuid?: string; libraryUuid?: string },
+      c: ToolContext,
+    ): Promise<ToolResult> => edaCheckFootprint(i, c),
   });
 
   reg.register({
