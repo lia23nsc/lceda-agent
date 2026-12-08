@@ -326,8 +326,30 @@ export async function edaPcbRoute(
       return false;
     };
 
-    /** 打一个过孔（把顶层和底层连起来） */
+    /** 打一个过孔（把顶层和底层连起来），**先查冲突**。
+     *
+     * 踩过的坑：飞线端点有时候正好落在**别人焊盘**的位置上（实测 GND 的
+     * 一条飞线终点坐标 = U1.1(VBUS) 焊盘中心），照着端点打过孔就等于
+     * 在 VBUS 焊盘上钻一个 GND 孔 —— 直接短路。
+     * 所以打孔前必须确认这个位置没有被异网络的焊盘占住。
+     */
+    const viaBlocked = (net: string, x: number, y: number): string | null => {
+      for (const p of geom.pads) {
+        if (p.net && p.net === net) continue;         // 自己网络的焊盘：连通是目的
+        if (Math.abs(p.x - x) < p.hw + viaDia / 2 && Math.abs(p.y - y) < p.hh + viaDia / 2) {
+          return `${p.net || '(无名)'}@(${Math.round(p.x)},${Math.round(p.y)})`;
+        }
+      }
+      return null;
+    };
+
     const placeVia = async (net: string, x: number, y: number): Promise<boolean> => {
+      const conflict = viaBlocked(net, x, y);
+      if (conflict) {
+        // 宁可这个过孔不打（那一段换层走线就白布了），也不能打出短路
+        viaConflicts.push(`${net}@(${Math.round(x)},${Math.round(y)}) 撞上 ${conflict}`);
+        return false;
+      }
       const r = await invoke<{ ok: boolean }>(sessionId, `
         try {
           await eda.pcb_PrimitiveVia.create(${JSON.stringify(net)}, ${x}, ${y}, ${viaHole}, ${viaDia});
@@ -338,6 +360,7 @@ export async function edaPcbRoute(
         vias++;
         // 过孔是双面连接点：两层都算「已有铜」，后续布线要避让
         geom.lines.push({ net, layer: 1, width: viaDia, x1: x, y1: y, x2: x, y2: y });
+        geom.lines.push({ net, layer: 2, width: viaDia, x1: x, y1: y, x2: x, y2: y });
         return true;
       }
       return false;
@@ -345,6 +368,7 @@ export async function edaPcbRoute(
 
     let skippedByNet = 0;
     let vias = 0;
+    const viaConflicts: string[] = [];
 
     // ---- 可制造性预检：是不是物理上就布不下 ----
     //
@@ -373,6 +397,13 @@ export async function edaPcbRoute(
       }
     }
     const tooDense = confPins.length > 0;
+    if (viaConflicts.length > 0) {
+      warnings.push(
+        `**${viaConflicts.length} 个过孔位置被别的网络焊盘占住，已跳过不下**（否则会短路）：` +
+          viaConflicts.slice(0, 4).join('；') +
+          '。这些换层走线需要人工补孔，或者调整器件位置',
+      );
+    }
     if (tooDense) {
       // 不阻止布线（也许能勉强绕开一部分），但先把话说清楚
       // —— 下面会把它变成 warnings，并在 DRC 侧体现
