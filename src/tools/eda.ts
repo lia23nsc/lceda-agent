@@ -979,6 +979,28 @@ export async function edaWiring(
 
     const issues = auditLayout(layouts);
 
+    // **检查走线有没有横穿/扎进器件本体。**
+    // auditLayout 只查标签重复、标签重叠、主干过长，完全没看走线和器件的关系。
+    // 主干取在「引脚最密集的 y」，器件摆得密时会直接横穿别的器件符号——
+    // 图上看着像线从 IC 中间穿过去，是错图。
+    try {
+      const { auditBodies, boxFromPins } = await import('../lceda/body-collision.ts');
+      const obstacles = [];
+      for (const des of byDesignator.keys()) {
+        const compId = byDesignator.get(des)!;
+        const allPins = await getPinGeometry(c, compId);
+        const box = boxFromPins(des, allPins.map((p) => ({ x: p.x, y: p.y })));
+        if (box) obstacles.push(box);
+      }
+      const violations = auditBodies(layouts, obstacles);
+      if (violations.length > 0) {
+        for (const v of violations.slice(0, 4)) issues.push(v.message);
+        if (violations.length > 4) issues.push(`…另有 ${violations.length - 4} 处走线穿过器件本体`);
+      }
+    } catch {
+      /* 拿不到包围盒就跳过这项检查，不影响布线本身 */
+    }
+
     // 画：主干 + 下垂线 + 引出短线。
     // 电源/地**不放网络标签**，改用符号直接接在引出线末端（用户要求：GND 直连）。
     // 实测：createNetFlag 的引脚就在锚点坐标上，所以把锚点放在 stub 末端即可电气连通。
