@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AgentLoop } from '../src/agent/loop.ts';
+import { createRegistry } from '../src/tools/index.ts';
+import type { LlmMessage, LlmProvider, LlmResponse } from '../src/agent/types.ts';
+import { Session } from '../src/agent/session.ts';
+
+/**
+ * 重复调用硬拦截。
+ *
+ * 实测踩过：`eda_wiring` 因 WIRING_WOULD_BREAK_NET 失败后，Agent 用**完全相同的参数**
+ * 又调了一次——而那次返回的 fixHint 里明明写着「结果不会变，只会白耗步数」。
+ * playbook 的劝阻靠不住，模型就是会重试。所以必须在 loop 层直接挡掉。
+ */
+
+/** 只按脚本依次返回 tool_calls 的假 provider */
+function scriptedProvider(script: Array<{ name: string; input: unknown }>): LlmProvider {
+  let i = 0;
+  return {
+    complete: async (_messages: LlmMessage[]): Promise<LlmResponse> => {
+      if (i >= script.length) {
+        return { content: '结束', toolCalls: [] };
+      }
+      const s = script[i++]!;
+      return {
+        content: '',
+        toolCalls: [{ id: `c${i}`, name: s.name, input: s.input }],
+      };
+    },
+  };
+}
+
+function freshSession(): Session {
+  return Session.openOrCreate(`test-dup-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+}
+
+test('原样重试会被拦截，返回 DUPLICATE_CALL_BLOCKED', async () => {
+  // 连续两次完全相同的 eda_place 参数（第一次会因无工程失败或成功都行，
+  // 这里用必然失败的场景：没有 eda_project 直接 place）
+  const registry = createRegistry();
+  const loop = new AgentLoop(
+    registry,
+    scriptedProvider([
+      { name: 'eda_place', input: { lcsc: 'C9900014224', x: 100, y: 100 } },
+      { name: 'eda_place', input: { lcsc: 'C9900014224', x: 100, y: 100 } }, // 原样重试
+    ]),
+    freshSession(),
+    { maxSteps: 5 },
+  );
+  const r = await loop.run('测试重复拦截');
+  const blocked = r.steps.find(
+    (s) => !s.result.ok && s.result.error?.code === 'DUPLICATE_CALL_BLOCKED',
+  );
+  assert.ok(blocked, `应该拦下第二次调用，实际步骤：${r.steps.map((s) => s.tool + ':' + (s.result.ok ? 'ok' : s.result.error?.code)).join(', ')}`);
+  assert.match(blocked!.result.error!.message, /参数完全相同/);
+  assert.match(String(blocked!.result.error!.fixHint), /eda_inspect|换策略/);
+});
+
+test('参数不同就不拦（改了参数要允许正常重试）', async () => {
+  const registry = createRegistry();
+  const loop = new AgentLoop(
+    registry,
+    scriptedProvider([
+      { name: 'eda_place', input: { lcsc: 'C9900014224', x: 100, y: 100 } },
+      { name: 'eda_place', input: { lcsc: 'C9900014224', x: 300, y: 300 } }, // 坐标改了
+    ]),
+    freshSession(),
+    { maxSteps: 5 },
+  );
+  const r = await loop.run('测试不同参数');
+  const blocked = r.steps.filter(
+    (s) => !s.result.ok && s.result.error?.code === 'DUPLICATE_CALL_BLOCKED',
+  );
+  assert.equal(blocked.length, 0, '参数不同不该被拦');
+});
+
+test('参数里键的顺序不同也应认为是同一次调用', async () => {
+  const registry = createRegistry();
+  const loop = new AgentLoop(
+    registry,
+    scriptedProvider([
+      { name: 'eda_place', input: { lcsc: 'C9900014224', x: 100, y: 100 } },
+      { name: 'eda_place', input: { y: 100, x: 100, lcsc: 'C9900014224' } }, // 键序不同
+    ]),
+    freshSession(),
+    { maxSteps: 5 },
+  );
+  const r = await loop.run('测试键序');
+  const blocked = r.steps.filter(
+    (s) => !s.result.ok && s.result.error?.code === 'DUPLICATE_CALL_BLOCKED',
+  );
+  assert.equal(blocked.length, 1, '键序不同但内容相同，应判为重复');
+});
+
+test('超步数中止时带可续做的进度', async () => {
+  const registry = createRegistry();
+  // 一直调 eda_inspect（成功但没进展），会因停滞/步数中止
+  const script: Array<{ name: string; input: unknown }> = [];
+  for (let i = 0; i < 30; i++) script.push({ name: 'eda_project', input: { fresh: true } });
+  const loop = new AgentLoop(registry, scriptedProvider(script), freshSession(), {
+    maxSteps: 3,
+    hardMaxSteps: 5,
+  });
+  const r = await loop.run('测试进度摘要');
+  assert.equal(r.ok, false);
+  assert.equal(r.failedAt, 'maxSteps');
+  assert.match(r.summary, /进度：/, '中止摘要必须带进度');
+  assert.match(r.summary, /已完成|还没做/, '应列出里程碑');
+});

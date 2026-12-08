@@ -90,6 +90,15 @@ const PLAYBOOKS: Record<string, Playbook> = {
       '不确定该连谁：eda_inspect({full:true}) 先看现有网络',
     ],
   },
+  DUPLICATE_CALL_BLOCKED: {
+    retryable: false,
+    wrongMove: '**不要再用同样的参数调一次**——正是因为你这么做了，系统才拦下这次调用',
+    steps: [
+      '先 eda_inspect({full:true}) 看真实状态：板上现在有什么、网络连到哪',
+      '按上一次失败返回的 fixHint 改参数（补全引脚、换工具、换坐标）',
+      '如果确实改了参数，正常调用；如果实在不知道该怎么改，就如实报告卡在哪一步，不要空转',
+    ],
+  },
   WIRING_NO_SEGMENTS: {
     retryable: true,
     steps: ['检查 pins 里的位号/引脚号是否真实（用 eda_place 返回的）', '单引脚网络不会画出线段，至少 2 个引脚'],

@@ -27,6 +27,10 @@ export type AgentLoopOptions = {
   onStep?: (index: number, tool: string, ok: boolean, ms: number, input?: unknown) => void;
   /** 落盘钩子：拿到完整 result（onStep 只拿到 input） */
   onStepRecorded?: (index: number, tool: string, ok: boolean, ms: number, input: unknown, result: unknown) => void;
+  /** 硬上限：软预算用完但仍在推进时可以突破到这一步为止。默认 maxSteps 的 2 倍 */
+  hardMaxSteps?: number;
+  /** 超过软预算后，连续多少步没有新里程碑就提前收手。默认 6 */
+  stallSteps?: number;
   systemPrompt?: string;
   /**
    * **工具白名单**：只有名字匹配的工具会暴露给模型。
@@ -40,6 +44,29 @@ export type AgentLoopOptions = {
    */
   toolFilter?: (name: string) => boolean;
 };
+
+/**
+ * 稳定的 JSON 序列化：对象键排序，用于判断两次调用参数是否**真的完全相同**。
+ * 直接用 JSON.stringify 会受键顺序影响，同样的参数可能序列化成不同字符串。
+ */
+function stableJson(v: unknown): string {
+  const walk = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(walk);
+    if (x && typeof x === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(x as Record<string, unknown>).sort()) {
+        out[k] = walk((x as Record<string, unknown>)[k]);
+      }
+      return out;
+    }
+    return x;
+  };
+  try {
+    return JSON.stringify(walk(v));
+  } catch {
+    return String(v);
+  }
+}
 
 /**
  * 兜底：把 `{__raw: "<json 字符串>"}` 解开。
@@ -115,10 +142,41 @@ export class AgentLoop {
 
     const maxSteps = this.opts.maxSteps ?? 24;
     const maxFails = this.opts.maxConsecutiveFailures ?? 3;
+    /**
+     * **软预算 + 硬上限 + 停滞检测**。
+     *
+     * 原来是单一固定值，两头都不对：
+     *  · 简单任务（3 个器件的 LDO）实际 21 步就完成，预算 40 浪费
+     *  · 复杂任务（Type-C + LDO 两级，6 器件 16 飞线）40 步不够，被硬切
+     *
+     * 现在：`maxSteps` 是软预算，用完后**只要还在推进就继续**，直到硬上限；
+     * 反过来，如果连着 `stallSteps` 步都没有新里程碑，就算还没到软预算也提前收手
+     * （省时间也省钱——停滞的任务再给 20 步也做不完）。
+     */
+    const hardMax = Math.max(maxSteps, this.opts.hardMaxSteps ?? Math.ceil(maxSteps * 2));
+    const stallSteps = this.opts.stallSteps ?? 6;
     let consecutiveFailures = 0;
     let toolCallsTotal = 0;
+    /** 签名 → 首次失败时的步号（用于拦截原样重试） */
+    const failedSignatures = new Map<string, number>();
+    let lastMilestoneCount = 0;
+    let lastProgressAt = 0;
+    let stopReason = '';
 
-    while (steps.length < maxSteps) {
+    while (true) {
+      // 预算判定：软预算内直接放行；超软预算则看有没有推进
+      if (steps.length >= hardMax) {
+        stopReason = `已达硬上限 ${hardMax} 步`;
+        break;
+      }
+      if (steps.length >= maxSteps) {
+        const idle = steps.length - lastProgressAt;
+        if (idle > stallSteps) {
+          stopReason =
+            `超过软预算 ${maxSteps} 步后，又连续 ${idle} 步没有新进展（硬上限 ${hardMax}）`;
+          break;
+        }
+      }
       let response;
       try {
         response = await this.provider.complete(messages, this.exposedTools() as never);
@@ -151,6 +209,62 @@ export class AgentLoop {
       for (const call of response.toolCalls) {
         const t0 = Date.now();
         const safeInput = unwrapToolInput(call.input);
+
+        // **重复调用硬拦截。**
+        // 实测踩过：`eda_wiring` 因 WIRING_WOULD_BREAK_NET 失败后，
+        // Agent 用**完全相同的参数**又调了一次（fixHint 里明明写了「结果不会变，只会白耗步数」）。
+        // playbook 的劝阻靠不住——模型就是会重试。所以这里直接挡掉：
+        // 同 tool + 同参数 + 上一次失败过 → 不执行，直接回一条更强的提示让模型换策略。
+        //
+        // 只拦「上次失败过」的重复：轮询类调用（inspect/status/review）重复是正常的。
+        const sig = `${call.name}:${stableJson(safeInput)}`;
+        const prevFailed = failedSignatures.get(sig);
+        if (prevFailed !== undefined) {
+          const result: ToolResult = {
+            ok: false,
+            error: {
+              code: 'DUPLICATE_CALL_BLOCKED',
+              message:
+                `这个调用和之前第 ${prevFailed} 步**参数完全相同**，那次已经失败过，` +
+                '重复提交同样的参数结果不会变，所以这次没有执行。',
+              fixHint:
+                '换策略，别再原样重试：① 先 eda_inspect({full:true}) 看真实现状 ' +
+                '② 按上一次的 fixHint 改参数（补齐引脚/换工具）③ 确实没法推进就如实报告卡在哪',
+            },
+          };
+          const step: Step = {
+            index: steps.length,
+            tool: call.name,
+            input: safeInput,
+            result,
+            ms: Date.now() - t0,
+            at: new Date().toISOString(),
+          };
+          steps.push(step);
+          toolCallsTotal++;
+          consecutiveFailures++;
+          this.opts.onStep?.(step.index, step.tool, false, step.ms, safeInput);
+          this.opts.onStepRecorded?.(step.index, step.tool, false, step.ms, safeInput, result);
+          messages.push({
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: JSON.stringify({ ok: false, playbook: renderPlaybook('DUPLICATE_CALL_BLOCKED'), ...result }).slice(0, 6000),
+          });
+          if (consecutiveFailures >= maxFails) {
+            return {
+              ok: false,
+              steps,
+              failedAt: call.name,
+              summary: this.abortSummary(
+                `连续 ${maxFails} 次失败，已中止（最后一次是重复调用被拦截）`,
+                steps,
+              ),
+            };
+          }
+          continue;
+        }
+
         const result = await this.registry.call(call.name, safeInput, this.session.context());
         const step: Step = {
           index: steps.length,
@@ -187,6 +301,29 @@ export class AgentLoop {
           content: JSON.stringify(payload).slice(0, 6000),
         });
 
+        // 记下失败签名，供后续拦截原样重试
+        if (!result.ok) {
+          if (!failedSignatures.has(sig)) failedSignatures.set(sig, step.index);
+        } else {
+          failedSignatures.delete(sig); // 成功过就解除封锁（状态已变，允许再试）
+        }
+
+        // **用进度里程碑数增长来判断「有没有推进」**——比「工具是否成功」精确得多：
+        // Agent 可以一直成功调用 eda_inspect 却什么都没做出来，那不算进展。
+        if (result.ok) {
+          const snapshot = summarizeProgress(
+            steps.map((st) => ({
+              tool: st.tool,
+              ok: st.result?.ok === true,
+              data: st.result?.ok === true ? st.result.data : undefined,
+            })),
+          );
+          if (snapshot.done.length > lastMilestoneCount) {
+            lastMilestoneCount = snapshot.done.length;
+            lastProgressAt = steps.length;
+          }
+        }
+
         consecutiveFailures = result.ok ? 0 : consecutiveFailures + 1;
         if (consecutiveFailures >= maxFails) {
           return {
@@ -201,7 +338,6 @@ export class AgentLoop {
         }
       }
 
-      if (steps.length >= maxSteps) break;
     }
 
     // 超步数：走统一的 abortSummary（和 LLM 失败、连续失败用的是同一套进度还原）
@@ -210,7 +346,7 @@ export class AgentLoop {
       steps,
       failedAt: 'maxSteps',
       summary: this.abortSummary(
-        `超过最大步数 ${maxSteps}（工具调用 ${toolCallsTotal} 次），已中止`,
+        `${stopReason || `已达步数上限 ${hardMax}`}（工具调用 ${toolCallsTotal} 次），已中止`,
         steps,
       ),
     };
