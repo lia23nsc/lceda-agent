@@ -345,11 +345,41 @@ export async function edaPcbRoute(
           return `${p.net || '(无名)'}@(${Math.round(p.x)},${Math.round(p.y)})`;
         }
       }
-      // 已放的过孔也要查：异网过孔孔心距小于孔径就是短路
+      // 已放的过孔也要查：**不只不能重叠，还要留够间距**。
+      // 踩过的坑：判据写成 `d < viaDia`，只保证「不叠」。
+      // 于是两个孔径 24mil 的孔相距 25mil 能放行，但 DRC 算出来
+      // 间距 = 25 - 24 = 1mil < 5.9mil（0.15mm）→ 报 DRC_TRACE_SPACING。
+      // router 说「过了」、DRC 说「不过」，两边判据不一致，Agent 会一直重试。
+      // 正确判据：孔心距 >= 孔径 + 要求的间距。
       for (const v of placedVias) {
-        if (v.net === net) continue;                  // 同网过孔本来就该连
-        if (Math.hypot(v.x - x, v.y - y) < viaDia) {
-          return `已放过孔 ${v.net}@(${Math.round(v.x)},${Math.round(v.y)})`;
+        if (v.net === net) continue; // 同网过孔本来就该连
+        const d = Math.hypot(v.x - x, v.y - y);
+        if (d < viaDia + clearanceMil) {
+          return `已放过孔 ${v.net}@(${Math.round(v.x)},${Math.round(v.y)})（孔心距 ${d.toFixed(1)} < ${(viaDia + clearanceMil).toFixed(0)}）`;
+        }
+      }
+
+      // **还要查已有走线。**
+      // DRC 把过孔当成一条 `width = viaDia` 的伪线塞进 geom.lines 一起算间距，
+      // 所以「过孔离别人走线太近」同样会报 DRC_TRACE_SPACING。
+      // 原来这里完全不看走线，于是 router 放行的孔被 DRC 一举报错。
+      for (const ln of geom.lines) {
+        if (ln.net && ln.net === net) continue;
+        // 点到线段距离（几何里最常用的那个公式）
+        const vx = ln.x2 - ln.x1;
+        const vy = ln.y2 - ln.y1;
+        const wx = x - ln.x1;
+        const wy = y - ln.y1;
+        const len2 = vx * vx + vy * vy;
+        let t = len2 > 0 ? (wx * vx + wy * vy) / len2 : 0;
+        t = Math.max(0, Math.min(1, t));
+        const px = ln.x1 + vx * t;
+        const py = ln.y1 + vy * t;
+        const d = Math.hypot(x - px, y - py);
+        // 边到边 = 中心距 - 孔半径 - 线半宽
+        const edgeGap = d - viaDia / 2 - (ln.width ?? width) / 2;
+        if (edgeGap < clearanceMil) {
+          return `${ln.net || '(无名)'} 走线（边距 ${edgeGap.toFixed(1)} < ${clearanceMil}）`;
         }
       }
       return null;
