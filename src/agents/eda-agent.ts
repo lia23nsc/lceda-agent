@@ -51,7 +51,7 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 1. eda_project({fresh:true})：新建原理图与图页，保证画布干净
 2. **每一种器件都先 eda_search 拿到真实 C 码**，再 eda_place
    - ⚠️ 做 PCB 之前，对**每个多脚器件**（3 脚以上）跑一次 **eda_check_footprint({lcsc})**。
-     `verdict: "overlap"` 说明这个封装的焊盘互相压住、放上板就是短路，
+     \`verdict: "overlap"\` 说明这个封装的焊盘互相压住、放上板就是短路，
      **这时候换料比事后修便宜得多**（用 eda_find_substitute 找同规格的）
    - 只有两个脚的阻容基本不会有这问题，可跳过
 3. 放器件时 x 每次 +240、y 每行 -220，起点 (160, 520)。间距别太大——同网络靠一条主干连，拉太长会很乱
