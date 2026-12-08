@@ -45,6 +45,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 | 时间 | 改动 |
 |---|---|
+| 2026-12-08(5) | **四项优化完成**。① **错误修法手册**（`src/agent/error-playbook.ts`）：23 个高频错误码各带 retryable / wrongMove（明确禁止的错误反应）/ steps。接入 AgentLoop——错误回填给模型时自动附 `playbook` 字段，模型不用额外调工具就能看到出路。**实测效果**：让 Agent 做一件注定失败的事（换 C1525），它**只用了 5 步就正确终止**并准确引用 fixHint 里的两条出路（之前是 20 步还把图搞坏）。② **intent 过时检测**：intent 跨进程持久化已验证；但图被外部改过时 intent 里的位号会失效。现在读 intent 前先核对「它引用的位号是否都还在图面上」，缺失就判过时、**退回几何读取**，并返回 `netmapSource: "geometry(intent 过时)"` + intentWarning。实测注入含 D9（不存在）的 intent 后被正确识别。③ **新增 `usb-c-power` 模板（第 5 个）** + **`wiringVerified` 三态化**（详见上条）。④ **查清 A 路径注入本地库器件不可行（实测证实）**：完整链路 `lib_Symbol.create`→`getDocumentSource`→`updateDocumentSource` 前两步都成功，但 updateDocumentSource **恒返回 false**——**连「编辑器自己刚返回的源码原样写回」都 false**（去尾换行也试了）。所以不是 DOCHEAD 重绑定的问题，是接口在 4.1.126 不可用。实现保留在 `src/lceda/import-part.ts`（注释详述），将来版本修好可直接用；当前返回 `IMPORT_API_UNAVAILABLE` 并明确告知「不是你的参数问题，改走 B 路径」。测试 **191** 全绿。 |
 | 2026-12-08(4) | **🎯 里程碑：Agent 自主完成 USB Type-C 取电板（26 步，可下单）**。给一句话需求「Type-C 取电板，座子 C393939、两个 5.1kΩ CC 下拉 C25803/C25804」，Agent 自主走完 选型 → 放置 → 连线 → check → 截图 → review → PCB 同步 → 布局 → 板框 → 布线 → 铺铜 → 丝印 → PCB review → 制造文件 → 终图，**26 步、ok:true**。接线完全正确（CC1→R1→GND、CC2→R2→GND、VBUS 双脚并联），Gerber **14 个文件含 GKO 板框 + PTH/NPTH 双面钻孔**，可直接下单。报告完全如实（器件/接法/板框尺寸/文件位置全对，并主动说明「纯取电不支持数据通信」）。**本轮两个关键改动**：① **新增 `usb-c-power` 模板（第 5 个）**——CC 电阻是 Type-C 取电的硬性要求，不接就完全没电且极隐蔽，note 里明确提醒必须 5.1kΩ；**少了 CC 电阻时不命中**（宁可交给 LLM 也别静默做出废板）。② **`wiringVerified` 从两态改三态**（true/false/null）——真实测试中 Agent 因读回 0 个网络（=false）**连续调了 3 次 eda_wiring**，每次都重画网络、可能覆盖成果。根因是我把「无法核对」和「核对失败」混成了同一个 false。改成 null 表示「读不出来」，提示词明确「null 时绝对不要重复 eda_wiring」。**修完后同一场景只调 1 次**。测试 188 全绿。 |
 | 2026-12-08(3) | **增量修改闭环打通（7/0）+ 三道防自毁的闸门**。① **让 Agent 记住自己画的网络**——编辑器合并 polyline 后几何读不回网络名（声明 3 个、读回 0 个，回退代码后依然如此），所以改成从 `session.state.design.eda.intent` 读权威记录。`eda_replace` 网络映射来源优先级 intent→geometry，返回值标明 `netmapSource`。② **修 eda_replace 的严重 bug**：它先删旧再重连，而 `eda_remove` 会同步更新 intent —— 等重连时该网络的其他成员已被摘掉，只剩新器件那两个脚。实测替换 C1 后 VBUS_5V 只剩 C1.1、U1.1/U1.3 被断在一边。改成**删除前抓 intentOthers 快照**。③ **拦住 eda_wiring 的「只连部分引脚」自毁**：真实 Agent 测试时它看到报错后自己调 eda_wiring 只声明 VBUS_5V:[C1.1]，而该接口会重画该网络在本页全部走线 → U1.1/U1.3/C2.2 全断，工具还返回成功。现在比对 intent，M<N 时返回 `WIRING_WOULD_BREAK_NET` 并点名漏了谁（+2 测试）。实测 Agent 第 8 步被拦、第 10 步自行修正。④ **eda_search 同时查本地库**：原来只查官方综合库，搜「C1525」返回一堆 UC1525AL/CY7C1525 芯片，而 C1525(CL05B104KO5NNNC) 明明在本地库里。现在返回新增 `localDevices`。⑤ **查清一条能力边界**：A 路径只能放官方综合库器件。`registerExtendLibrary` 是扩展库回调（文档明确「独立脚本环境内调用将始终 throw Error」）、`SourcePrimitiveComponent.replace` 要求目标器件已在某库中——都走不通。所以「本地库有但官方库没有」的料，A 路径换不成，要走 `wish build`。错误信息已按这两种情形分别给出出路。⑥ **提示词新增铁律**：用户点名的料换不成时必须停下来告知，**不能静默换成别的料**——实测 agent 被要求换 C1525、因查不到而换成 C9900014224（原型号），等于什么都没改却报告「已完成」。单测 **179** 全绿。 |
 | 2026-12-08(2) | **转向 Agent 主线：修 A 路径三个真问题**（之前 20 个提交全在 wish build 流水线上，agent 路径基本没动）。① **位号两条路径统一**——B 路径按类别生成位号了，A 路径（`eda_place`）还在取「编辑器给的初始位号」的字母部分，而编辑器对所有器件都给 `U?`，于是电容电阻全叫 U1/U2/U3。抽 `src/lib/partlib/refdes.ts` 两路共用；兜底**不能拿 C 码当型号**（C9900012741 的首字母 C 会被判成电容），改用编辑器器件名称（CAP,MLCC,X7R / IC,LDO,PT5108-33）。② **电源符号与网络标签重叠 → 短路**——实测 VBUS_5V 标签和 GND 电源符号都在 (140,690)，三个网络被并成一条 28 点 polyline、net 只剩第一个名字。修：`trunkY` 按 netIndex 偏移、stub 长度按 netIndex 拉长、标签同步错开，实测全部拉开无重叠。③ **新增「画完立刻核对网络」硬校验**——`eda_wiring` 原来只报「画了 N 段」就返回成功；现在读回实际网络比对，给出 `netsOnCanvas` / `wiringVerified` / `missingNets`。措辞刻意区分「读回为空 = 读取限制」与「读回少了 = 大概率短路」。④ `eda_inspect` 改用 `extractNetlist` 读网络（原来用 `wire.net`，合并后是空的 → 永远报 0 个网络）。**同时确认一条 A 路径硬限制**：编辑器合并 polyline 后几何上难恢复网络名（声明 3 个、读回 0 个，回退代码后依然如此），所以原理图侧的多网络校验不能只靠几何。单测 177 全绿。 |
@@ -377,6 +378,8 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 | **A 路径放不了本地库器件** | 本地库 `.part.eprj3` 是 B 路径自己构建的，编辑器不认识。`registerExtendLibrary` 是扩展库回调（CLI 环境必 throw）、`SourcePrimitiveComponent.replace` 要求目标已在某库中——都不通 | 这类器件走 `wish build`（B 路径能用全部本地库）；A 路径用官方综合库的等效器件 |
 | **Agent 重复调 eda_wiring 3 次，把刚画好的网络覆盖掉** | `wiringVerified` 只有 true/false 两态，把「读不回网络（A 路径限制）」也判成 false → Agent 以为失败就重试 | 改三态：`true` 一致 / `false` 真少了 / `null` 读不出来无法核对。提示词明确「null 时绝对不要重复 eda_wiring」 |
 | **Type-C 板子插上完全没电** | 忘了 CC1/CC2 各接 5.1kΩ 下拉——主机会认为对面不是设备，不开 VBUS。这个错极隐蔽：板子看着正常、就是不上电 | `usb-c-power` 模板强制要求两个 CC 电阻，**少一个就不命中**；note 里明确写「必须 5.1kΩ」 |
+| **`lib_Symbol.updateDocumentSource` 恒返回 false** | 4.1.126 实测：`create` 成功、`getDocumentSource` 能读出 341 字符源码，但 `updateDocumentSource` **连「把编辑器自己返回的源码原样写回」都返回 false** | 这个接口在本环境不可用（疑似需扩展环境/更高版本）。A 路径用官方综合库器件，本地库器件走 `wish build` |
+| **Agent 用同一个错误参数反复重试** | 只有 code/message/fixHint，模型不知道该换什么策略 | `error-playbook.ts` 给每个码标注 `retryable`/`wrongMove`/`steps`，由 AgentLoop 自动附在错误后面 |
 | **autoRouting 一秒返回但 0 段走线** | `startAutoRouting` 明确报「自动布线作业启动失败（引擎拒绝或画布未就绪）」——**没有板框时布线引擎拒绝工作** | 板框是布线的硬前置。先解决板框再验布线 |
 | 官方 `autoLayout` 后焊盘仍重叠 | 它**不做间距优化**：3 个器件也能让 U1 与 C2 中心距 47mil，而焊盘半宽和 39.5 + 半高和 46.3 → 真重叠（DRC 报 0.006mm） | `eda_pcb_layout` 默认改网格引擎（包围盒 + 60mil gap）；`engine:'auto'` 才用官方算法 |
 | 模型不知道能做 PCB / 导出制造文件 | 提示词只列了 10 个工具，实际注册 14 个 | 提示词必须与实际工具清单同步——这是"能力存在但模型不知道"的典型盲区，改工具后要检查提示词 |
@@ -489,17 +492,21 @@ src/lib/eprj3/precheck.ts      导入前自检（实测能复现"空壳"错误�
 
 ---
 
-## 九、下一步（优先级顺序）
+## 九、下一步
 
-1. **🔴 需要人工操作：切 ONLINE 模式验证板框**
-   当前 HALF_OFFLINE 下所有板框 API 都失败（证据见第六节坑表）。请在嘉立创EDA 界面里
-   把模式切到 **ONLINE**（需登录），然后跑 `node scripts/e2e-a-path.ts projects/e2e-online` 验证。
-   若 ONLINE 下 `createPolygon` 能返回对象，说明是半离线限制，需要在文档里写明「画板框必须联网」。
-2. **PCB 自动布线**：等板框通了再验（当前引擎因缺板框拒绝启动）。
-3. **DRC 明细**：`sch_SourceDrc` 是 alpha 未实装，只有 boolean。
-4. **仿真 / 指标复验**：`wish_verify` 的 metrics 层仍 skip。
-5. **UI 契约细化**：子 agent 提了 7 条契约问题（mustFix 与 pcbDrc.issues 重复、dfm.checked 缺结论、
-   verdict 与 blocked 关系未定义等），建议按它列的方案收敛。
+按价值排序（每条都是"能让 Agent 更像 Agent"的改进）：
+
+1. **Agent 自主恢复的下一步**：playbook 已能告诉它出路，但还不会**自己组合新方案**。
+   比如 WIRING_WOULD_BREAK_NET 时它现在会改用 eda_replace；
+   再往前一步应该是：感知到"这个器件换不了"就**自动去找同规格替代件**（eda_search 同参数不同厂商），
+   而不是停下来问人。
+2. **A 路径的本地库器件**：接口不可用已验证。可考虑的绕法——
+   用 `EDA_BASE_PATH` 类环境写库文件？或在 B 路径生成时**同时**产出可被官方库接受的格式？
+3. **跨会话的项目记忆**：intent 已持久化，但"这个工程做过什么改动"没有历史。
+   可以把 revision snapshot 和 intent 关联起来，让 Agent 知道"上次改到哪了"。
+4. **更多拓扑模板**：目前 5 个（Type-C 取电 / LED 限流 / 分压 / MCU 最小系统 / LDO）。
+   还差：按键消抖、RS485/CAN 收发、电平转换、电源防反接。
+5. **PCB 侧的多层布线**：现在只有单层 A\*，复杂板需要顶层/底层 + 过孔。
 
 ---
 
