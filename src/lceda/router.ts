@@ -298,6 +298,47 @@ export function routeOnGrid(input: RouterInput): RouterResult {
     if (!near(last, input.end)) raw.push({ x: input.end.x, y: input.end.y });
   }
 
+  // **补出来的首尾短接段必须做障碍校验，穿障就判失败。**
+  //
+  // 这是「换层永远不触发」的根因：引脚被邻脚的障碍带包住时，
+  // 从焊盘中心连到最近网格点的那一小段必然穿过别人的障碍，
+  // 但之前没校验 → A* 认为找到了路径 → 第一轮全部"成功" →
+  // 双面板的失败项列表永远是空的 → 永远不会换层 → 画出穿越线短路。
+  //
+  // 判失败后，上层（eda_pcb_route）会把它交给下一层重试。
+  const cellOfEarly = (x: number, y: number): { i: number; j: number } => ({
+    i: Math.max(0, Math.min(cols - 1, Math.floor((x - bounds.minX) / step))),
+    j: Math.max(0, Math.min(rows - 1, Math.floor((y - bounds.minY) / step))),
+  });
+  const segHitsEarly = (x1: number, y1: number, x2: number, y2: number): boolean => {
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const n = Math.max(1, Math.ceil(len / (step / 2)));
+    for (let k = 0; k <= n; k++) {
+      const t = k / n;
+      const { i, j } = cellOfEarly(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+      if (blocked[idx(i, j)] !== 0) return true;
+    }
+    return false;
+  };
+  for (let k = 0; k + 1 < raw.length; k++) {
+    const a = raw[k]!;
+    const b = raw[k + 1]!;
+    if (segHitsEarly(a.x, a.y, b.x, b.y)) {
+      // 起点/终点本身就在障碍里时，第一段/最后一段必然命中——
+      // 那种情况允许（线必须从引脚出发），只拦「中间段穿障」和
+      // 「短接段走到别人焊盘里去」。
+      const isEndSeg = k === 0 || k === raw.length - 2;
+      if (!isEndSeg) return { path: null, visited, ms: Date.now() - t0 };
+      // 端点段：只有在连到网格点后、下一段仍在障碍里才算死局
+      const next = raw[k + 2];
+      const prev = raw[k - 1];
+      const neighbor = k === 0 ? next : prev;
+      if (neighbor && segHitsEarly(b.x, b.y, neighbor.x, neighbor.y)) {
+        return { path: null, visited, ms: Date.now() - t0 };
+      }
+    }
+  }
+
   // 简化时必须带障碍校验：直线不能穿过障碍，否则会与别的网络重叠
   const obstacles = blocked;
   const cellOf = (x: number, y: number): { i: number; j: number } => ({

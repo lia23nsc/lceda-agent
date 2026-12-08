@@ -428,7 +428,18 @@ export async function edaPcbRoute(
           // 两者字段名不同，混用会得到 undefined → 障碍尺寸 NaN → 布线不再避让。
           // **只把同一层的线当障碍**：底层的走线不该挡住顶层布线。
           traces: geom.lines.filter((l) => l.layer === activeLayer).map((l) => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, net: l.net })),
-          pads: geom.pads.map((p) => ({ x: p.x, y: p.y, w: p.hw * 2, h: p.hh * 2, net: p.net })),
+          // **焊盘障碍也要按层过滤。**
+          //
+          // 踩过的坑：一开始这里传全部焊盘，结果双面板换层**完全无效**（过孔 0、0 段）。
+          // 原因：SOP/QFN 这类 SMD 器件的焊盘只在顶层有铜，
+          // 底层布线时把它们也当障碍，等于换了个层还在同一堆障碍里打转。
+          // 实测 route 第二轮返回「3 条飞线 → 3 条，0 段」。
+          //
+          // 通孔器件（THT）的焊盘底层也是有铜的，但那种情况下
+          // 走线连到自己的焊盘本来就该豁免，不加障碍反而是对的。
+          pads: geom.pads
+            .filter((p) => p.layer === activeLayer || dualLayer === false)
+            .map((p) => ({ x: p.x, y: p.y, w: p.hw * 2, h: p.hh * 2, net: p.net })),
           bounds,
           step: gridStep,
           clearance: clearanceMil,
@@ -470,7 +481,15 @@ export async function edaPcbRoute(
       const ok = useA
         ? (await drawSeg(net, rl.x1, rl.y1, rl.x2, rl.y1, activeLayer)) && (await drawSeg(net, rl.x2, rl.y1, rl.x2, rl.y2, activeLayer))
         : (await drawSeg(net, rl.x1, rl.y1, rl.x1, rl.y2, activeLayer)) && (await drawSeg(net, rl.x1, rl.y2, rl.x2, rl.y2, activeLayer));
-      if (!ok) failed++;
+      if (!ok) { failed++; }
+      else if (isFallbackRound) {
+        // **L 形兜底也必须打过孔。**
+        // 实测踩过：第二轮 A* 失败走 L 形，L 形成了但没打孔 ——
+        // 飞线在图上「消失」了（引擎认为连通），实际底层走线和顶层焊盘之间
+        // 没有任何电气连接，板子是断的。这种假成功比直接失败更危险。
+        await placeVia(net, rl.x1, rl.y1);
+        await placeVia(net, rl.x2, rl.y2);
+      }
     }
 
     // 换层轮：本层布完还有失败的（且没有下一层了）→ 记失败
