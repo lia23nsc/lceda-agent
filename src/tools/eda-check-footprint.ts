@@ -1,11 +1,14 @@
 /**
- * `eda_check_footprint`：放置前检查一个器件的封装焊盘是否物理重叠。
+ * `eda_check_footprint`：放置前检查器件的封装焊盘是否物理重叠。
  *
  * 数据来自 `LIB_Footprint.getGeometry(footprintUuid, libraryUuid)` —— 官方库和工程库都能查，
  * 所以 A 路径（只能用官方库）也能受益：虽然改不了官方封装，但**能提前知道这个器件有坑**，
  * 换一个同规格、封装合理的料。
  *
  * 实测本地库 26 个器件里 4 个（15%）焊盘比引脚间距还大，最严重的 C14289 重叠 93.6mil。
+ *
+ * **支持批量**：实测 Agent 换了 U1 之后又单独查了两个电容，一共 4 次调用。
+ * 一次传多个 C 码能把这步压成 1 次，省 3 步——步数在 30 上限下很珍贵。
  */
 
 import { invoke, locateCli } from '../lceda/cli.ts';
@@ -23,19 +26,17 @@ export type CheckFootprintResult = FootprintAudit & {
   hint: string;
 };
 
-export async function edaCheckFootprint(
-  input: { lcsc?: string; footprintUuid?: string; libraryUuid?: string },
-  ctx: ToolContext,
-): Promise<ToolResult> {
-  const st = (ctx.session.state.design as { eda?: { sessionId?: string } } | null)?.eda;
-  if (!st?.sessionId) {
-    return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project 建立工程上下文' } };
-  }
-  const found = locateCli();
-  if (!found.path) {
-    return { ok: false, error: { code: 'NO_CLI', message: found.error ?? '找不到 CLI' } };
-  }
+type OneResult =
+  | { ok: true; data: CheckFootprintResult }
+  | { ok: false; lcsc: string; code: string; message: string };
 
+type Ctx = { sessionId: string; cliPath: string };
+
+/** 查一个器件的封装并体检。 */
+async function checkOne(
+  ctx: Ctx,
+  input: { lcsc?: string; footprintUuid?: string; libraryUuid?: string },
+): Promise<OneResult> {
   const code = (input.lcsc ?? '').trim().toUpperCase();
   let footprintUuid = (input.footprintUuid ?? '').trim();
   let libraryUuid = (input.libraryUuid ?? '').trim();
@@ -44,28 +45,18 @@ export async function edaCheckFootprint(
   // 给了 C 码但没给 footprintUuid → 先查器件拿封装
   if (!footprintUuid) {
     if (!/^C\d+$/.test(code)) {
-      return {
-        ok: false,
-        error: {
-          code: 'INVALID_LCSC',
-          message: '要么给 lcsc（如 C1525），要么给 footprintUuid + libraryUuid',
-        },
-      };
+      return { ok: false, lcsc: code, code: 'INVALID_LCSC', message: 'C 码格式不对（要形如 C1234）' };
     }
-    const hits = await searchDevice(
-      { sessionId: st.sessionId, cliPath: found.path },
-      code,
-      10,
-    ).catch(() => []);
+    const hits = await searchDevice({ sessionId: ctx.sessionId, cliPath: ctx.cliPath }, code, 10).catch(
+      () => [],
+    );
     const exact = hits.find((h) => (h.supplierId ?? '').toUpperCase() === code);
     if (!exact) {
       return {
         ok: false,
-        error: {
-          code: 'COMPONENT_NOT_FOUND',
-          message: `官方综合库里找不到 ${code}`,
-          fixHint: '用 eda_search 搜规格，或者这个器件只在本地库（本地库器件已在生成期归一化过）',
-        },
+        lcsc: code,
+        code: 'COMPONENT_NOT_FOUND',
+        message: '官方综合库里找不到这个 C 码',
       };
     }
     footprintUuid = String(exact.footprintUuid ?? '');
@@ -74,17 +65,15 @@ export async function edaCheckFootprint(
     if (!footprintUuid) {
       return {
         ok: false,
-        error: {
-          code: 'DEVICE_NO_PINS',
-          message: `${code} 没有关联封装`,
-          fixHint: '这个器件在库里没有封装定义，放上 PCB 也不会有焊盘',
-        },
+        lcsc: code,
+        code: 'NO_FOOTPRINT',
+        message: '这个器件在库里没有关联封装（放上 PCB 也不会有焊盘）',
       };
     }
   }
 
   const geo = await invoke<{ ok: boolean; err?: string; pads: FootprintPad[] }>(
-    st.sessionId,
+    ctx.sessionId,
     `
     try {
       const g = await eda.lib_Footprint.getGeometry(
@@ -104,17 +93,15 @@ export async function edaCheckFootprint(
       return { ok: false, err: String(e && e.message ? e.message : e).slice(0, 200), pads: [] };
     }
   `,
-    { cliPath: found.path, timeoutMs: 120_000 },
+    { cliPath: ctx.cliPath, timeoutMs: 120_000 },
   );
 
   if (!geo.ok || !geo.value?.ok) {
     return {
       ok: false,
-      error: {
-        code: 'FOOTPRINT_READ_FAILED',
-        message: geo.value?.err ?? '读不到封装几何',
-        fixHint: '确认 footprintUuid 和 libraryUuid 是同一个库里的；工程库要用 lib 的 uuid 不是文档 uuid',
-      },
+      lcsc: code,
+      code: 'FOOTPRINT_READ_FAILED',
+      message: geo.value?.err ?? '读不到封装几何',
     };
   }
 
@@ -140,6 +127,97 @@ export async function edaCheckFootprint(
       libraryKind,
       ...audit,
       hint,
-    } satisfies CheckFootprintResult,
+    },
   };
+}
+
+export async function edaCheckFootprint(
+  input: {
+    lcsc?: string;
+    lcscs?: string[];
+    footprintUuid?: string;
+    libraryUuid?: string;
+  },
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  const st = (ctx.session.state.design as { eda?: { sessionId?: string } } | null)?.eda;
+  if (!st?.sessionId) {
+    return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project 建立工程上下文' } };
+  }
+  const found = locateCli();
+  if (!found.path) {
+    return { ok: false, error: { code: 'NO_CLI', message: found.error ?? '找不到 CLI' } };
+  }
+  const c: Ctx = { sessionId: st.sessionId, cliPath: found.path };
+
+  // ---- 批量模式 ----
+  const batch = (input.lcscs ?? []).map((x) => String(x).trim().toUpperCase()).filter(Boolean);
+  if (batch.length > 0) {
+    // 去重 + 限量（每次都要连编辑器读封装，太多会很慢）
+    const uniq = [...new Set(batch)].slice(0, 12);
+    const results: OneResult[] = [];
+    for (const code of uniq) results.push(await checkOne(c, { lcsc: code }));
+
+    const passed = results.filter((r) => r.ok && r.data.verdict === 'ok');
+    const failed = results.filter((r) => r.ok && r.data.verdict === 'overlap');
+    const errored = results.filter((r) => !r.ok);
+
+    return {
+      ok: true,
+      data: {
+        checked: uniq.length,
+        /** 封装没问题、可直接放的 */
+        usable: passed.map((r) => (r.ok ? r.data.lcsc : '')),
+        /** 焊盘重叠、放上板会短路的 */
+        blocked: failed.map((r) => {
+          if (!r.ok) return { lcsc: '', reason: '' };
+          const worst = r.data.overlaps[0];
+          return {
+            lcsc: r.data.lcsc,
+            reason: worst ? `${worst.a}与${worst.b} 沿${worst.axis}压进${worst.depth}mil` : '焊盘重叠',
+          };
+        }),
+        /** 查不到的 */
+        errors: errored.map((r) => (r.ok ? { lcsc: '', code: '', message: '' } : { lcsc: r.lcsc, code: r.code, message: r.message })),
+        details: results.map((r) => (r.ok ? r.data : { lcsc: r.lcsc, error: r.message })),
+        hint:
+          passed.length > 0
+            ? `**可用：${passed.map((r) => (r.ok ? r.data.lcsc : '')).join('、')}**` +
+              (failed.length > 0
+                ? `；排除 ${failed.length} 个（焊盘重叠）：${failed.map((r) => (r.ok ? r.data.lcsc : '')).join('、')}`
+                : '')
+            : failed.length > 0
+              ? `这批 ${failed.length} 个器件封装都有问题，换一批候选（eda_search 搜别的厂商/规格）`
+              : '一个都没查到，先用 eda_search 确认 C 码真实存在',
+      },
+    };
+  }
+
+  // ---- 单器件模式 ----
+  if (!input.footprintUuid && !input.lcsc) {
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: '要么给 lcsc（单个）或 lcscs（批量），要么给 footprintUuid + libraryUuid',
+        fixHint: '批量体检传 lcscs:["C1234","C5678"]，一次查完比逐个查省步数',
+      },
+    };
+  }
+
+  const one = await checkOne(c, input);
+  if (!one.ok) {
+    return {
+      ok: false,
+      error: {
+        code: one.code,
+        message: one.message,
+        fixHint:
+          one.code === 'COMPONENT_NOT_FOUND'
+            ? '用 eda_search 搜规格，或者这个器件只在本地库（本地库器件已在生成期归一化过）'
+            : undefined,
+      },
+    };
+  }
+  return { ok: true, data: one.data };
 }

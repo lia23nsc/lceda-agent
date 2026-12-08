@@ -837,11 +837,17 @@ export function createRegistry(): ToolRegistry {
     name: 'eda_check_footprint',
     title: '封装体检（焊盘重叠）',
     description:
-      '**放置前**检查一个器件的封装焊盘是否物理重叠。实测 15% 的器件焊盘比引脚间距还大（最严重重叠 93.6mil），放上板就是一大片短路。官方库封装改不了，但能提前发现、换料或放上去后用 eda_pcb_fix_pads 修。',
+      '**放置前**检查器件的封装焊盘是否物理重叠。实测 15% 的器件焊盘比引脚间距还大（最严重重叠 93.6mil），放上板就是一大片短路。\n\n**支持批量**：传 lcscs:[...] 一次查多个，直接告诉你哪些可用、哪些要排除——比逐个查省步数。\n\n官方库封装改不了，但能提前发现、换料；已放上板的可用 eda_pcb_fix_pads 修。',
     inputSchema: {
       type: 'object',
       properties: {
         lcsc: { type: 'string', description: 'C 码，如 C1525（会自动查它的封装）' },
+        lcscs: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '**批量体检**：一次传多个 C 码（最多 12 个），返回哪些可用、哪些焊盘重叠。比逐个查省很多步',
+        },
         footprintUuid: { type: 'string', description: '也可以直接给封装 uuid' },
         libraryUuid: { type: 'string', description: '封装所属库 uuid（配合 footprintUuid）' },
       },
@@ -849,7 +855,7 @@ export function createRegistry(): ToolRegistry {
     idempotent: true,
     implemented: true,
     handler: async (
-      i: { lcsc?: string; footprintUuid?: string; libraryUuid?: string },
+      i: { lcsc?: string; lcscs?: string[]; footprintUuid?: string; libraryUuid?: string },
       c: ToolContext,
     ): Promise<ToolResult> => edaCheckFootprint(i, c),
   });

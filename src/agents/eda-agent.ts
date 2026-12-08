@@ -34,9 +34,10 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 - eda_pcb_pour(nets?)         **PCB 铺铜**：GND 用铺铜连接比拉走线标准（阻抗低/散热好/省通道）
 - eda_pcb_silkscreen(title?)  **PCB 丝印**：标位号 + 板名（没有丝印的板没法装配）
 - eda_pcb_status()             PCB 状态：元件/焊盘/板框/飞线
-- eda_check_footprint(lcsc)   **封装体检**：查这个器件的焊盘是否物理重叠。
-  **选完器件就该查**——实测 15% 的器件焊盘比引脚间距还大（最严重重叠 93.6mil），
-  放上板就是一大片短路。官方库封装改不了，但能提前换料
+- eda_check_footprint(lcsc | lcscs)   **封装体检**：查焊盘是否物理重叠。
+  **选完器件就批量查一次**（传 lcscs:["C1","C2",...]）——实测 15% 的器件焊盘比引脚间距还大
+  （最严重重叠 93.6mil），放上板就是一大片短路。批量查一次能省好几步，
+  返回值直接告诉你 usable（可用）/ blocked（要排除）/ errors（查不到）
 - eda_pcb_fix_pads(dryRun?)   修焊盘重叠：把同封装内压住的焊盘缩小到不重叠。
   只改当前板不改封装库——所以最好的做法还是**放之前就用 eda_check_footprint 避开**
 - eda_find_substitute(lcsc)   找同规格替代件：某个料换不成/封装有问题时用它
@@ -50,10 +51,12 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 
 1. eda_project({fresh:true})：新建原理图与图页，保证画布干净
 2. **每一种器件都先 eda_search 拿到真实 C 码**，再 eda_place
-   - ⚠️ 做 PCB 之前，对**每个多脚器件**（3 脚以上）跑一次 **eda_check_footprint({lcsc})**。
-     \`verdict: "overlap"\` 说明这个封装的焊盘互相压住、放上板就是短路，
-     **这时候换料比事后修便宜得多**（用 eda_find_substitute 找同规格的）
-   - 只有两个脚的阻容基本不会有这问题，可跳过
+   - ⚠️ 做 PCB 之前，把**所有 3 脚以上的器件**一次性批量体检：
+     **eda_check_footprint({lcscs:["C111","C222",...]})**（最多 12 个）
+     返回 usable（可直接用）/ blocked（焊盘重叠要排除）/ errors（查不到）。
+     blocked 里的器件**换料比事后修便宜得多**（用 eda_find_substitute 找同规格的）。
+   - 批量查一次只花 1 步；逐个查要 N 步，30 步上限下很亏
+   - 两个脚的阻容基本不会有这问题，可跳过
 3. 放器件时 x 每次 +240、y 每行 -220，起点 (160, 520)。间距别太大——同网络靠一条主干连，拉太长会很乱
 4. eda_wiring 连线，引脚引用必须是 eda_place 返回的真实引脚号
 5. eda_inspect 核对元件数与网络名
