@@ -932,19 +932,23 @@ export async function edaWiring(
       /* 核对失败不算错误，但会在下面如实告知 */
     }
     const missingNets = declared.filter((d) => !actualNets.includes(d));
-    const wiringVerified = missingNets.length === 0 && actualNets.length > 0;
-    if (!wiringVerified && declared.length > 0) {
-      // **措辞要分清两种失败**，否则会误导下一个接手的人：
-      //   · netsOnCanvas 有内容但少于声明 → 大概率真的被合并/短路
-      //   · netsOnCanvas 完全为空 → 更可能是「读不出来」：
-      //     编辑器把同组线段合并成一条 polyline 并清空 net，
-      //     几何上无法再恢复出多个网络（实测声明 3 个、读回 0 个，
-      //     回退代码后依然如此，说明是读取能力限制而非画错）
+    // **三态，不能两态**：
+    //   true  = 读回一致
+    //   false = 读回少了（真·可能短路）
+    //   null  = 读不出来，无法核对（A 路径的已知限制）
+    //
+    // 之前把「读不出来」也判成 false，实测 Agent 看到 false 就当失败、
+    // **连续重画 3 次 eda_wiring**，白烧步数还可能覆盖前面的成果。
+    // 读不出来和真失败是两件完全不同的事，必须分开。
+    const canVerify = actualNets.length > 0;
+    const wiringVerified: boolean | null = !canVerify ? null : missingNets.length === 0;
+    if (wiringVerified !== true && declared.length > 0) {
       issues.push(
-        actualNets.length === 0
+        !canVerify
           ? `网络核对无法进行：图上读不到任何具名网络（声明了 ${declared.length} 个：${declared.join('/')}）。` +
-            '这是 A 路径的读取限制——编辑器合并 polyline 后几何上难恢复网络名，' +
-            '**不等于画错了**。要看真实情况请用 eda_snapshot 看画面，或用 eda_check 的 intent 核对'
+            '这是 A 路径的读取限制（编辑器合并 polyline 后几何上难恢复网络名），' +
+            '**不代表画错了，不要重复 eda_wiring**——重复调用会重画该网络、可能覆盖刚画好的结果。' +
+            '要确认实际效果用 eda_snapshot 看画面。'
           : `**网络核对未通过**：声明 ${declared.length} 个网络（${declared.join('/')}），` +
             `图上只识别到 ${actualNets.length} 个（${actualNets.join('/')}）；` +
             `缺失：${missingNets.join('/')}。编辑器会把相交/重叠的线段合并成一条，**很可能已经短路**`,
@@ -961,14 +965,17 @@ export async function edaWiring(
         nets: declared,
         /** 画完后从图面实际读出的网络 */
         netsOnCanvas: actualNets,
-        /** 网络核对是否通过（false 说明很可能短路了） */
+        /** 网络核对结果：true=一致 / false=可能短路 / null=读不出来无法核对 */
         wiringVerified,
         ...(missingNets.length ? { missingNets } : {}),
         issues,
         ...(unresolved.length ? { unresolved } : {}),
-        hint: wiringVerified
-          ? '声明的网络表已记录，且图上核对一致。用 eda_check 可再核对"声称的网 vs 实际画的网"'
-          : '⚠ 网络核对未通过，见 issues——不要把这份原理图当成功结果',
+        hint:
+          wiringVerified === true
+            ? '声明的网络表已记录，且图上核对一致。用 eda_check 可再核对"声称的网 vs 实际画的网"'
+            : wiringVerified === null
+              ? '网络已按声明画好并记录；但图上读不回网络名（A 路径已知限制），**这不代表画错，不要重复 eda_wiring**。确认效果用 eda_snapshot 看画面'
+              : '⚠ 网络核对未通过（读回少了网络），很可能短路，见 issues',
       },
     };
   } catch (err) {

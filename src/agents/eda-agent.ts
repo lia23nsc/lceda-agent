@@ -79,8 +79,11 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 4. **只有 eda_replace 自动重连失败时才手动 eda_wiring** —— 必须把这些网络的**全部成员**都列进去，
    不能只连新器件的引脚。只声明一个引脚会得到单引脚网络（等于没连）。
    ⚠️ 手动 eda_wiring 会**重画该网络在本页的所有线**，可能挤动别处；能用 eda_replace 就别手动。
-   ⚠️ eda_wiring 返回的 wiringVerified 为 false 时**不要当成成功**：那是画完读回核对失败，
-      说明网络可能被编辑器合并/短路，或读取受限。用 eda_snapshot 看画面确认。
+   ⚠️ eda_wiring 的 wiringVerified 是**三态**，别混着看：
+      · true  = 读回一致，正常继续
+      · null  = 图上读不回网络名（A 路径已知限制）。**这不代表画错，绝对不要重复 eda_wiring**
+                ——重复调用会重画该网络、可能覆盖刚画好的结果。要确认效果用 eda_snapshot 看画面
+      · false = 读回少了网络，很可能短路，这时才需要处理（看 issues 里的具体缺失）
 5. **eda_check 快速核对** —— intentCheck.consistent 为 true、missing 为空、danglingNets 为空
 6. **eda_review({scope:"all"})** —— 必须跑。改版最容易出的事就是"以为保留了原有连接、其实断了"，
    ERC 会把这类问题全部列出来。mustFix 不为空就改到为空

@@ -129,3 +129,82 @@ test('拓扑模板：MCU 最小系统（真实 CH32V003 + 去耦电容）', () =
   // 没用到的 GPIO 标成 NC，而不是悬空
   assert.ok(hit!.nets.some((n) => n.name.startsWith('NC_U1_')), '未用脚应标 NC');
 });
+
+test('拓扑模板：USB Type-C 取电（CC 各接 5.1kΩ 下拉）', () => {
+  // Type-C 连接器只能在官方库拿到（本地库没有），所以这里手工构造引脚
+  const conn: TplPart = {
+    refdes: 'J1',
+    lcsc: 'C393939',
+    category: 'usb',
+    functionId: 'f-usb',
+    part: {
+      lcsc: 'C393939',
+      text: '',
+      symbolUuid: '',
+      partId: '',
+      footprintUuid: '',
+      deviceUuid: '',
+      title: 'TYPE-C16PIN',
+      package: 'SMD',
+      pins: [
+        { number: 'A1B12', name: 'GND', type: 'PASSIVE' },
+        { number: 'A4B9', name: 'VBUS', type: 'PASSIVE' },
+        { number: 'A5', name: 'CC1', type: 'PASSIVE' },
+        { number: 'B5', name: 'CC2', type: 'PASSIVE' },
+        { number: 'A6', name: 'DP1', type: 'PASSIVE' },
+        { number: '1', name: 'SHELL', type: 'PASSIVE' },
+      ],
+    },
+  };
+  const r1 = mk('R1', 'C25803', 'f-cc1');
+  const r2 = mk('R2', 'C25804', 'f-cc2');
+  if (!r1 || !r2) {
+    console.log('  （本地库缺件，跳过）');
+    return;
+  }
+
+  const hit = tryTopology([conn, r1, r2]);
+  assert.ok(hit, '应命中 Type-C 模板');
+  assert.equal(hit!.topology, 'usb-c-power');
+
+  const byName = new Map(hit!.nets.map((n) => [n.name, n.pins]));
+  const vbus = byName.get('VBUS_5V') ?? [];
+  assert.ok(vbus.includes('J1.A4B9'), `VBUS 应含连接器 VBUS 脚：${vbus.join(',')}`);
+
+  // **关键：CC1/CC2 必须各串一个电阻到 GND**
+  const ccNets = hit!.nets.filter((n) => /^CC[12]_/.test(n.name));
+  assert.equal(ccNets.length, 2, `应有 2 个 CC 网络，实际 ${ccNets.length}`);
+  for (const n of ccNets) {
+    assert.equal(n.pins.length, 2, `${n.name} 应是「CC 脚 + 电阻一脚」：${n.pins.join(',')}`);
+  }
+  // 两个电阻的另一端都要接到 GND
+  const gnd = byName.get('GND') ?? [];
+  assert.ok(gnd.some((p) => p.startsWith('R1.')), 'R1 一端应接 GND');
+  assert.ok(gnd.some((p) => p.startsWith('R2.')), 'R2 一端应接 GND');
+  // note 必须提醒 5.1kΩ（画错阻值就取不到电）
+  assert.match(hit!.note, /5\.1k/, 'note 应提醒 CC 电阻必须是 5.1kΩ');
+});
+
+test('拓扑模板：Type-C 少了 CC 电阻时不命中（防止做出取不到电的板）', () => {
+  const conn: TplPart = {
+    refdes: 'J1',
+    lcsc: 'C393939',
+    category: 'usb',
+    functionId: 'f-usb',
+    part: {
+      lcsc: 'C393939', text: '', symbolUuid: '', partId: '', footprintUuid: '', deviceUuid: '',
+      title: 'TYPE-C16PIN', package: 'SMD',
+      pins: [
+        { number: 'A1B12', name: 'GND', type: 'PASSIVE' },
+        { number: 'A4B9', name: 'VBUS', type: 'PASSIVE' },
+        { number: 'A5', name: 'CC1', type: 'PASSIVE' },
+        { number: 'B5', name: 'CC2', type: 'PASSIVE' },
+      ],
+    },
+  };
+  const r1 = mk('R1', 'C25803', 'f-x');
+  if (!r1) return;
+  // 只有一个电阻 → CC2 没下拉 → 不该命中（宁可交给 LLM 也别静默做出废板）
+  const hit = tryTopology([conn, r1]);
+  assert.notEqual(hit?.topology, 'usb-c-power', '缺 CC 电阻时不应命中 Type-C 模板');
+});

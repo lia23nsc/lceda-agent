@@ -328,6 +328,84 @@ const MCU_VDD_RE = /^(VDD|VDDA|VDDIO|VCC|AVDD|DVDD|VDD3V3|VDD5V)$/;
 const MCU_VSS_RE = /^(VSS|VSSA|GND|AGND|DGND)$/;
 const MCU_RST_RE = /^(NRST|NRESET|RESET|RST|RSTN|MCLR)$/;
 
+// ---------------------------------------------------------------------------
+// 模板 5：USB Type-C 取电（sink）
+//
+// **CC 电阻是硬性要求**：Type-C 主机只有在 CC1/CC2 上各看到一个 5.1kΩ 下拉，
+// 才会认为对面是个设备并开启 VBUS 输出。不接 CC 电阻 = 插上完全没电，
+// 而且这种错非常隐蔽（板子看起来正常、就是不上电）。
+//
+// 接法：
+//   VBUS → 所有 VBUS 脚（A4B9/B4A9 这类）
+//   GND  → 所有 GND 脚 + SHELL
+//   CC1  → 电阻1 → GND
+//   CC2  → 电阻2 → GND
+//   数据脚（DP/DN/SBU）先标 NC —— 只取电不通信时不需要
+// ---------------------------------------------------------------------------
+const CC_RE = /^(CC1|CC2|CC)$/;
+const VBUS_RE = /^(VBUS|VBU?S|V\+|5V|VBUS1)$/;
+const USB_GND_RE = /^(GND|VSS|SHELL|SHIELD|EP)$/;
+
+/** 是不是 USB Type-C 连接器：有 CC1/CC2 脚 */
+function looksLikeTypeC(p: TplPart): boolean {
+  const pins = pinsOf(p);
+  return pins.some((x) => hasRole(x, /^CC[12]$/));
+}
+
+function buildUsbCPower(parts: TplPart[]): TopologyHit | null {
+  const connectors = parts.filter(looksLikeTypeC);
+  if (connectors.length !== 1) return null;
+  const conn = connectors[0]!;
+  const pins = pinsOf(conn);
+
+  const ccPins = pins.filter((x) => hasRole(x, CC_RE));
+  if (ccPins.length < 2) return null; // 单片 CC 的简易座子不确定，交给 LLM
+
+  const vbusPins = pins.filter((x) => hasRole(x, VBUS_RE));
+  const gndPins = pins.filter((x) => hasRole(x, USB_GND_RE));
+  if (vbusPins.length === 0 || gndPins.length === 0) return null;
+
+  const others = parts.filter((p) => p !== conn);
+  const { caps, ress } = splitPassives(others);
+  // 只处理「Type-C + 两个 CC 下拉电阻（可带去耦电容）」；有别的有源件就交给 LLM
+  if (caps.length + ress.length !== others.length) return null;
+  if (ress.length !== 2) return null;
+
+  const vbus = vbusPins.map((x) => `${conn.refdes}.${x.number}`);
+  const gnd = gndPins.map((x) => `${conn.refdes}.${x.number}`);
+
+  // 去耦电容：一端 VBUS、一端 GND（VBUS 上放电容是常规做法）
+  for (const c of caps) {
+    const tp = twoPins(c);
+    if (!tp) return null;
+    vbus.push(`${c.refdes}.${tp[0]}`);
+    gnd.push(`${c.refdes}.${tp[1]}`);
+  }
+
+  // 两个 CC 脚各串一个电阻到 GND
+  const [r1, r2] = ress as [TplPart, TplPart];
+  const p1 = twoPins(r1);
+  const p2 = twoPins(r2);
+  if (!p1 || !p2) return null;
+
+  const nets: TplNet[] = [
+    { name: 'VBUS_5V', pins: vbus, note: 'Type-C 取电输出' },
+    { name: 'GND', pins: [...gnd, `${r1.refdes}.${p1[1]}`, `${r2.refdes}.${p2[1]}`], note: '公共地 + CC 下拉接地端' },
+    { name: `CC1_${conn.refdes}`, pins: [`${conn.refdes}.${ccPins[0]!.number}`, `${r1.refdes}.${p1[0]}`], note: 'CC1 经电阻下拉' },
+    { name: `CC2_${conn.refdes}`, pins: [`${conn.refdes}.${ccPins[1]!.number}`, `${r2.refdes}.${p2[0]}`], note: 'CC2 经电阻下拉' },
+  ];
+
+  return {
+    topology: 'usb-c-power',
+    nets,
+    note:
+      `Type-C 取电模板：${conn.refdes} 的 VBUS 引出、GND 接地，` +
+      `CC1/CC2 各经 ${r1.refdes}/${r2.refdes} 下拉到 GND` +
+      `（**这两个电阻必须是 5.1kΩ**，否则主机不供电）` +
+      (caps.length ? `，另有 ${caps.length} 个 VBUS 去耦电容` : ''),
+  };
+}
+
 /** 是不是 MCU：有 VDD 和 VSS，且引脚足够多（排除普通 IC） */
 function looksLikeMcu(p: TplPart): boolean {
   const cat = (p.category ?? '').toLowerCase();
@@ -411,6 +489,8 @@ function buildMcuMinimal(parts: TplPart[]): TopologyHit | null {
 
 /** 全部模板，按特异性从高到低尝试 */
 export const TOPOLOGIES: Array<{ id: string; build: (parts: TplPart[]) => TopologyHit | null }> = [
+  // Type-C 放最前：它有 16 个脚、含 VBUS/GND，容易被 ldo 模板误判成稳压器
+  { id: 'usb-c-power', build: buildUsbCPower },
   { id: 'led-limit', build: buildLedLimit },
   { id: 'divider', build: buildDivider },
   { id: 'mcu-minimal', build: buildMcuMinimal },
