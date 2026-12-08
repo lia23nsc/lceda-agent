@@ -9,6 +9,7 @@
 
 import type { ToolResult, ToolContext } from '../agent/types.ts';
 import { listSessions, invoke, locateCli } from '../lceda/cli.ts';
+import { auditCanvas } from '../lceda/canvas-health.ts';
 import { refdesPrefix, nextDesignator } from '../lib/partlib/refdes.ts';
 import { loadPool } from '../lib/partlib/part-pool.ts';
 import { findSpot } from '../kernel/layout/spot.ts';
@@ -1388,6 +1389,18 @@ return { name: f.name, size: f.size, saved: saved === true };
     ).catch(() => null);
 
     const canvas = audit?.value;
+    // 图面健康度：把「光看数字就能发现」的异常直接判出来。
+    // 原来只给三个裸数字，模型得自己猜这些数字意味着什么。
+    const health = canvas
+      ? auditCanvas({
+          part: canvas.part,
+          netFlags: canvas.netFlags,
+          wires: canvas.wires,
+          visibleAttrs: canvas.visibleAttrs,
+          flagNames: canvas.flagNames,
+        })
+      : null;
+
     return {
       ok: true,
       data: {
@@ -1406,9 +1419,14 @@ return { name: f.name, size: f.size, saved: saved === true };
               ...(Object.keys(canvas.flagNames).length ? { canvasFlagNames: canvas.flagNames } : {}),
             }
           : {}),
-        hint:
-          '看图检查布局重叠。**判断画布是否干净请看 canvasPart / canvasNetFlags / canvasVisibleAttrs，不要只看图**' +
-          '——实测数据层为 0 时截图仍可能带历史标签残影（编辑器渲染层问题，非工程数据问题）',
+        ...(health ? { canvasHealth: health } : {}),
+        hint: health
+          ? health.verdict === 'ok'
+            ? health.summary + '。仍建议看图确认布局（几何问题这里查不出来，用 eda_review 查）'
+            : health.summary +
+              '。**判断画布是否干净请看数据层（canvasPart / canvasWires / canvasNetFlags），不要只看图**' +
+              '——实测数据层为 0 时截图仍可能带历史标签残影（编辑器渲染层问题，非工程数据问题）'
+          : '看图检查布局重叠；判断画布是否干净请看数据层计数，不要只看图',
       },
     };
   } catch (err) {
