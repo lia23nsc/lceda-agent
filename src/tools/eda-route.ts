@@ -566,18 +566,33 @@ export async function edaPcbRoute(
     const remaining = after;
     const complete = remaining === 0;
     if (tooDense) {
+      // **文案必须区分单层/双面板**——实测用着双面板却报「单层布不通」，
+      // Agent 会以为再调一次就能换层解决，白试一轮（实测 route[27] 0 段）。
+      const layerText = dualLayer ? '双面板（顶层+底层都已用上）' : '单层';
+      const exits = dualLayer
+        ? `出路：① 减小线宽（当前 ${width}mil，可试 6mil）② 减小间距（当前 ${clearanceMil}mil）` +
+          `③ **加大板框并拉开器件间距**（首选，多脚器件挤在一起是根本原因）④ 手工补这几条`
+        : `出路：① **改用双面板**（layers:[1,2]）② 减小线宽（可试 6mil）③ 加大板框并拉开器件间距`;
       warnings.push(
-        `**引脚太密，单层布线布不通**：${confPins.length} 个引脚被异网络焊盘的禁布区包住` +
+        `**引脚太密，${layerText}布不通**：${confPins.length} 个引脚被异网络焊盘的禁布区包住` +
           `（${confPins.slice(0, 4).join('、')}…）。` +
           `当前线宽 ${width}mil + 间距 ${clearanceMil}mil 在这块板放不下。` +
-          '出路：① 减小线宽（比如 6mil）② 当前是单层，这种密引脚器件需要双面板+过孔 ③ 加大板框并拉开器件',
+          exits,
       );
     }
     if (!complete) {
+      // 「零进展」要给最强信号：一条都没布通说明当前布局根本无解，重试毫无意义。
+      // 实测 Agent 在 route[27] 拿到 0 段之后还是又调了一次 route（步骤 34），
+      // 白烧一步。必须把「别重试，去改布局」说死。
+      const noProgress = traces === 0 && ratlinesBefore === remaining;
       warnings.push(
-        `**板子没有布通**：还剩 ${remaining} 条飞线（开始 ${ratlinesBefore} 条）。` +
-          '单层布线在器件密集/引脚多时会布不通——加大板框、拉开器件间距，' +
-          '或者接受这部分需要手工补线。**不要把这块板直接下单**',
+        noProgress
+          ? `**这次一条都没布通**（${remaining} 条飞线原样不动）——` +
+            '说明当前布局下无解，**再调一次 eda_pcb_route 也不会好**。' +
+            '必须改布局：eda_pcb_layout({gap:100}) 拉开器件，或 eda_pcb_outline 加大板框，再重新布线'
+          : `**板子没有布通**：还剩 ${remaining} 条飞线（开始 ${ratlinesBefore} 条，本次布通 ${ratlinesBefore - remaining} 条）。` +
+            `在${dualLayer ? '双面板' : '单层'}下器件密集/引脚多时就是这个结果——` +
+            '加大板框、拉开器件间距，或者接受这部分需要手工补线。**不要把这块板直接下单**',
       );
     }
 

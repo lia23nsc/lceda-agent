@@ -153,6 +153,20 @@ export async function edaPcbOutline(
       if (!ready) return { ok: false, err: 'PCB 未就绪' };
 
       const src = ${JSON.stringify(source)};
+
+      // **先删旧板框再画新的。**
+      // 踩过的坑：这里原来只 create 不 delete，同一个 Board 连画几次板框就叠了好几层。
+      // 后果是「板框 bbox」算出来是几个框的并集（实测传 600x600 却读到 1200x800），
+      // 布局越界判定、DRC 板边检查全部拿到错误的边界，排查了半天。
+      // 板框本来就该只有一套——这是同类问题（增量创建不清理）第 5 次。
+      const oldOnes = ((await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [])
+        .filter(x => Number(x.layer) === 11);
+      const oldIds = oldOnes.map(x => x.primitiveId).filter(Boolean);
+      if (oldIds.length > 0) {
+        try { await eda.pcb_PrimitivePolyline.delete(oldIds); } catch (e) {}
+        await new Promise(r => setTimeout(r, 300));
+      }
+
       let poly = null;
       try { poly = await eda.pcb_MathPolygon.createPolygon(src); }
       catch (e) { return { ok: false, err: 'createPolygon 异常：' + String(e && e.message ? e.message : e).slice(0,150) }; }

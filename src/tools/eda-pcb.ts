@@ -328,6 +328,74 @@ export async function edaPcbLayout(
           try { await eda.pcb_PrimitiveComponent.modify(b.cid, { x: nx, y: ny }); } catch (e) {}
         }
         await new Promise(r => setTimeout(r, 600));
+
+        // **排完检查有没有跑出板框。**
+        // 踩过的坑：Type-C 座子很宽，按 sqrt(数量) 定列数会让整排超出 800mil 板宽，
+        // 结果 10 个焊盘判「超出板框」，布线时连理论空间都没有。
+        // 这里把越界情况明确报出来，并给出该用多大的板框。
+        let layoutWarn = '';
+        // **板框 polyline 的 polygon 是个字符串**，形如：
+        //   "{\"polygon\":[0,0,\"L\",800,0,800,-1200,0,-1200,0,0]}"
+        // 扁平坐标数组，**中间夹着 "L" 这类命令符**。
+        //
+        // 踩过的坑：直接按 flat[k], flat[k+1] 两两配对会**全部错位**——
+        // k=2 时拿到的是 "L" 和它后面的数字，Number("L") 是 NaN 被跳过，
+        // 于是后面每对都偏了一位。实测一块 0~1800 × -1400~0 的板框
+        // 被读成 -1400~0 × 0~1800（旋转 90°），越界判定全错、排查很久。
+        //
+        // 正确做法：先把所有数字挑出来，再两两配对。
+        try {
+          const polys = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];
+          const outline = polys.filter(p => Number(p.layer) === 11);
+          if (outline.length > 0) {
+            let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+            for (const p of outline) {
+              let raw = p.polygon;
+              if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (e) { continue; } }
+              const flat = (raw && raw.polygon) || raw;
+              if (!Array.isArray(flat)) continue;
+              // 挑数字：命令符（"L"/"C"/"A" 等）会占位，必须滤掉
+              // 注意 numns 这类带 TS 类型标注的写法不能出现在这里——
+              // 这段是拼进 invoke 的纯 JS 字符串，编辑器会报 Missing initializer
+              const nums = [];
+              for (const v of flat) {
+                const n = typeof v === 'number' ? v : Number(v);
+                if (Number.isFinite(n)) nums.push(n);
+              }
+              for (let k = 0; k + 1 < nums.length; k += 2) {
+                // 注意：这段代码是**拼进 invoke 的纯 JS 字符串**，不能带 TS 语法。
+                // 之前写了 nums[k]! 非空断言，编辑器直接报
+                // "Missing initializer in const declaration"，整个布局脚本语法错。
+                const px = nums[k];
+                const py = nums[k + 1];
+                bx0 = Math.min(bx0, px); bx1 = Math.max(bx1, px);
+                by0 = Math.min(by0, py); by1 = Math.max(by1, py);
+              }
+            }
+            if (Number.isFinite(bx0) && bx1 > bx0) {
+              let outCount = 0, maxX = -Infinity, minY = Infinity;
+              const padsNow = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
+              for (const p of padsNow) {
+                const pd = p.pad;
+                const w = Array.isArray(pd) && pd.length >= 3 ? Number(pd[1]) || 0 : 0;
+                const h = Array.isArray(pd) && pd.length >= 3 ? Number(pd[2]) || 0 : 0;
+                const px = Number(p.x), py = Number(p.y);
+                maxX = Math.max(maxX, px + w / 2); minY = Math.min(minY, py - h / 2);
+                if (px - w / 2 < bx0 || px + w / 2 > bx1 || py - h / 2 < by0 || py + h / 2 > by1) outCount++;
+              }
+              if (outCount > 0) {
+                const needW = Math.ceil(Math.max(bx1 - bx0, maxX - bx0) / 50) * 50;
+                const needH = Math.ceil(Math.max(by1 - by0, by1 - minY) / 50) * 50;
+                layoutWarn = '有 ' + outCount + ' 个焊盘跑出板框（板框 ' +
+                  Math.round(bx1 - bx0) + 'x' + Math.round(by1 - by0) + 'mil）。' +
+                  '原因是器件太宽（如 Type-C 座子）、列数按 sqrt(数量) 定的排不下。' +
+                  '**先 eda_pcb_outline({width:' + needW + ',height:' + needH + '}) 加大板框，' +
+                  '再用更大的 gap 重排**';
+              }
+            }
+          }
+        } catch (e) {}
+        if (layoutWarn) return { ok: false, err: layoutWarn };
       }`;
 
     const r = await invoke<{ ok: boolean; err?: string; before?: unknown[]; after?: unknown[]; arranged?: number }>(
@@ -353,7 +421,13 @@ export async function edaPcbLayout(
 
     const v = r.value;
     if (!r.ok || !v?.ok) {
-      return { ok: false, error: { code: 'PCB_LAYOUT_FAILED', message: v?.err ?? '布局失败' } };
+      // **别把底层原因吞掉。**
+      // 原来这里只写 v?.err ?? '布局失败'，当 invoke 本身失败时
+      // （v 是 undefined）就只剩一句「布局失败」，什么线索都没有。
+      const detail =
+        v?.err ??
+        (r.error ? `${r.error.code ?? 'CLI'}：${String(r.error.message ?? '')}` : '布局失败（无详情）');
+      return { ok: false, error: { code: 'PCB_LAYOUT_FAILED', message: detail } };
     }
 
     const before = (v.before ?? []) as Array<{ d: string; x: number; y: number }>;
