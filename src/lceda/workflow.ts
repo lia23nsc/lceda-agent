@@ -583,9 +583,16 @@ export async function drawWire(
  * 这里兼容两种形态：属性优先，方法兜底。
  */
 export async function listWires(
-  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'> & { pageUuid?: string },
 ): Promise<Array<{ id: string; net: string; points: Array<{ x: number; y: number }> }>> {
   const code = `
+    // 同上：先激活图页，避免跨进程时读不到
+    if (${JSON.stringify(ctx.pageUuid ?? '')}) {
+      try {
+        await eda.dmt_EditorControl.openDocument(${JSON.stringify(ctx.pageUuid ?? '')});
+        await eda.dmt_EditorControl.waitForDocumentReady(${JSON.stringify(ctx.pageUuid ?? '')}, 20000);
+      } catch (e) {}
+    }
     const ws = await eda.sch_PrimitiveWire.getAll();
     return (ws || []).map(w => {
       const net = (typeof w.net === 'string' && w.net) ? w.net
@@ -604,9 +611,20 @@ export async function listWires(
 
 /** 列当前页面的元件（验证用）。属性优先，方法兜底（同 listWires 的坑）。 */
 export async function listComponents(
-  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'> & { pageUuid?: string },
 ): Promise<Array<{ id: string; designator: string }>> {
   const code = `
+    // **先激活图页再读。**
+    // 踩过的坑：跨进程重开（比如跨会话恢复）时，编辑器当前活动文档可能停在 PCB
+    // 或者干脆没打开，sch_PrimitiveComponent.getAll() 会直接失败：
+    // "请先调用 dmt_EditorControl.openDocument(<原理图图页 uuid>) 激活目标图页"。
+    // 原来这里假定「别人已经激活过」，跨进程就不成立了。
+    if (${JSON.stringify(ctx.pageUuid ?? '')}) {
+      try {
+        await eda.dmt_EditorControl.openDocument(${JSON.stringify(ctx.pageUuid ?? '')});
+        await eda.dmt_EditorControl.waitForDocumentReady(${JSON.stringify(ctx.pageUuid ?? '')}, 20000);
+      } catch (e) {}
+    }
     const cs = await eda.sch_PrimitiveComponent.getAll();
     return (cs || []).map(c => {
       const des = (typeof c.designator === 'string' && c.designator) ? c.designator

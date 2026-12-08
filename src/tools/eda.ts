@@ -1194,8 +1194,9 @@ export async function edaInspect(
     const st = edaState(ctx);
     const c = toCtx(st);
     const cli = cliPath();
-    const comps = await listComponents({ sessionId: c.sessionId, cliPath: cli });
-    const wires = await listWires({ sessionId: c.sessionId, cliPath: cli });
+    // 传 pageUuid：跨进程/跨会话时活动文档可能不在原理图页，必须先激活再读
+    const comps = await listComponents({ sessionId: c.sessionId, cliPath: cli, pageUuid: st.pageUuid });
+    const wires = await listWires({ sessionId: c.sessionId, cliPath: cli, pageUuid: st.pageUuid });
 
     // **网络名必须从网表提取，不能用 wire.net。**
     //
