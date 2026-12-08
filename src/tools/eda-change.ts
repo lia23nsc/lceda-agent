@@ -13,6 +13,7 @@
 
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
+import { readLocalPart } from '../lib/partlib/local-lib.ts';
 
 type EdaState = {
   sessionId?: string;
@@ -364,9 +365,23 @@ export async function edaReplace(
         error: {
           code: 'NEW_PART_NOT_FOUND',
           message: `取不到器件 ${newLcsc}（官方综合库没有这个 C 码）`,
-          fixHint:
-            '**没有删除任何东西**。注意：本地库 library/parts 里的 .part.eprj3 目前只在 B 路径可用，' +
-            'A 路径放器件要靠官方综合库——先用 eda_search 确认 C 码能查到，再重试',
+          fixHint: (() => {
+            // 区分两种"取不到"，给完全不同的建议，避免 Agent 白试
+            const inLocal = (() => {
+              try {
+                return readLocalPart(newLcsc) !== null;
+              } catch {
+                return false;
+              }
+            })();
+            return inLocal
+              ? `**没有删除任何东西**。${newLcsc} 在**本地库**里有，但 A 路径（驱动编辑器）只能放官方综合库的器件——` +
+                '编辑器的 replace 要求目标器件已在某个库中，本地库的 .part.eprj3 它不认识。' +
+                '两条路：① 用 eda_search 找官方库里的等效器件（同规格不同厂商）再 eda_replace；' +
+                '② 如果必须用这个料，改用 `wish build`（B 路径直接生成工程文件，能用全部本地库器件）'
+              : `**没有删除任何东西**。官方综合库和本地库都没有 ${newLcsc}。` +
+                '先用 eda_search 搜规格（如 "MLCC 100nF 0402"）找到真实存在的 C 码再重试，不要自己编。';
+          })(),
         },
       };
     }
