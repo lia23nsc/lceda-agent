@@ -47,6 +47,13 @@ export type RouterResult = {
   visited: number;
   /** 寻路耗时（ms） */
   ms: number;
+  /**
+   * path 为 null 时的原因。
+   * · `PAD_CROSS`：网格找到了路径，但精确几何上会压到异网络焊盘（短路）
+   * · 其它/undefined：确实没有通路
+   * 区分它们，是因为前者应该「换层/换宽重试」，后者应该「改布局」。
+   */
+  reason?: string;
 };
 
 const DIRS8: Array<[number, number, number]> = [
@@ -59,6 +66,28 @@ const DIRS8: Array<[number, number, number]> = [
   [-1, 1, Math.SQRT2 * 1.04],
   [-1, -1, Math.SQRT2 * 1.04],
 ];
+
+/** 线段是否与轴对齐矩形相交（Liang–Barsky 裁剪）。用于精确判断走线有没有压到焊盘。 */
+function segIntersectsRect(
+  ax: number, ay: number, bx: number, by: number,
+  cx: number, cy: number, hw: number, hh: number,
+): boolean {
+  const minX = cx - hw, maxX = cx + hw, minY = cy - hh, maxY = cy + hh;
+  const dx = bx - ax, dy = by - ay;
+  let t0 = 0, t1 = 1;
+  const clip = (pp: number, q: number): boolean => {
+    if (Math.abs(pp) < 1e-9) return q >= 0;
+    const r = q / pp;
+    if (pp < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+    else { if (r < t0) return false; if (r < t1) t1 = r; }
+    return true;
+  };
+  if (!clip(-dx, ax - minX)) return false;
+  if (!clip(dx, maxX - ax)) return false;
+  if (!clip(-dy, ay - minY)) return false;
+  if (!clip(dy, maxY - ay)) return false;
+  return t0 <= t1;
+}
 
 /** 点到线段的距离 */
 function pointSeg(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
@@ -124,6 +153,10 @@ export function routeOnGrid(input: RouterInput): RouterResult {
   };
 
   // 焊盘：外扩 expand（= 边距 + 双方半宽）
+  //
+  // **这里是 p.w / 2，不是 p.hw。** 调用点 (eda-route.ts) 传进来的 pads 已经
+  // 把 geom 的 hw/hh 乘 2 转成了 w/h；类型声明曾经错写成 hw/hh，
+  // 照着声明去改实现会把本来正确的代码改坏（踩过）。
   for (const p of input.pads) {
     markRect(p.x, p.y, p.w / 2 + expand, p.h / 2 + expand, p.net);
   }
@@ -361,7 +394,38 @@ export function routeOnGrid(input: RouterInput): RouterResult {
     }
     return false;
   };
-  return { path: simplifyPathSafe(raw, segHitsObstacle), visited, ms: Date.now() - t0 };
+  const path = simplifyPathSafe(raw, segHitsObstacle);
+
+  // **最后一道关：用精确几何复核「这条路径有没有压到异网络焊盘」。**
+  //
+  // 网格 A* 只能保证**网格点**不在障碍里，两点之间的直线插值仍可能穿过焊盘本体。
+  // 实测（Type-C，引脚间距 20mil）：CC1 的路径一路擦着 5 个邻居焊盘走，
+  // 网格点全部合法，精确几何上却全是短路。
+  //
+  // 与其把这种路径画出去让 DRC 事后报错（Agent 会以为布线成功了），
+  // **不如在这里如实判定失败**，让上层换层/换宽重试。
+  // 项目原则：宁可如实失败，不画已知短路的线。
+  if (path && path.length >= 2) {
+    let crossesPad = false;
+    for (let i = 0; i + 1 < path.length && !crossesPad; i++) {
+      const a = path[i]!;
+      const b = path[i + 1]!;
+      for (const pad of input.pads) {
+        if (pad.layer !== input.layer) continue;
+        if (pad.net && pad.net === input.net) continue; // 自己的焊盘是起点，正常
+        // 线段到焊盘矩形的最短距离；<=0 表示相交或穿过
+        if (segIntersectsRect(a.x, a.y, b.x, b.y, pad.x, pad.y, pad.w / 2 + halfW, pad.h / 2 + halfW)) {
+          crossesPad = true;
+          break;
+        }
+      }
+    }
+    if (crossesPad) {
+      return { path: null, visited, ms: Date.now() - t0, reason: 'PAD_CROSS' };
+    }
+  }
+
+  return { path, visited, ms: Date.now() - t0 };
 }
 
 /** 去掉共线中间点，减少图元数量 */
