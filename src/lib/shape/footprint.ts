@@ -50,11 +50,73 @@ export type FootprintSource = {
   circles: ShapeCircle[];
 };
 
+/**
+ * 焊盘宽高纠正：同一封装内相邻焊盘若在某个轴上重叠，就把那根轴上的尺寸压到
+ * 不超过引脚间距的 92%。
+ *
+ * **为什么必须在生成期做**：实测某个 SOT-23-5 封装（pitch 0.95mm = 37.4mil）
+ * 的焊盘是 width 23.6 / height 39.4 —— 高度 1.0mm **比引脚间距还大**，
+ * 相邻焊盘沿 Y 物理重叠 2mil，GND 和 VBUS 直接粘住。
+ * 后果是一整条灾难链：焊盘粘连 → 飞线混乱（GND 的飞线端点落到 VBUS 焊盘上）
+ * → 自动布线打过孔就短路 → 板子出厂即废。
+ *
+ * 只在 PCB 上事后修（`eda_pcb_fix_pads`）治不了根：换一块新板又重叠。
+ * 所以在**生成 .eprj3 这一刻**就把尺寸压到物理可行的范围。
+ *
+ * 策略：
+ *   1. 找出中心距最小（最挤）的那一对焊盘，以它作为「间距」基准
+ *   2. 若某轴上的焊盘尺寸超过间距的 92%，压到 92%
+ *   3. 返回调整记录，让上层能如实报出来
+ */
+export function normalizePadSize(
+  pads: Array<{ num: string; x: number; y: number; w: number; h: number }>,
+): {
+  pads: Array<{ num: string; x: number; y: number; w: number; h: number }>;
+  adjustments: Array<{ axis: 'w' | 'h'; from: number; to: number; pitch: number }>;
+} {
+  const adjustments: Array<{ axis: 'w' | 'h'; from: number; to: number; pitch: number }> = [];
+  if (pads.length < 2) return { pads, adjustments };
+
+  // 找每个轴上最小的中心距（那就是该轴的引脚间距）
+  let minDx = Infinity;
+  let minDy = Infinity;
+  for (let i = 0; i < pads.length; i++) {
+    for (let j = i + 1; j < pads.length; j++) {
+      const dx = Math.abs(pads[i]!.x - pads[j]!.x);
+      const dy = Math.abs(pads[i]!.y - pads[j]!.y);
+      // 只统计「另一轴几乎对齐」的情况——那才是真正的相邻引脚
+      if (dx > 0.01 && dy < 1) minDx = Math.min(minDx, dx);
+      if (dy > 0.01 && dx < 1) minDy = Math.min(minDy, dy);
+    }
+  }
+
+  const LIMIT = 0.92; // 留 8% 间隙，避免印刷/蚀刻公差粘在一起
+  const maxW = Number.isFinite(minDx) ? minDx * LIMIT : Infinity;
+  const maxH = Number.isFinite(minDy) ? minDy * LIMIT : Infinity;
+
+  const out = pads.map((p) => {
+    let { w, h } = p;
+    if (w > maxW) {
+      adjustments.push({ axis: 'w', from: w, to: Number(maxW.toFixed(2)), pitch: minDx });
+      w = maxW;
+    }
+    if (h > maxH) {
+      adjustments.push({ axis: 'h', from: h, to: Number(maxH.toFixed(2)), pitch: minDy });
+      h = maxH;
+    }
+    return { ...p, w, h };
+  });
+
+  return { pads: out, adjustments };
+}
+
 export type EmittedFootprintInfo = {
   padCount: number;
   /** 焊盘号 → 焊盘中心（mil，相对封装原点） */
   padCenters: Map<string, { x: number; y: number; width: number; height: number }>;
   skipped: string[];
+  /** 为了不重叠而被压小的焊盘尺寸（生成期自检结果） */
+  padAdjustments?: Array<{ axis: 'w' | 'h'; from: number; to: number; pitch: number }>;
 };
 
 /** EasyEDA 焊盘形状 → eprj3 padType */
@@ -103,13 +165,30 @@ export function emitFootprintFromShape(
   const padCenters: EmittedFootprintInfo['padCenters'] = new Map();
 
   // ---- 焊盘 ----
+  //
+  // **先做尺寸归一化再落盘。** 源封装的焊盘宽度/高度常常和引脚排列方向不匹配
+  // （实测 SOT-23-5：pitch 37.4mil，焊盘 height 39.4mil → 沿 Y 重叠 2mil）。
+  // 在这里压到「不超过间距 92%」，比事后在 PCB 上修要根本得多。
+  const normalized = normalizePadSize(
+    src.pads.map((pad, i) => ({
+      num: pad.number || String(i + 1),
+      x: toLocalMil(pad.cx, 'x'),
+      y: toLocalMil(pad.cy, 'y'),
+      w: toMil(pad.width),
+      h: toMil(pad.height),
+    })),
+  );
+  const padAdjustments = normalized.adjustments;
+
   for (const [i, pad] of src.pads.entries()) {
     const layerId = LAYER_MAP[pad.layer] ?? 1;
-    const w = toMil(pad.width);
-    const h = toMil(pad.height);
-    const cx = toLocalMil(pad.cx, 'x');
-    const cy = toLocalMil(pad.cy, 'y');
     const num = pad.number || String(i + 1);
+    // 用归一化后的尺寸（按焊盘号取，顺序和 src.pads 一致）
+    const fixed = normalized.pads[i]!;
+    const w = fixed.w;
+    const h = fixed.h;
+    const cx = fixed.x;
+    const cy = fixed.y;
 
     doc.atom('PAD', stableId(`pad/${src.key}/${num}`), {
       partitionId: '',
@@ -213,5 +292,5 @@ export function emitFootprintFromShape(
   const partId = stableId(`fp/${projectId}/${src.key}`);
   doc.atom('PARTITION', partId, { name: src.title, fileUuid: doc.uuid, path: '' });
 
-  return { padCount: src.pads.length, padCenters, skipped };
+  return { padCount: src.pads.length, padCenters, skipped, padAdjustments };
 }

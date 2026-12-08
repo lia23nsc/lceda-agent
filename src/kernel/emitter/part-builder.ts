@@ -28,6 +28,8 @@ export type BuildPartResult =
       pads: number;
       pins: number;
       skipped: string[];
+      /** 生成期为避免焊盘重叠而压小的尺寸（空数组=原尺寸就合理） */
+      padAdjustments?: Array<{ axis: 'w' | 'h'; from: number; to: number; pitch: number }>;
     }
   | { ok: false; code: string; error: string };
 
@@ -101,6 +103,7 @@ export async function buildPartTriad(code: string, opts: BuildPartOptions = {}):
   });
 
   let skipped: string[] = [];
+  let padAdjustments: Array<{ axis: 'w' | 'h'; from: number; to: number; pitch: number }> = [];
   file.doc('FOOTPRINT', footprintUuid, (d) => {
     const info = emitFootprintFromShape(
       d,
@@ -120,6 +123,7 @@ export async function buildPartTriad(code: string, opts: BuildPartOptions = {}):
       projectId,
     );
     skipped = info.skipped;
+    padAdjustments = info.padAdjustments ?? [];
   });
 
   file.doc('DEVICE', deviceUuid, (d) => {
@@ -156,6 +160,7 @@ export async function buildPartTriad(code: string, opts: BuildPartOptions = {}):
     pads: pads.length,
     pins: src.symbol.pins.length,
     skipped,
+    ...(padAdjustments.length > 0 ? { padAdjustments } : {}),
   };
 }
 
