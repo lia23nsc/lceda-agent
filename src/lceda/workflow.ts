@@ -352,32 +352,86 @@ export async function placeComponent(
  *
  * 只清当前页，不碰其他页（其他页可能是用户的项目内容）。
  */
+/**
+ * 清空一个原理图页上的全部电气图元。
+ *
+ * **必须按 componentType 逐个清，不能只调 `getAll()`。**
+ * 实测：`sch_PrimitiveComponent.getAll()` 不传类型时**只返回 `part`**（器件），
+ * 电源符号（netflag）、网络端口（netport）等类型统统查不到——
+ * 于是 `eda_project({fresh:true})` 清完后电源符号还留在图上，
+ * 新画的一叠加就成了「GND × 8、U1 左侧符号叠成一团」。
+ *
+ * 另外 `sch_PrimitiveAttribute` **官方不支持删除**，只能改可见性：
+ * 删器件时它的属性会残留成孤儿，孤儿照样渲染。所以这里额外把
+ * 孤儿属性全部设为不可见，让画布在视觉上真正干净。
+ */
 export async function clearPage(
   ctx: Pick<LcedaContext, 'sessionId' | 'cliPath' | 'pageUuid'>,
-): Promise<{ components: number; wires: number; ok: boolean }> {
+): Promise<{ components: number; wires: number; netFlags: number; hiddenAttrs: number; ok: boolean }> {
   const code = `
     const pageUuid = ${JSON.stringify(ctx.pageUuid ?? '')};
     if (pageUuid) {
       await eda.dmt_EditorControl.openDocument(pageUuid);
       await eda.dmt_EditorControl.waitForDocumentReady(pageUuid, 20000);
     }
-    const comps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+
+    const TYPES = ['part', 'netflag', 'netport', 'nonElectrical_symbol', 'short_symbol', 'offPageConnector', 'diffPairsFlag', 'block_symbol'];
+    let components = 0, netFlags = 0;
     const wires = (await eda.sch_PrimitiveWire.getAll().catch(() => [])) || [];
 
+    // 1) 先删导线
     if (wires.length > 0) {
       try { await eda.sch_PrimitiveWire.delete(wires.map(w => w.primitiveId)); } catch (e) {}
     }
-    if (comps.length > 0) {
-      try { await eda.sch_PrimitiveComponent.delete(comps.map(c => c.primitiveId)); } catch (e) {}
+
+    // 2) 再按类型逐个删器件/符号（getAll() 不传类型只给 part）
+    for (const t of TYPES) {
+      const list = (await eda.sch_PrimitiveComponent.getAll(t).catch(() => [])) || [];
+      if (list.length === 0) continue;
+      const ids = list.map(c => c.primitiveId).filter(Boolean);
+      if (ids.length > 0) {
+        try { await eda.sch_PrimitiveComponent.delete(ids); } catch (e) {}
+      }
+      if (t === 'part') components += ids.length;
+      else netFlags += ids.length;
     }
     await new Promise(r => setTimeout(r, 600));
 
-    const leftC = ((await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || []).length;
-    const leftW = ((await eda.sch_PrimitiveWire.getAll().catch(() => [])) || []).length;
-    return { components: comps.length, wires: wires.length, ok: leftC === 0 && leftW === 0 };
+    // 3) 孤儿属性：删不掉，但可以全部设为不可见（否则残影还挂在图上）
+    let hiddenAttrs = 0;
+    try {
+      const aliveComps = [];
+      for (const t of TYPES) {
+        const l = (await eda.sch_PrimitiveComponent.getAll(t).catch(() => [])) || [];
+        for (const x of l) aliveComps.push(String(x.primitiveId || ''));
+      }
+      const alive = new Set(aliveComps);
+      const attrs = (await eda.sch_PrimitiveAttribute.getAll().catch(() => [])) || [];
+      const toHide = [];
+      for (const a of attrs) {
+        const pid = String(a.parentPrimitiveId || '');
+        const visible = a.valueVisible === true || a.keyVisible === true;
+        if (!visible) continue;
+        if (!pid || !alive.has(pid)) toHide.push(a.primitiveId);
+      }
+      for (const id of toHide) {
+        try {
+          await eda.sch_PrimitiveAttribute.modify(id, { keyVisible: false, valueVisible: false });
+          hiddenAttrs++;
+        } catch (e) {}
+      }
+    } catch (e) {}
+
+    // 4) 复核：所有类型都应为 0
+    let left = 0;
+    for (const t of TYPES) {
+      left += (((await eda.sch_PrimitiveComponent.getAll(t).catch(() => [])) || []).length);
+    }
+    const leftW = (((await eda.sch_PrimitiveWire.getAll().catch(() => [])) || []).length);
+    return { components, wires: wires.length, netFlags, hiddenAttrs, ok: left === 0 && leftW === 0 };
   `;
-  const r = await run<{ components: number; wires: number; ok: boolean }>(ctx, code);
-  return r ?? { components: 0, wires: 0, ok: false };
+  const r = await run<{ components: number; wires: number; netFlags: number; hiddenAttrs: number; ok: boolean }>(ctx, code);
+  return r ?? { components: 0, wires: 0, netFlags: 0, hiddenAttrs: 0, ok: false };
 }
 
 /**

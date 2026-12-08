@@ -493,10 +493,16 @@ export async function edaProject(
     // createSchematic 会静默失败，导致图页一路堆叠、每次都落在有内容的页上
     // （实测同一页攒到 14 个元件、跑一次只放 3 个也清不掉）。
     // 所以这里主动清空目标页——这是 fresh 唯一可靠的实现方式。
-    let cleared: { components: number; wires: number } | null = null;
+    let cleared: { components: number; wires: number; netFlags: number; hiddenAttrs: number } | null = null;
     if (input.fresh === true) {
       const res = await clearPage({ sessionId, cliPath: cli, pageUuid: board.pageUuid });
-      cleared = { components: res.components, wires: res.wires };
+      // netFlags / hiddenAttrs 也要报：电源符号和孤儿属性是「原理图越画越乱」的来源
+      cleared = {
+        components: res.components,
+        wires: res.wires,
+        netFlags: res.netFlags,
+        hiddenAttrs: res.hiddenAttrs,
+      };
     }
 
     const st = saveEdaState(ctx, {
@@ -524,7 +530,8 @@ export async function edaProject(
         ...(cleared ? { cleared } : {}),
         hint:
           input.fresh === true
-            ? `画布已清空（清掉 ${cleared?.components ?? 0} 个元件、${cleared?.wires ?? 0} 条导线），可以开始 eda_search 找器件`
+            ? `画布已清空（清掉 ${cleared?.components ?? 0} 个元件、${cleared?.wires ?? 0} 条导线、` +
+              `${cleared?.netFlags ?? 0} 个电源符号/网络标签，另关了 ${cleared?.hiddenAttrs ?? 0} 条残留属性文字），可以开始 eda_search 找器件`
             : '上下文已就绪，可以开始 eda_search 找器件',
       },
     };
