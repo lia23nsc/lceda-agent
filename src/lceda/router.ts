@@ -437,15 +437,30 @@ export function routeOnGrid(input: RouterInput): RouterResult {
   // **不如在这里如实判定失败**，让上层换层/换宽重试。
   // 项目原则：宁可如实失败，不画已知短路的线。
   if (path && path.length >= 2) {
+    const clr = input.clearance ?? 8;
     let crossesPad = false;
     for (let i = 0; i + 1 < path.length && !crossesPad; i++) {
       const a = path[i]!;
       const b = path[i + 1]!;
       for (const pad of input.pads) {
-        if (pad.layer !== input.layer) continue;
         if (pad.net && pad.net === input.net) continue; // 自己的焊盘是起点，正常
-        // 线段到焊盘矩形的最短距离；<=0 表示相交或穿过
-        if (segIntersectsRect(a.x, a.y, b.x, b.y, pad.x, pad.y, pad.w / 2 + halfW, pad.h / 2 + halfW)) {
+        // **口径必须和 DRC 一致：线到焊盘边缘的距离 >= clearance。**
+        //
+        // 原来只判「线碰到焊盘」（焊盘半宽 + 线半宽），比 DRC 宽松：
+        // 线离焊盘边缘 3mil 时 router 认为合法（没碰到），DRC 却按
+        // 「间距 < 5.9mil」报 DRC_PAD_TRACE。
+        // 实测就是这样：同一套代码连跑两次，一次 PAD 0 / 一次 PAD 5 —— 
+        // 差别只在细线重试是否被触发（细线自然离得远些），并不是真的修好了。
+        //
+        // 现在把 clearance 也算进去，让 router 和 DRC 用同一把尺子。
+        if (
+          segIntersectsRect(
+            a.x, a.y, b.x, b.y,
+            pad.x, pad.y,
+            pad.w / 2 + halfW + clr,
+            pad.h / 2 + halfW + clr,
+          )
+        ) {
           crossesPad = true;
           break;
         }
