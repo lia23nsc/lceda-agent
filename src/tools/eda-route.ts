@@ -443,6 +443,27 @@ export async function edaPcbRoute(
       }
     }
     const tooDense = confPins.length > 0;
+    // **盘中孔如实报告，不做自动规避。**
+    //
+    // 试过「把过孔从焊盘中心挪到外侧 + 补一小段线」，确实把盘中孔降到 0，
+    // 但代价是换层线大量失败、退回单层后压焊盘，PAD_TRACE 从 0 涨到 4~7。
+    // **短路是废板，盘中孔只是加钱**——不能为了次要指标牺牲主要指标。
+    // 所以这里只统计并告知，具体怎么处理交给下游判断（用户/工厂工艺）。
+    {
+      const onPad = placedVias.filter((v) =>
+        geom.pads.some(
+          (pd) => pd.net === v.net &&
+            Math.abs(pd.x - v.x) <= pd.hw && Math.abs(pd.y - v.y) <= pd.hh,
+        ),
+      );
+      if (onPad.length > 0) {
+        warnings.push(
+          `${onPad.length}/${placedVias.length} 个过孔落在同网络焊盘中心（盘中孔）。` +
+            '现在能连通，但下单时要说明**塞孔/树脂填充工艺**，否则按普通工艺报价或直接不做。' +
+            '想避免的话：增大布局 gap 让焊盘之间有空间，或用 eda_pcb_layout 重排后重布',
+        );
+      }
+    }
     if (viaConflicts.length > 0) {
       warnings.push(
         `**${viaConflicts.length} 个过孔位置被别的网络焊盘占住，已跳过不下**（否则会短路）：` +
