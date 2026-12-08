@@ -60,3 +60,31 @@ test('修法库：覆盖了关键的高频错误码', () => {
   }
   assert.ok(codes.length >= 20, `已知码应不少于 20 个，实际 ${codes.length}`);
 });
+test('intent 持久化：session.save 后另一个 Session 实例能读回', async () => {
+  const { Session } = await import('../src/agent/session.ts');
+  const { mkdtempSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+
+  const dir = mkdtempSync(join(tmpdir(), 'wish-intent-'));
+  const s1 = Session.openOrCreate(dir);
+  s1.state.design = {
+    ...(s1.state.design ?? {}),
+    eda: {
+      sessionId: 'x',
+      intent: {
+        nets: [{ name: 'VBUS_5V', pins: ['U1.1', 'C1.1'] }],
+        unresolved: 0,
+        declaredAt: new Date().toISOString(),
+        unresolvedPins: [],
+      },
+    },
+  };
+  s1.save();
+
+  // 新实例（模拟另一个进程）应能读回
+  const s2 = Session.openOrCreate(dir);
+  const intent = (s2.state.design as { eda?: { intent?: { nets: Array<{ name: string }> } } })?.eda?.intent;
+  assert.ok(intent, 'intent 应被持久化');
+  assert.equal(intent!.nets[0]!.name, 'VBUS_5V');
+});

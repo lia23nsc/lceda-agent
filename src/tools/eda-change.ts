@@ -286,7 +286,34 @@ export async function edaReplace(
     //
     // 但 Agent 自己画的时候就把网络表记进了 session.state.design.eda.intent ——
     // 这是**权威记录**，不受编辑器合并影响。增量修改优先用它。
-    const intentNets = edaState(ctx).intent?.nets ?? [];
+    //
+    // **但 intent 可能是过时的**：它存在磁盘上（session.json），跨会话还在；
+    // 如果用户在这之间手工删过器件、或换了另一个工程，intent 里的位号引用就失效了。
+    // 用过时的 intent 去重连 = 把器件接到不存在的网络上。
+    // 所以先校验：intent 里提到的位号必须都还在当前图面上。
+    const rawIntentNets = edaState(ctx).intent?.nets ?? [];
+    let intentStale: string | null = null;
+    if (rawIntentNets.length > 0) {
+      const onCanvas = await invoke<{ des: string[] }>(st.sessionId, `
+        const pageUuid = ${JSON.stringify(st.pageUuid ?? '')};
+        if (pageUuid) {
+          await eda.dmt_EditorControl.openDocument(pageUuid);
+          await eda.dmt_EditorControl.waitForDocumentReady(pageUuid, 20000);
+        }
+        const cs = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+        return { des: cs.filter(c => (c.designator || '').trim()).map(c => String(c.designator).trim()) };
+      `, { cliPath: cli, timeoutMs: 60_000 }).catch(() => null);
+      const present = new Set(onCanvas?.value?.des ?? []);
+      if (present.size > 0) {
+        const referenced = new Set<string>();
+        for (const n of rawIntentNets) for (const p of n.pins ?? []) referenced.add(String(p).split('.')[0]!);
+        const missing = [...referenced].filter((d) => d && !present.has(d));
+        if (missing.length > 0) {
+          intentStale = `intent 里引用的 ${missing.join('/')} 已不在图面上（图被改过），本次退回几何读取`;
+        }
+      }
+    }
+    const intentNets = intentStale ? [] : rawIntentNets;
     // **必须在调 eda_remove 之前就把「其他成员」抓下来。**
     //
     // 踩过的坑：eda_remove 会同步更新 intent（把被删器件的引脚摘掉），
@@ -309,7 +336,11 @@ export async function edaReplace(
         if (rd === designator && pinNo) oldNetmap.set(pinNo, net.name);
       }
     }
-    const netmapSource = oldNetmap.size > 0 ? 'intent' : 'geometry';
+    const netmapSource = intentStale
+      ? 'geometry(intent 过时)'
+      : oldNetmap.size > 0
+        ? 'intent'
+        : 'geometry';
 
     // 第二优先：几何提取（intent 没有时兜底，比如用户手工改过的图）
     if (oldNetmap.size === 0) {
@@ -497,6 +528,7 @@ export async function edaReplace(
         reconnectFailed,
         /** 旧器件的网络映射是从哪读来的：intent（自己声明，可靠）或 geometry（从图面猜） */
         netmapSource,
+        ...(intentStale ? { intentWarning: intentStale } : {}),
         hint,
       },
     };
