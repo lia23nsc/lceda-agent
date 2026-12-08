@@ -487,11 +487,139 @@ function buildMcuMinimal(parts: TplPart[]): TopologyHit | null {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// 模板 6：按键去抖（上拉 + 按键 + 去抖电容）
+//
+//   VCC  → 上拉电阻一端
+//   BTN  → 上拉电阻另一端 + 按键一端 + 去抖电容一端（这是信号节点）
+//   GND  → 按键另一端 + 去抖电容另一端
+//
+// 为什么值得写死：这是最基础的输入电路，接法完全固定。
+// 但 LLM 常犯两个错：① 把上拉接到信号侧和按键并联（等于没上拉）
+// ② 忘了按键另一端要接地，画成"按键串在信号线中间"。
+// ---------------------------------------------------------------------------
+
+/** 按键：category 优先，其次看位号/功能名/引脚名 */
+function looksLikeSwitch(p: TplPart): boolean {
+  const cat = (p.category ?? '').toLowerCase();
+
+  // **不能用「category 存在就直接返回它的判定结果」。**
+  // 实测踩过：立创的轻触开关（C318884 / TS-1187A-B-A-B）category 是 `other`，
+  // 而原来写的是 `if (cat) return /switch|.../.test(cat)` ——
+  // `other` 不匹配就 return false，永远不看位号/功能名，模板彻底不命中。
+  // 正确做法：明确属于别的已知类别才排除；other/unknown 继续看其它线索。
+  const OTHER_KINDS =
+    /^(resistor|capacitor|inductor|ferrite|led|diode|bjt|mosfet|ldo|dcdc|mcu|crystal|connector)$/;
+  if (cat && OTHER_KINDS.test(cat)) return false;
+  if (/switch|button|key|tact/i.test(cat)) return true;
+
+  // 位号：S1/S2/SW1/KEY1/BTN1
+  if (/^(sw|key|btn|s\d)/i.test(p.refdes)) return true;
+  // 功能名（模型起的名字，常带中文）
+  if (/(sw|key|btn|button|switch|按键|开关|轻触|tact)/i.test(p.functionId)) return true;
+
+  const n = pinsOf(p);
+  if (n.length !== 2 && n.length !== 4) return false;
+  const names = n.map((x) => norm(x.name)).join(' ');
+  return /switch|button|key/i.test(names);
+}
+
+/**
+ * 按键的**两个电气端子**（返回两组，每组是对外短接的脚）。
+ *
+ * 2 脚按键：两组各一个脚。
+ *
+ * **4 脚轻触开关**（TS-1187、TS-1185 这类，最主流的封装）：
+ * 内部是两两短接的 —— A 与 2 同侧、C 与 4 同侧，按下时两侧导通。
+ * 所以对外只有「信号侧」和「地侧」两个端子，每一侧有 2 个脚。
+ *
+ * 踩过的坑：原来只用 `twoPins()`（要求恰好 2 脚），实测用户给的
+ * TS-1187A-B-A-B 是 4 脚的 A/C/2/4，模板直接返回 null 退回 LLM；
+ * 而 LLM 对着 4 个脚也说不清该接哪两个，连着报「模型不确定」。
+ *
+ * 同一侧的判定：封装丝印通常是
+ *     A   C
+ *     2   4
+ * 即排序后**交替**属于两侧（0-2 一组、1-3 一组）。
+ * 名字里有 A/C 时优先按名字（A 侧 / C 侧）。
+ */
+function switchTerminals(p: TplPart): { signal: string[]; ground: string[] } | null {
+  const pins = pinsOf(p);
+  const nums = pins
+    .map((x) => x.number)
+    .sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+
+  if (nums.length === 2) return { signal: [nums[0]!], ground: [nums[1]!] };
+  if (nums.length !== 4) return null;
+
+  // 优先按 A/C 命名分组（A 与第二个脚同侧、C 与第四个同侧）
+  const byName = (re: RegExp): string | undefined => pins.find((x) => re.test(norm(x.name)))?.number;
+  const hasAC = byName(/^A$/) !== undefined && byName(/^C$/) !== undefined;
+  if (hasAC) {
+    // A 组：[A, 第 3 个]；C 组：[C, 第 4 个]
+    return { signal: [nums[0]!, nums[2]!], ground: [nums[1]!, nums[3]!] };
+  }
+  // 无命名线索：交替分组（0,2 一侧 / 1,3 一侧）
+  return { signal: [nums[0]!, nums[2]!], ground: [nums[1]!, nums[3]!] };
+}
+
+function buildButtonDebounce(parts: TplPart[]): TopologyHit | null {
+  const switches = parts.filter(looksLikeSwitch);
+  if (switches.length !== 1) return null; // 多个/没有按键时不确定
+  const sw = switches[0]!;
+
+  const others = parts.filter((p) => p !== sw);
+  const { caps, ress } = splitPassives(others);
+  // 只处理「1 个电阻 + 0~1 个电容」的标准去抖；其余组合交给 LLM
+  if (ress.length !== 1) return null;
+  if (caps.length > 1) return null;
+  if (ress.length + caps.length !== others.length) return null;
+
+  const pull = ress[0]!;
+  const debounceCap = caps[0];
+  const pullPins = twoPins(pull);
+  // 按键用 switchTerminals：4 脚轻触开关（TS-1187 这类）也能取到两个电气端子
+  const swPins = switchTerminals(sw);
+  if (!pullPins || !swPins) return null;
+
+  // 上拉电阻：一脚接 VCC，另一脚接信号节点
+  const vccPins = [`${pull.refdes}.${pullPins[0]}`];
+  // 4 脚按键的同一侧是内部短接的，把两个脚都接上（避免被后续 NC 逻辑误标成悬空）
+  const btnPins = [
+    `${pull.refdes}.${pullPins[1]}`,
+    ...swPins.signal.map((n) => `${sw.refdes}.${n}`),
+  ];
+  const gndPins = swPins.ground.map((n) => `${sw.refdes}.${n}`);
+
+  // 去抖电容并联在按键两端：一脚信号、一脚地
+  if (debounceCap) {
+    const cp = twoPins(debounceCap);
+    if (!cp) return null;
+    btnPins.push(`${debounceCap.refdes}.${cp[0]}`);
+    gndPins.push(`${debounceCap.refdes}.${cp[1]}`);
+  }
+
+  return {
+    topology: 'button-debounce',
+    nets: [
+      { name: 'VCC', pins: vccPins },
+      { name: 'BTN', pins: btnPins, note: '按键信号，接 MCU 的 GPIO 输入' },
+      { name: 'GND', pins: gndPins },
+    ],
+    note:
+      `按键去抖：${pull.refdes} 上拉到 VCC，${sw.refdes} 另一端接地，` +
+      (debounceCap ? `${debounceCap.refdes} 并联去抖，` : '') +
+      '按下时 BTN 被拉到 GND，松开时被上拉回 VCC（低有效）',
+  };
+}
+
 /** 全部模板，按特异性从高到低尝试 */
 export const TOPOLOGIES: Array<{ id: string; build: (parts: TplPart[]) => TopologyHit | null }> = [
   // Type-C 放最前：它有 16 个脚、含 VBUS/GND，容易被 ldo 模板误判成稳压器
   { id: 'usb-c-power', build: buildUsbCPower },
   { id: 'led-limit', build: buildLedLimit },
+  { id: 'button-debounce', build: buildButtonDebounce },
   { id: 'divider', build: buildDivider },
   { id: 'mcu-minimal', build: buildMcuMinimal },
   { id: 'ldo', build: buildLdo },
