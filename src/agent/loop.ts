@@ -11,6 +11,7 @@ import { ToolRegistry, type Session } from './session.ts';
 import type { LlmMessage, LlmProvider, RunResult, Step, ToolResult } from './types.ts';
 import { renderPlaybook } from './error-playbook.ts';
 import { summarizeProgress, renderProgress } from './progress.ts';
+import { clusterFailures, renderClusters } from './failure-cluster.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -122,6 +123,32 @@ export class AgentLoop {
    * 原来只有「超步数」那条带了，LLM 报错和连续失败这两条还是光秃秃一句 ——
    * 而后者恰恰是用户最需要知道「做到哪了」的时候（说明前面已经干了不少活）。
    */
+  /**
+   * 构造失败回填给模型的内容：**playbook + 重复失败聚类**两样都要带。
+   *
+   * 抽出来是因为有两条路径需要它：正常工具调用失败、以及「原样重试被拦截」。
+   * 原来只有前者带这些提示，后者虽然也记进了 steps，但模型看不到聚类信息。
+   */
+  private buildFailurePayload(
+    error: { code: string; message: string; fixHint?: string },
+    steps: Step[],
+  ): Record<string, unknown> {
+    const advice = renderPlaybook(error.code);
+    const recentFails = steps
+      .slice(-12)
+      .filter((st) => !st.result.ok)
+      .map((st) => ({ tool: st.tool, code: st.result.error?.code ?? 'UNKNOWN' }));
+    const clusters = clusterFailures(recentFails, 3);
+    const clusterText = renderClusters(clusters);
+    return {
+      ...error,
+      ...(advice ? { playbook: advice } : {}),
+      ...(clusterText
+        ? { repeatedFailure: { warning: clusterText, topCodes: clusters.map((c) => `${c.code}×${c.count}`) } }
+        : {}),
+    };
+  }
+
   private abortSummary(reason: string, steps: Step[]): string {
     const report = summarizeProgress(
       steps.map((st) => ({
@@ -243,13 +270,21 @@ export class AgentLoop {
           steps.push(step);
           toolCallsTotal++;
           consecutiveFailures++;
+          const blockedPayload = this.buildFailurePayload(
+            {
+              code: 'DUPLICATE_CALL_BLOCKED',
+              message: result.error?.message ?? '',
+              ...(result.error?.fixHint ? { fixHint: result.error.fixHint } : {}),
+            },
+            steps,
+          );
           this.opts.onStep?.(step.index, step.tool, false, step.ms, safeInput);
-          this.opts.onStepRecorded?.(step.index, step.tool, false, step.ms, safeInput, result);
+          this.opts.onStepRecorded?.(step.index, step.tool, false, step.ms, safeInput, blockedPayload);
           messages.push({
             role: 'tool',
             toolCallId: call.id,
             name: call.name,
-            content: JSON.stringify({ ok: false, playbook: renderPlaybook('DUPLICATE_CALL_BLOCKED'), ...result }).slice(0, 6000),
+            content: JSON.stringify({ ok: false, ...blockedPayload }).slice(0, 6000),
           });
           if (consecutiveFailures >= maxFails) {
             return {
@@ -279,21 +314,17 @@ export class AgentLoop {
         this.session.log(
           `[${step.index}] ${step.tool} → ${result.ok ? 'ok' : result.error.code} (${step.ms}ms)`,
         );
-        this.opts.onStep?.(step.index, step.tool, result.ok, step.ms, safeInput);
-        this.opts.onStepRecorded?.(step.index, step.tool, result.ok, step.ms, safeInput, result.ok ? result.data : result.error);
-
         // 工具结果必须以 tool 消息回填。
         //
-        // **失败时自动附上已知修法**：模型拿到 ok:false 时常见反应是
-        // "用完全相同的参数再试一次"，实测会连挂 3 次然后中止，白烧步数。
-        // 把 playbook 里的「该怎么做 / 禁止做什么」直接塞进错误里，
-        // 模型不用额外调工具就能看到出路。
-        const payload = result.ok
-          ? result.data
-          : (() => {
-              const advice = renderPlaybook(result.error.code);
-              return advice ? { ...result.error, playbook: advice } : result.error;
-            })();
+        // **失败时自动附上已知修法与重复失败聚类**（见 buildFailurePayload）。
+        // 模型拿到 ok:false 时常见反应是「用完全相同的参数再试一次」，
+        // 实测会连挂 3 次然后中止，白烧步数。把出路直接塞进错误里，模型不用额外调工具就能看到。
+        // 注意：payload 必须在回调之前算好（曾经写反顺序导致 TDZ 报错）。
+        const payload = result.ok ? result.data : this.buildFailurePayload(result.error, steps);
+
+        this.opts.onStep?.(step.index, step.tool, result.ok, step.ms, safeInput);
+        // 回调传 **payload**（含 playbook / repeatedFailure），调用方能看到模型实际收到了什么
+        this.opts.onStepRecorded?.(step.index, step.tool, result.ok, step.ms, safeInput, payload);
         messages.push({
           role: 'tool',
           toolCallId: call.id,
