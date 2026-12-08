@@ -18,6 +18,7 @@
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
 import { routeOnGrid } from '../lceda/router.ts';
+import { toolFailure } from './tool-error.ts';
 
 type EdaState = { sessionId?: string };
 
@@ -585,7 +586,7 @@ export async function edaPcbRoute(
             await placeVia(net, rl.x1, rl.y1);
             await placeVia(net, rl.x2, rl.y2);
           }
-          picks.push({ net, path: 'astar', cost: res.path.length });
+          picks.push({ net, path: 'astar', cost: usable.path.length });
           continue;
         }
         // A* 找不到 → 若还有下一层可换，记下来交给下一轮；否则才退回 L 形

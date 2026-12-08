@@ -791,7 +791,17 @@ export async function edaWiring(
       const nowPins = new Set((n.pins ?? []).map(String));
       const dropped = [...prevPins].filter((p) => !nowPins.has(p));
       if (dropped.length > 0) {
-        shrink.push(`${n.name} 少了 ${dropped.join('/')}（原 ${prevPins.size} 个引脚，现在只声明 ${nowPins.size} 个）`);
+        // **措辞要区分两种情况**，否则会说自相矛盾的话：
+        //   · 真的少了引脚：原 5 个 → 现在 3 个
+        //   · 成员被换掉：原 5 个 → 现在 5 个，但 C1.1/C2.1 变成了别的
+        // 实测踩过：换器件后 is 5 → 5 却报「少了 C1.1/C2.1（原 5 个引脚，现在只声明 5 个）」，
+        // 数量一样却说「只声明」，模型看着会懵。
+        const added = [...nowPins].filter((p) => !prevPins.has(p));
+        const detail =
+          added.length > 0
+            ? `原 ${prevPins.size} 个引脚，现在 ${nowPins.size} 个，但成员不同（新增 ${added.join('/')}）`
+            : `原 ${prevPins.size} 个引脚，现在只声明 ${nowPins.size} 个`;
+        shrink.push(`${n.name} 少了 ${dropped.join('/')}（${detail}）`);
       }
     }
     if (shrink.length > 0) {
