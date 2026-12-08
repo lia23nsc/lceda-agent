@@ -583,10 +583,99 @@ export async function createNetFlag(
       );
       if (!r) return '';
       if (r.ok === false) return '';
-      return r.primitiveId || (r.value && r.value.primitiveId) || '';
+      const cid = r.primitiveId || (r.value && r.value.primitiveId) || '';
+      if (!cid) return '';
+
+      // ---- 只保留一个可见的网络名 ----
+      //
+      // 实测：一个电源符号带 17 条属性，其中**多条都渲染成同一个网络名**
+      // （GND × 6、VBUS_5V × 5、VCC_3V3 × 5），图上就成了六个叠在一起的 "GND"。
+      // 这是「原理图丝印错误过多」的真正来源 —— 不是符号多了，是**同一符号的文字重复显示**。
+      //
+      // 而且 \`sch_PrimitiveAttribute\` 官方明确「不支持删除」，
+      // 只能改可见性：把重复的关掉，留一个。
+      try {
+        const attrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+        const mine = attrs.filter(a => String(a.parentPrimitiveId || '') === String(cid));
+        let kept = false;
+        for (const a of mine) {
+          const val = String(a.value || '').trim();
+          const isNetText = val === ${JSON.stringify(netName)};
+          if (!isNetText) {
+            // 非网络名（Unique ID / Add into BOM 之类）一律不显示
+            if (a.keyVisible !== false || a.valueVisible !== false) {
+              try { await eda.sch_PrimitiveAttribute.modify(a.primitiveId, { keyVisible: false, valueVisible: false }); } catch (e) {}
+            }
+            continue;
+          }
+          if (!kept) {
+            // 第一个网络名：只显示值，不显示 key
+            try { await eda.sch_PrimitiveAttribute.modify(a.primitiveId, { keyVisible: false, valueVisible: true }); } catch (e) {}
+            kept = true;
+          } else {
+            // 后续重复的：全部关掉
+            try { await eda.sch_PrimitiveAttribute.modify(a.primitiveId, { keyVisible: false, valueVisible: false }); } catch (e) {}
+          }
+        }
+      } catch (e) {}
+
+      return cid;
     } catch (e) { return ''; }
   `;
   return run(ctx, code);
+}
+
+/**
+ * 清理画面上「重复显示」的属性文字（不删图元，只关可见性）。
+ *
+ * 背景：`sch_PrimitiveAttribute` 不支持删除，而删器件/符号时属性会残留成孤儿，
+ * 孤儿属性**照样渲染**，于是图上堆出 GND × 17 这种乱象。
+ * 这里把「同一父图元下重复的同一段文字」只留一个可见，其余关掉。
+ *
+ * 同时处理**孤儿属性**（parentPrimitiveId 指向已不存在的图元）→ 全部关掉。
+ */
+export async function dedupeAttributeText(
+  ctx: LcedaContext,
+): Promise<{ hidden: number; orphans: number }> {
+  const code = `
+    const comps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+    const alive = new Set(comps.map(c => String(c.primitiveId || '')));
+    const attrs = (await eda.sch_PrimitiveAttribute.getAll().catch(() => [])) || [];
+    const byParent = {};
+    let orphans = 0;
+    const toHide = [];
+
+    for (const a of attrs) {
+      const pid = String(a.parentPrimitiveId || '');
+      const visible = a.valueVisible === true || a.keyVisible === true;
+      if (!visible) continue;
+      // 孤儿：父图元已不存在 → 一定关掉（它是删符号后的残留）
+      if (!pid || !alive.has(pid)) {
+        toHide.push(a.primitiveId);
+        orphans++;
+        continue;
+      }
+      const val = String(a.value || '').trim();
+      if (!val) { toHide.push(a.primitiveId); continue; }
+      const key = pid + '|' + val;
+      if (byParent[key]) {
+        toHide.push(a.primitiveId);   // 同父图元下已有同名可见文字 → 关掉
+      } else {
+        byParent[key] = true;
+      }
+    }
+
+    let hidden = 0;
+    for (const id of toHide) {
+      try {
+        await eda.sch_PrimitiveAttribute.modify(id, { keyVisible: false, valueVisible: false });
+        hidden++;
+      } catch (e) {}
+    }
+    return { hidden, orphans };
+  `;
+  const r = await run<{ hidden: number; orphans: number }>(ctx, code);
+  return r ?? { hidden: 0, orphans: 0 };
 }
 
 /**

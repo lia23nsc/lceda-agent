@@ -764,6 +764,13 @@ export async function edaWiring(
       }
     }
     if (shrink.length > 0) {
+      // 把「完整网络表应该长什么样」直接写进错误里。
+      // 只说「你漏了 U1.1」不够——Agent 需要看到**整张表**才能一次改对。
+      // 实测它会连续 4 次提交 `VBUS_5V:[C1.1]`，因为不知道其余成员是什么。
+      const fullTable = (edaState(ctx).intent?.nets ?? [])
+        .filter((p) => shrink.some((s) => s.startsWith(`${p.name} `)))
+        .map((p) => `${p.name}: [${(p.pins ?? []).join(', ')}]`)
+        .join('；');
       return {
         ok: false,
         error: {
@@ -771,8 +778,9 @@ export async function edaWiring(
           message: `这次 eda_wiring 会拆掉已有连接：${shrink.join('；')}`,
           fixHint:
             'eda_wiring 会重画该网络在本页的全部走线，所以**必须声明该网络的完整成员**。' +
-            '如果你只是想换一个器件，用 eda_replace 即可（它会自动按引脚号接回原网络）。' +
-            '确实要改网络拓扑时，把所有应该相连的引脚都列进来。',
+            (fullTable ? `\n完整网络表应该是：${fullTable}` : '') +
+            '\n如果你只是想换器件，用 eda_replace 即可（它会自动按引脚号接回原网络）。' +
+            '**不要重复提交同样只含部分引脚的 nets** —— 结果不会变，只会白耗步数。',
         },
       };
     }
@@ -788,6 +796,89 @@ export async function edaWiring(
     // 改版场景下已有器件是上一个会话放的，placed 里没有它们——
     // 只查 placed 会让 eda_wiring 报「没有该位号的元件」，模型只能反复猜引脚号。
     const byDesignator = new Map<string, string>();
+
+    // ---- 画之前先清掉本次网络已有的电源符号 / 网络标签 ----
+    //
+    // **这是原理图「越画越乱」的根因。**
+    // 实测：放置 3 个器件后画一次线 → 6 个图元；再画一次 → 9 个；第三次 → 12 个。
+    // 每调用一次 eda_wiring 就多出 3 个电源符号，旧的从不删除。
+    // 于是图上出现 GND×8、VCC_3V3×5、CC1/CC2 散落各处、U1 左侧符号叠成一团。
+    // 电气上这些同名符号并联可能没错，但**原理图完全没法看，也没法审**。
+    //
+    // 做法：把本层「非器件图元」（设计ator 为空）里、名字属于本次要画的网络的，
+    // 先删掉再重画 → 重画变成幂等的。
+    const wantNets = new Set(nets.map((n) => n.name));
+
+    // ---- 幂等短路：网络表没变就直接返回，一个图元都不碰 ----
+    //
+    // **这是原理图「越画越乱」的根治办法。**
+    // 实测：每调一次 eda_wiring 就新建 3 个电源符号（+51 个属性图元），
+    // 而 `sch_PrimitiveAttribute` 官方明确「不支持删除」——
+    // 删符号时它的属性会残留成孤儿，在图上显示为散落的 GND/VCC_3V3 文字。
+    // 所以「删了重建」只会让孤儿越来越多（51 → 64 → …）。
+    //
+    // 正确做法：网络表与已声明的一致时**什么都不做**。
+    // 这样无论 Agent 重试多少次，图上都只有一份符号。
+    const prevNets = edaState(ctx).intent?.nets ?? [];
+    const norm = (list: Array<{ name: string; pins: string[] }>): string =>
+      list
+        .map((n) => `${n.name}=${[...n.pins].map(String).sort().join(',')}`)
+        .sort()
+        .join('|');
+    if (prevNets.length > 0 && norm(prevNets) === norm(nets)) {
+      return {
+        ok: true,
+        data: {
+          unchanged: true,
+          nets: nets.map((n) => n.name),
+          purgedFlags: 0,
+          hint:
+            '网络表与已声明的一致，**本次没有改动任何图元**（幂等短路）。' +
+            '重复调用 eda_wiring 不会让图变干净也不会变乱——要继续就改网络表。',
+        },
+      };
+    }
+
+    let purgedFlags = 0;
+    // cli 在这个作用域里还没定义（它在下面的 toCtx 之后），这里现取一次
+    const cliForPurge = cliPath();
+    try {
+      const purged = await invoke<{ removed: number; names: string[] }>(
+        c.sessionId,
+        `
+        // **不要在这里 openDocument**：实测按 pageUuid 重新打开会落到空页，
+        // getAll 返回 0 个图元 → 清理静默失效（符号照样越积越多）。
+        // 后面的画线操作本来就在当前活动页上做，清理也用同一个页才一致。
+        const want = ${JSON.stringify([...wantNets])};
+        const all = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+        const kill = [];
+        const names = [];
+        for (let i = 0; i < all.length; i++) {
+          const c2 = all[i];
+          if (String(c2.designator || '').trim()) continue;   // 有 designator 的是真器件，不能动
+          const nm = String(c2.name || c2.title || '').trim();
+          if (!nm) continue;
+          // 只删名字能对上「本次要画的网络」的符号/标签
+          if (want.indexOf(nm) >= 0) { kill.push(c2.primitiveId); names.push(nm); }
+        }
+        if (kill.length > 0) {
+          try { await eda.sch_PrimitiveComponent.delete(kill); } catch (e) {}
+          await new Promise(r => setTimeout(r, 300));
+        }
+        return { removed: kill.length, names };
+      `,
+        { cliPath: cliForPurge, timeoutMs: 120_000 },
+      );
+      purgedFlags = purged.value?.removed ?? 0;
+      if (process.env.WISH_DEBUG) {
+        console.error('[purge] value=', JSON.stringify(purged.value), ' raw=', JSON.stringify(purged).slice(0, 200));
+      }
+    } catch (e) {
+      // 清理失败不阻塞主流程，但如实记录原因（否则会静默失效、符号照样越积越多）
+      if (process.env.WISH_DEBUG) console.error('[purge] 失败:', (e as Error).message);
+      purgedFlags = -1;
+    }
+
     try {
       const onSheet = await listComponents({ sessionId: c.sessionId, cliPath: cli });
       for (const comp of onSheet) {
@@ -909,6 +1000,20 @@ export async function edaWiring(
       };
     }
 
+    // ---- 收尾：把重复显示 / 孤儿的属性文字关掉 ----
+    //
+    // 这是「原理图丝印错误过多」的最后一道修复。
+    // 一个电源符号带 17 条属性、多条都渲染成同一个网络名（GND × 6），
+    // 加上删符号后残留的孤儿属性（官方不支持删除），图上就堆满重复文字。
+    // 这里只改可见性（不删图元），把重复的关掉。
+    let deduped = { hidden: 0, orphans: 0 };
+    try {
+      const { dedupeAttributeText } = await import('../lceda/workflow.ts');
+      deduped = await dedupeAttributeText(c);
+    } catch {
+      /* 去重失败不阻塞，但会在返回值里体现 */
+    }
+
     // ---- 画完立刻核对：图上真的有几个网络？----
     //
     // **这道校验是为了防止"静默做出短路板"。**
@@ -961,6 +1066,11 @@ export async function edaWiring(
         wires: wires.length,
         labels: labels.length,
         powerSymbols: symbols.length,
+        /** 本次重画前清掉的旧符号/标签数（保证重画幂等，不让图上符号越积越多） */
+        purgedFlags,
+        /** 关掉的重复/孤儿属性文字数（原理图上重复的 GND/VCC 文字来源） */
+        dedupedAttributes: deduped.hidden,
+        orphanAttributes: deduped.orphans,
         symbolNets: symbols.map((x) => x.net),
         nets: declared,
         /** 画完后从图面实际读出的网络 */
@@ -1027,6 +1137,22 @@ export async function edaInspect(
     const BUDGET = 24;
     const full = input?.full === true;
 
+    // **把 intent 里的完整网络表也返回**——这是 Agent 最需要、却一直看不到的东西。
+    //
+    // 实测：Agent 换器件后要给网络重连线，但它只知道"要换 C1"，
+    // 不知道 VBUS_5V 原本是 [U1.1, C1.1, U1.3]。于是反复尝试
+    // `VBUS_5V: [C1.1]`（只连一个脚），被 WIRING_WOULD_BREAK_NET 拦了 4 次。
+    // intent 里明明有完整答案，只是没有工具把它露出来。
+    const declaredNets = (edaState(ctx).intent?.nets ?? []).map((n) => ({
+      name: n.name,
+      pins: n.pins,
+    }));
+    const netHint =
+      declaredNets.length > 0
+        ? 'netDiagram 是**完整**的连接表（声明记录，不受编辑器合并影响）。' +
+          '重连某个网络时必须把它的全部 pins 都列进去，否则会拆掉已有连接'
+        : '还没有声明的网络表——先 eda_wiring 连一次，之后 netDiagram 就能看到完整连接';
+
     return {
       ok: true,
       data: {
@@ -1039,9 +1165,12 @@ export async function edaInspect(
         wireGroups: wires.length,
         nets: nets.slice(0, BUDGET),
         netCount: nets.length,
+        /** **完整**网络表（来自 intent 声明，重连时照这个列全） */
+        ...(declaredNets.length > 0 ? { netDiagram: declaredNets } : {}),
         ...(full
           ? { componentList: comps.map((x) => x.designator), allNets: nets }
           : { hint: `传 {full:true} 可看全部 ${comps.length} 个位号与 ${nets.length} 个网络` }),
+        netHint,
       },
     };
   } catch (err) {
