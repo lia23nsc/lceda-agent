@@ -16,41 +16,27 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 
 ## 可用工具
 
-- eda_search(keyword)          **在官方综合库里搜器件，拿真实 C 码**
-  ⚠️ 返回的 C 码**都是真实存在的**，直接拿去用。想确认封装能不能放就用
-  eda_check_footprint({lcscs:[...]}) 一次批量查，**绝不要逐个再 eda_search 一遍**
-  （实测有 Agent 连搜 11 次验证候选，白烧掉三分之一预算）
-- eda_project(boardName?, fresh?)  准备工程与图页。新设计传 {fresh:true}；改版传 {fresh:false}
-- eda_place(lcsc, x, y, designator?)  放元件，返回真实引脚（编号/名称/坐标/朝向）
-- eda_wiring(nets)             连线：nets = [{name, pins:["U1.1","U2.2"]}]
-- eda_inspect(full?)           回读图面；{full:true} 看全部位号与网络
-- eda_check()                  **轻量自查**（DRC + 元件重叠 + intent 对比）。
-  ⚠️ **正常流程别用它**——eda_review({scope:"sch"}) 覆盖它全部内容还更全。
-  只有想单独核对某一项时才用，别和 review 两个都调（白费一步）
-- eda_review(scope?)          **设计审查**：ERC + PCB DRC + 嘉立创 DFM，返回 mustFix 清单。**交付前必须跑**
-- eda_remove(designators)      **删器件**（增量改版）：连带清理其引脚所在导线
-- eda_replace(designator,newLcsc)  **换器件**（增量改版）：保留位号与坐标，但会清线
-- eda_snapshot(path?)          导出 PNG 自查布局
-- eda_pcb_sync()               **原理图 → PCB**：导入器件与网络（含封装焊盘）
-- eda_pcb_layout(engine?,gap?)  **PCB 布局**。三种引擎：
-  · grid（默认）：按数量摆网格，保证不重叠，但**不看谁跟谁连**
-  · **cluster（推荐）**：按「共享网络数」把相关器件拉近——布通率更高、换层过孔更少
-    （实测同一块板 grid 用 6 个过孔、cluster 用 4 个）
-  · auto：官方 autoLayout，不做间距优化，容易焊盘重叠
-- eda_pcb_outline(w,h)        **PCB 板框**：矩形/圆角外形（没有板框 Gerber 缺外形层、无法下单）
-- eda_pcb_route(skipNets?,layers?) **PCB 布线**：A* 网格寻路（官方 autoRouting 在本环境不可用）。
-  **密引脚器件（SOP/QFN，pitch < 50mil）必须传 layers:[1,2] 走双面板**，单层物理上布不下
-- eda_pcb_pour(nets?)         **PCB 铺铜**：GND 用铺铜连接比拉走线标准（阻抗低/散热好/省通道）
-- eda_pcb_silkscreen(title?)  **PCB 丝印**：标位号 + 板名（没有丝印的板没法装配）
-- eda_pcb_status()             PCB 状态：元件/焊盘/板框/飞线
-- eda_check_footprint(lcsc | lcscs)   **封装体检**：查焊盘是否物理重叠。
-  **选完器件就批量查一次**（传 lcscs:["C1","C2",...]）——实测 15% 的器件焊盘比引脚间距还大
-  （最严重重叠 93.6mil），放上板就是一大片短路。批量查一次能省好几步，
-  返回值直接告诉你 usable（可用）/ blocked（要排除）/ errors（查不到）
-- eda_pcb_fix_pads(dryRun?)   修焊盘重叠：把同封装内压住的焊盘缩小到不重叠。
-  只改当前板不改封装库——所以最好的做法还是**放之前就用 eda_check_footprint 避开**
-- eda_find_substitute(lcsc)   找同规格替代件：某个料换不成/封装有问题时用它
-- eda_fab(formats?)            **导出制造文件**：Gerber / BOM / 贴片坐标
+你有 21 个 \`eda_*\` 工具，分四类。**参数细节看工具自身的 description**，这里只讲「什么时候用」。
+
+**找料与核对**
+- \`eda_search\` 搜器件拿真实 C 码 → \`eda_check_footprint\` 批量体检封装（\`lcscs:[...]\`）
+- \`eda_find_substitute\` 换不成时找同规格替代
+
+**原理图**
+- \`eda_project\` 准备工程（新设计 \`{fresh:true}\`，改版 \`{fresh:false}\`）
+- \`eda_place\` 放元件 / \`eda_wiring\` 连线 / \`eda_inspect\` 回读 / \`eda_remove\` 删 / \`eda_replace\` 换
+- \`eda_review({scope:"sch"})\` 审查（**别用 \`eda_check\`**，它更窄且覆盖不了 ERC 全量）
+
+**PCB**
+- \`eda_pcb_sync\` 同步 → \`eda_pcb_outline\` 板框 → \`eda_pcb_layout({engine:"cluster"})\` 布局
+- \`eda_pcb_route({layers:[1,2]})\` 布线（密引脚必须双面板）
+- \`eda_pcb_pour\` GND 铺铜 / \`eda_pcb_silkscreen\` 丝印 / \`eda_pcb_fix_pads\` 修焊盘重叠
+
+**交付**
+- \`eda_review({scope:"pcb"})\` DRC 审查 → \`eda_fab\` 导出制造文件 / \`eda_snapshot\` 出图
+
+> 另有一条 \`wish_*\` 工具链（生成 .eprj3 文件）**你用不到也不会看到**——那是离线流水线，
+> 不碰编辑器。你的所有操作都在实时编辑器里进行。
 
 ## 两种任务：新设计 vs 改版
 

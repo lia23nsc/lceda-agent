@@ -609,12 +609,72 @@ export async function edaPcbRoute(
     const remaining = after;
     const complete = remaining === 0;
 
+    // **布线后做一次精确间距校验。**
+    // 网格 A* 是按格子中心算距离的，实际线段可能擦得更近——于是 router 认为合规，
+    // DRC 却报 DRC_TRACE_SPACING（实测每块板 2~5 条）。给 expand 加余量行不通：
+    // 试过 step/4 和 step/2，都会把本来能绕的窄通道堵死。
+    //
+    // 所以这里改用**精确几何复核**：用与 DRC 相同的线段距离公式算一遍，
+    // 把「可能要修」的段提前告诉 Agent，而不是等 review 才发现。
+    const spacingRisks: string[] = [];
+    {
+      const { lineLineDistance } = await import('../kernel/checker/geometry.ts');
+      const lines = geom.lines.filter((l) => (l.width ?? 0) < viaDia); // 排除过孔的伪线
+      const seen = new Set<string>();
+      for (let i = 0; i < lines.length && spacingRisks.length < 8; i++) {
+        for (let j = i + 1; j < lines.length; j++) {
+          const a = lines[i]!;
+          const b = lines[j]!;
+          if (a.layer !== b.layer) continue;
+          if (a.net && b.net && a.net === b.net) continue;
+          const d = lineLineDistance(
+            { x1: a.x1, y1: a.y1, x2: a.x2, y2: a.y2, width: a.width ?? width, netName: a.net, layerId: a.layer },
+            { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, width: b.width ?? width, netName: b.net, layerId: b.layer },
+          );
+          if (d >= clearanceMil) continue;
+          const key = `${a.net ?? '?'}|${b.net ?? '?'}|${Math.round(Math.min(a.x1, b.x1) / 50)}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          spacingRisks.push(
+            `${a.net ?? '?'} 与 ${b.net ?? '?'} 在 (${Math.round(a.x1)},${Math.round(a.y1)}) 附近边距仅 ${d.toFixed(1)}mil < ${clearanceMil}`,
+          );
+          if (spacingRisks.length >= 8) break;
+        }
+      }
+    }
+
     // **密度导致的剩余飞线：要明确说「重试没用」，并给出「什么时候该接受」。**
     // 实测两件事：
     //  ① Agent 拿到「剩 1 条」会再调一次 route，白费一步；
     //  ② 更糟的是它会去改布局/改线宽，结果把 **剩 3 条弄成剩 7 条**——
     //     因为重新布局会清掉已布好的走线，之前 16 段的成果全丢。
     // 所以这里不只说「别重试」，还要说「什么时候可以收手」。
+    // 先把精确复核出的间距风险报出来（这是 DRC 一定会挑的）
+    if (spacingRisks.length > 0) {
+      // **区分「短路」和「间距紧张」——两者严重性差一个量级。**
+      // 实测出现过 `边距 0.0mil`：那不是间距不足，是两条不同网络的走线重叠 = 短路。
+      // Agent 需要知道该优先处理哪个，而不是一视同仁。
+      const shorts = spacingRisks.filter((r) => /边距仅 0\.0mil|边距仅 -/.test(r));
+      if (shorts.length > 0) {
+        warnings.push(
+          `**⛔ 发现 ${shorts.length} 处走线重合（不同网络叠在一起 = 短路，比间距问题严重得多）**：` +
+            shorts.slice(0, 3).join('；') +
+            '。这块板**绝不能下单**。优先处理：减小线宽/间距重布（widthMil:6, clearanceMil:6），' +
+            '或者 eda_pcb_layout({engine:"cluster",gap:120}) 拉开器件再重布',
+        );
+      }
+      const gaps = spacingRisks.filter((r) => !/边距仅 0\.0mil|边距仅 -/.test(r));
+      if (gaps.length > 0) {
+        warnings.push(
+          `**精确复核发现 ${gaps.length} 处边距偏小**（router 按格子中心算，实际线段更近）：` +
+            gaps.slice(0, 3).join('；') +
+            (gaps.length > 3 ? ` …共 ${gaps.length} 处` : '') +
+            '。这些很可能被 eda_review 判 DRC_TRACE_SPACING。' +
+            '处理：减小线宽/间距重布（widthMil:6, clearanceMil:6），或拉开器件间距',
+        );
+      }
+    }
+
     if (tooDense && remaining > 0) {
       const acceptable = remaining <= 5;
       warnings.push(
@@ -678,6 +738,8 @@ export async function edaPcbRoute(
         widthMil: width,
         picks,
         warnings,
+        /** 精确复核出的「边距不足」段落（route 认为过、DRC 可能会报） */
+        ...(spacingRisks.length ? { spacingRisks } : {}),
         hint: complete
           ? '全部飞线已布通。用 eda_review({scope:"pcb"}) 再确认 DRC'
           : `⚠ 还有 ${remaining} 条飞线未布通，这块板不能直接制造`,

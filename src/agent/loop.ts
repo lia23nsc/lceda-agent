@@ -27,6 +27,17 @@ export type AgentLoopOptions = {
   /** 落盘钩子：拿到完整 result（onStep 只拿到 input） */
   onStepRecorded?: (index: number, tool: string, ok: boolean, ms: number, input: unknown, result: unknown) => void;
   systemPrompt?: string;
+  /**
+   * **工具白名单**：只有名字匹配的工具会暴露给模型。
+   *
+   * 为什么需要：注册表里有 33 个工具，其中 12 个是 `wish_*`（B 路径：
+   * 生成 .eprj3 文件，不碰编辑器）。而 Agent 走 A 路径（驱动实时编辑器）。
+   * 不隔离的话模型会看到 `wish_gen_schematic` 这类名字，误以为可以「生成原理图」，
+   * 实际会产出一份和当前会话完全无关的文件——用户看到的图和编辑器里的对不上。
+   *
+   * 默认只给 `eda_*`。
+   */
+  toolFilter?: (name: string) => boolean;
 };
 
 /**
@@ -69,6 +80,15 @@ export class AgentLoop {
     this.opts = opts;
   }
 
+  /** 暴露给模型的工具集：默认只给 A 路径的 eda_*，把 B 路径的 wish_* 挡在外面 */
+  private exposedTools(): Array<{ name: string }> {
+    const filter = this.opts.toolFilter ?? ((n: string) => n.startsWith('eda_'));
+    const all = this.registry.list() as Array<{ name: string }>;
+    const kept = all.filter((t) => filter(t.name));
+    // 兜底：白名单把工具全过滤掉了也要能跑（否则模型手上一个工具都没有）
+    return kept.length > 0 ? kept : all;
+  }
+
   async run(goal: string): Promise<RunResult> {
     const steps: Step[] = [];
     const messages: LlmMessage[] = [
@@ -84,7 +104,7 @@ export class AgentLoop {
     while (steps.length < maxSteps) {
       let response;
       try {
-        response = await this.provider.complete(messages, this.registry.list());
+        response = await this.provider.complete(messages, this.exposedTools() as never);
       } catch (err) {
         return { ok: false, steps, failedAt: 'llm', summary: `LLM 调用失败：${(err as Error).message}` };
       }

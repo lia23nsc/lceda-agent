@@ -89,6 +89,12 @@ export function routeOnGrid(input: RouterInput): RouterResult {
   const clearEdge = input.clearance ?? 8;
   const width = input.width ?? 10;
   const halfW = width / 2;
+  // 障碍膨胀量 = 边距 + 双方半宽 = clearEdge + width（走线与障碍同宽，两个 halfW 合成一个 width）。
+  //
+  // **不要再加「离散化余量」了。** 试过 step/4 和 step/2 两种：
+  // 都会让本来能绕的窄通道直接堵死（测试「遇到阻挡会绕开」失败——
+  // 那道墙的通道本来就只有几 mil 余量）。网格布线在这个尺度上本来就是擦边通过。
+  // 间距风险改由**布线后的精确校验**兜底报告（见 eda-route 的 spacingRisks）。
   const expand = clearEdge + width;
   const maxNodes = input.maxNodes ?? 200_000;
   const { bounds, net } = input;
