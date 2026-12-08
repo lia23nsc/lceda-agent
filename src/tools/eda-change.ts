@@ -286,6 +286,21 @@ export async function edaReplace(
     // 但 Agent 自己画的时候就把网络表记进了 session.state.design.eda.intent ——
     // 这是**权威记录**，不受编辑器合并影响。增量修改优先用它。
     const intentNets = edaState(ctx).intent?.nets ?? [];
+    // **必须在调 eda_remove 之前就把「其他成员」抓下来。**
+    //
+    // 踩过的坑：eda_remove 会同步更新 intent（把被删器件的引脚摘掉），
+    // 而 eda_replace 是「先删旧再重连」——等重连时再去读 intent，
+    // 该网络的其他成员已经被摘掉了，只剩新器件自己那两个脚。
+    // 实测结果：VBUS_5V 只剩 C1.1，U1.1/U1.3 被断在一边（电路坏了）。
+    const intentOthers = new Map<string, string[]>();
+    for (const net of intentNets) {
+      if (!net.name) continue;
+      intentOthers.set(
+        net.name,
+        (net.pins ?? []).map(String).filter((r) => !r.startsWith(`${designator}.`)),
+      );
+    }
+
     for (const net of intentNets) {
       if (!net.name) continue;
       for (const ref of net.pins ?? []) {
@@ -421,20 +436,12 @@ export async function edaReplace(
         byNet.set(netName, arr);
       }
 
-      // **其他引脚从 intent 里取**，不要再依赖几何网表。
-      // intent 是 Agent 自己画的权威记录，不受编辑器合并 polyline 影响。
-      const intentByNet = new Map<string, string[]>();
-      for (const net of intentNets) {
-        if (!net.name) continue;
-        intentByNet.set(
-          net.name,
-          (net.pins ?? []).map(String).filter((r) => !r.startsWith(`${designator}.`)),
-        );
-      }
+      // **其他引脚用删除前抓的快照**（intentOthers），不能重读 intent：
+      // eda_remove 已经把被删器件相关的网络清空了。
 
       const netsToWire: Array<{ name: string; pins: string[] }> = [];
       for (const [netName, minePins] of byNet) {
-        const others = intentByNet.get(netName) ?? [];
+        const others = intentOthers.get(netName) ?? [];
         if (others.length === 0) {
           // 该网络只有被换的那个器件 → 换了之后自然没有别的引脚可连，
           // 这不是失败，只是这个网络暂时孤立
