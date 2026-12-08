@@ -9,6 +9,7 @@
 
 import { ToolRegistry, type Session } from './session.ts';
 import type { LlmMessage, LlmProvider, RunResult, Step, ToolResult } from './types.ts';
+import { renderPlaybook } from './error-playbook.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -125,12 +126,23 @@ export class AgentLoop {
         this.opts.onStep?.(step.index, step.tool, result.ok, step.ms, safeInput);
         this.opts.onStepRecorded?.(step.index, step.tool, result.ok, step.ms, safeInput, result.ok ? result.data : result.error);
 
-        // 工具结果必须以 tool 消息回填
+        // 工具结果必须以 tool 消息回填。
+        //
+        // **失败时自动附上已知修法**：模型拿到 ok:false 时常见反应是
+        // "用完全相同的参数再试一次"，实测会连挂 3 次然后中止，白烧步数。
+        // 把 playbook 里的「该怎么做 / 禁止做什么」直接塞进错误里，
+        // 模型不用额外调工具就能看到出路。
+        const payload = result.ok
+          ? result.data
+          : (() => {
+              const advice = renderPlaybook(result.error.code);
+              return advice ? { ...result.error, playbook: advice } : result.error;
+            })();
         messages.push({
           role: 'tool',
           toolCallId: call.id,
           name: call.name,
-          content: JSON.stringify(result.ok ? result.data : result.error).slice(0, 6000),
+          content: JSON.stringify(payload).slice(0, 6000),
         });
 
         consecutiveFailures = result.ok ? 0 : consecutiveFailures + 1;
