@@ -196,6 +196,25 @@ export function padDistance(a: GeomPad, b: GeomPad): number {
   return Math.max(0, d - padRadius(a) - padRadius(b));
 }
 
+/**
+ * 两个焊盘是否**物理重叠**（不是「离得近」，是真的压在一起）。
+ *
+ * 注意 `padDistance` 用 `Math.max(0, …)` 把重叠和刚好接触都归成 0，
+ * 所以判定重叠不能看它返回 0，必须单独按矩形/圆相交算。
+ *
+ * 这个函数是为 DRC 的同封装检查准备的：实测有封装焊盘高 39.4mil
+ * 而引脚 pitch 只有 37.4mil，相邻焊盘重叠 2mil —— 出厂即短路。
+ */
+export function padsOverlap(a: GeomPad, b: GeomPad): boolean {
+  const ha = a.shape === 'RECT' ? a.w / 2 : padRadius(a);
+  const hb = b.shape === 'RECT' ? b.w / 2 : padRadius(b);
+  const va = a.shape === 'RECT' ? a.h / 2 : padRadius(a);
+  const vb = b.shape === 'RECT' ? b.h / 2 : padRadius(b);
+  const dx = Math.abs(a.x - b.x);
+  const dy = Math.abs(a.y - b.y);
+  return dx < ha + hb && dy < va + vb;
+}
+
 /** 点到线段的距离 */
 export function pointSegmentDistance(
   px: number,

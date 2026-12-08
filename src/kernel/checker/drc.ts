@@ -12,6 +12,7 @@ import {
   padBoardEdgeDistance,
   padDistance,
   padLineDistance,
+  padsOverlap,
   lineLineDistance,
   type PcbGeometry,
 } from './geometry.ts';
@@ -75,16 +76,47 @@ export function runDrcOnGeometry(geom: PcbGeometry, rules: Partial<DrcRules> = {
   const minW = r.minTraceWidthMm / 0.0254;
   const minSp = r.minTraceSpacingMm / 0.0254;
 
-  // 1) 焊盘间距（跳过同元件、跳过同网络）
+  // 1) 焊盘间距
+  //
+  // **同封装内部不能一律豁免。**
+  // 原来写的是「同封装内部 skip」，结果实测漏掉了真正的灾难：
+  // 某个 SOT-23-5 封装焊盘高 39.4mil、而引脚 pitch 只有 37.4mil，
+  // 相邻焊盘**物理重叠 2mil** —— GND 和 VBUS 焊盘直接粘在一起。
+  // 因为被豁免，DRC 一声不响；飞线随之混乱（GND 的飞线端点落到 VBUS 焊盘上）、
+  // 布线怎么绕都短路。这种问题必须报出来。
+  //
+  // 现在的策略：
+  //   · 同封装内部：只查「重叠」（距离 ≤ 0），间距不足不报（本来就应该密）
+  //   · 不同封装：照常查 clearance
   const pads = geom.pads;
   for (let i = 0; i < pads.length; i++) {
     for (let j = i + 1; j < pads.length; j++) {
       const a = pads[i]!;
       const b = pads[j]!;
       if (a.layerId !== b.layerId) continue;
-      if (ownerOf(a.num) === ownerOf(b.num)) continue; // 同封装内部
-      if (a.netName && a.netName === b.netName) continue; // 同网络
+      const sameFootprint = ownerOf(a.num) === ownerOf(b.num);
+      const sameNet = !!(a.netName && a.netName === b.netName);
+      if (sameNet) continue; // 同网络本来就该连在一起
       const dist = padDistance(a, b);
+
+      if (sameFootprint) {
+        // 同封装内部只报重叠（物理短路）
+        if (padsOverlap(a, b)) {
+          out.push(
+            d(
+              'DRC_PAD_OVERLAP',
+              'error',
+              `焊盘 ${a.num}(${a.netName || '无名'}) 与 ${b.num}(${b.netName || '无名'}) **物理重叠**` +
+                `（间距 ${mil2mm(dist).toFixed(3)}mm）——封装本身有问题，焊盘比引脚间距还大`,
+              { refdes: ownerOf(a.num), x: mil2mm(a.x), y: mil2mm(a.y), layer: String(a.layerId) },
+              { other: b.num, otherNet: b.netName },
+              '这个封装两个焊盘叠在一起，出厂就短路。换一个封装合理的同规格器件，或重建封装把焊盘缩小',
+            ),
+          );
+        }
+        continue;
+      }
+
       if (dist < clr) {
         out.push(
           d(
