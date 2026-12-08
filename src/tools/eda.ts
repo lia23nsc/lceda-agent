@@ -493,7 +493,7 @@ export async function edaProject(
     // createSchematic 会静默失败，导致图页一路堆叠、每次都落在有内容的页上
     // （实测同一页攒到 14 个元件、跑一次只放 3 个也清不掉）。
     // 所以这里主动清空目标页——这是 fresh 唯一可靠的实现方式。
-    let cleared: { components: number; wires: number; netFlags: number; hiddenAttrs: number } | null = null;
+    let cleared: { components: number; wires: number; netFlags: number; hiddenAttrs: number; pcbLines?: number; pcbVias?: number } | null = null;
     if (input.fresh === true) {
       const res = await clearPage({ sessionId, cliPath: cli, pageUuid: board.pageUuid });
       // netFlags / hiddenAttrs 也要报：电源符号和孤儿属性是「原理图越画越乱」的来源
@@ -503,6 +503,21 @@ export async function edaProject(
         netFlags: res.netFlags,
         hiddenAttrs: res.hiddenAttrs,
       };
+
+      // **PCB 也要一起清。**
+      // 原来只清原理图页，PCB 上的走线和过孔一条不动——
+      // 同一 Board 连跑几次后过孔攒到 17 个（这次只打了 2 个），
+      // 旧走线和新走线叠在一起，DRC 报一堆「过孔压在焊盘上」全是历史残留。
+      // fresh 的语义应该是「干净画布」，PCB 也得算。
+      try {
+        const { clearPcb } = await import('../lceda/workflow.ts');
+        // 传 restorePageUuid：清完 PCB 要切回原理图，否则后续 eda_place 在 PCB 文档上执行会失败
+        const pcbRes = await clearPcb({ sessionId, cliPath: cli, restorePageUuid: board.pageUuid });
+        cleared.pcbLines = pcbRes.lines;
+        cleared.pcbVias = pcbRes.vias;
+      } catch {
+        /* PCB 还没建或清不动，不影响原理图已清干净 */
+      }
     }
 
     const st = saveEdaState(ctx, {
