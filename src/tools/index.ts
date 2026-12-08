@@ -905,8 +905,8 @@ export function createRegistry(): ToolRegistry {
       type: 'object',
       properties: {
           timeoutMs: { type: 'number', description: '预算毫秒，默认 300000' },
-          engine: { type: 'string', enum: ['grid', 'auto'], description: 'grid=网格布局（默认，保证不重叠）；auto=官方 autoLayout（不做间距优化）' },
-          gap: { type: 'number', description: '网格布局间距（mil），默认 60' },
+          engine: { type: 'string', enum: ['grid', 'auto', 'cluster'], description: 'grid=网格布局（默认，保证不重叠）；cluster=**按网络连接关系布局**（共享网络多的器件靠近，布通率更高）；auto=官方 autoLayout（不做间距优化）' },
+          gap: { type: 'number', description: '器件间距（mil），默认 60' },
         },
     },
     idempotent: false,

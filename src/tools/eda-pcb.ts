@@ -262,7 +262,7 @@ export async function edaPcbSync(
  * DRC 报 0.006mm 间距违规）。布局的正确性比"官方算法"更重要。
  */
 export async function edaPcbLayout(
-  input: { timeoutMs?: number; engine?: 'grid' | 'auto'; gap?: number },
+  input: { timeoutMs?: number; engine?: 'grid' | 'auto' | 'cluster'; gap?: number },
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -274,6 +274,170 @@ export async function edaPcbLayout(
     const budget = Math.min(input.timeoutMs ?? 300_000, 540_000);
     const engine = input.engine ?? 'grid';
     const gap = Math.max(20, input.gap ?? 60); // mil，默认 60mil ≈ 1.5mm
+
+    // ---- cluster：按网络连接关系布局（计算在 Node 侧，执行在编辑器）----
+    if (engine === 'cluster') {
+      const read = await invoke<{
+        ok: boolean;
+        err?: string;
+        comps: Array<{ id: string; des: string; x: number; y: number }>;
+        pads: Array<{ cid: string; net: string }>;
+      }>(st.sessionId, `
+        const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+        const board = (boards || []).find(b => b.pcb && b.schematic);
+        if (!board) return { ok: false, err: '没有可用的 Board/PCB', comps: [], pads: [] };
+        await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
+        await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
+        const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+        const ps = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
+        return {
+          ok: true,
+          comps: cs.map(c => ({ id: String(c.primitiveId || ''), des: String(c.designator || ''), x: Number(c.x), y: Number(c.y) })),
+          pads: ps.map(p => ({ cid: String(p.primitiveId || ''), net: String(p.net || '') })),
+        };
+      `, { cliPath: cli, timeoutMs: budget });
+
+      if (!read.ok || !read.value?.ok) {
+        return {
+          ok: false,
+          error: { code: 'PCB_LAYOUT_FAILED', message: read.value?.err ?? '读不到 PCB 器件/焊盘' },
+        };
+      }
+      const comps = read.value.comps;
+      const pads = read.value.pads;
+
+      // 焊盘归属器件：primitiveId 前缀最长匹配（和 pad-fix 里一致）
+      const ownerOf = (padId: string): string => {
+        let best = '';
+        let bestLen = 0;
+        for (const c of comps) {
+          if (c.id && padId.indexOf(c.id) === 0 && c.id.length > bestLen) {
+            best = c.des;
+            bestLen = c.id.length;
+          }
+        }
+        return best;
+      };
+
+      // 每个器件的占位尺寸：焊盘包围盒
+      const sizeOf = new Map<string, { w: number; h: number }>();
+      const padSize = new Map<string, { w: number; h: number }>();
+      {
+        const w2 = await invoke<{ pads: Array<{ cid: string; w: number; h: number }> }>(st.sessionId, `
+          const ps = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
+          return { pads: ps.map(p => {
+            const pd = p.pad;
+            return { cid: String(p.primitiveId || ''),
+              w: Array.isArray(pd) && pd.length >= 3 ? Number(pd[1]) || 0 : 0,
+              h: Array.isArray(pd) && pd.length >= 3 ? Number(pd[2]) || 0 : 0 };
+          }) };
+        `, { cliPath: cli, timeoutMs: budget });
+        for (const pp of w2.value?.pads ?? []) padSize.set(pp.cid, { w: pp.w, h: pp.h });
+      }
+      // 用焊盘中心算器件尺寸
+      const bbox = new Map<string, { x0: number; y0: number; x1: number; y1: number }>();
+      {
+        const w3 = await invoke<{ pads: Array<{ cid: string; x: number; y: number }> }>(st.sessionId, `
+          const ps = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
+          return { pads: ps.map(p => ({ cid: String(p.primitiveId || ''), x: Number(p.x), y: Number(p.y) })) };
+        `, { cliPath: cli, timeoutMs: budget });
+        for (const pp of w3.value?.pads ?? []) {
+          const des = ownerOf(pp.cid);
+          if (!des) continue;
+          const sz = padSize.get(pp.cid) ?? { w: 0, h: 0 };
+          const b = bbox.get(des) ?? { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+          b.x0 = Math.min(b.x0, pp.x - sz.w / 2);
+          b.x1 = Math.max(b.x1, pp.x + sz.w / 2);
+          b.y0 = Math.min(b.y0, pp.y - sz.h / 2);
+          b.y1 = Math.max(b.y1, pp.y + sz.h / 2);
+          bbox.set(des, b);
+        }
+      }
+      for (const [des, b] of bbox) {
+        sizeOf.set(des, {
+          w: Math.max(40, b.x1 - b.x0),
+          h: Math.max(30, b.y1 - b.y0),
+        });
+      }
+
+      // 网络表：按 net 归组焊盘所属器件
+      const netMap = new Map<string, string[]>();
+      for (const p of pads) {
+        if (!p.net) continue;
+        const des = ownerOf(p.cid);
+        if (!des) continue;
+        const arr = netMap.get(p.net) ?? [];
+        arr.push(des + '.pin');
+        netMap.set(p.net, arr);
+      }
+      const nets = [...netMap.entries()].map(([name, pins]) => ({ name, pins }));
+
+      const { clusterLayout, sharedNetWeights } = await import('../kernel/layout/cluster.ts');
+      const nodes = comps
+        .filter((c) => sizeOf.has(c.des))
+        .map((c) => ({ id: c.des, w: sizeOf.get(c.des)!.w, h: sizeOf.get(c.des)!.h }));
+      if (nodes.length === 0) {
+        return { ok: false, error: { code: 'PCB_LAYOUT_FAILED', message: 'PCB 上没有可布局的器件（都没焊盘？）' } };
+      }
+      const weights = sharedNetWeights(nets, (pin) => pin.split('.')[0] ?? '');
+      const laid = clusterLayout(nodes, weights, gap);
+
+      // 换算到画布坐标：左上角起点 (200, -200)，y 向下为负
+      const ORIGIN_X = 200;
+      const ORIGIN_Y = -200;
+      const moves = nodes.map((nd) => {
+        const rel = laid.pos.get(nd.id)!;
+        // 器件锚点要减去「焊盘包围盒中心相对器件原点」的偏移
+        const cur = comps.find((c) => c.des === nd.id)!;
+        const b = bbox.get(nd.id)!;
+        const offX = (b.x0 + b.x1) / 2 - cur.x;
+        const offY = (b.y0 + b.y1) / 2 - cur.y;
+        const targetCenterX = ORIGIN_X + rel.x + nd.w / 2;
+        const targetCenterY = ORIGIN_Y - rel.y - nd.h / 2;
+        return { des: nd.id, x: Math.round(targetCenterX - offX), y: Math.round(targetCenterY - offY) };
+      });
+
+      const apply = await invoke<{ ok: boolean; done: number; err?: string }>(st.sessionId, `
+        const moves = ${JSON.stringify(moves)};
+        const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+        const byDes = new Map(cs.map(c => [String(c.designator || ''), String(c.primitiveId || '')]));
+        let done = 0;
+        for (const m of moves) {
+          const cid = byDes.get(m.des);
+          if (!cid) continue;
+          try { await eda.pcb_PrimitiveComponent.modify(cid, { x: m.x, y: m.y }); done++; } catch (e) {}
+        }
+        await new Promise(r => setTimeout(r, 600));
+        return { ok: true, done };
+      `, { cliPath: cli, timeoutMs: budget });
+
+      const warnings: string[] = [];
+      if (laid.bbox.w + 400 > 0 && laid.bbox.h + 400 > 0) {
+        warnings.push(
+          '连接感知布局排出的占位是 ' + Math.round(laid.bbox.w + 2 * gap) + 'x' +
+          Math.round(laid.bbox.h + 2 * gap) + 'mil，' +
+          '板框至少要这么大才不会越界',
+        );
+      }
+      warnings.push('按「共享网络数」把器件拉近再分离重叠；不是最优解，但比按数量摆网格更贴布线需求');
+
+      return {
+        ok: true,
+        data: {
+          engine: 'cluster',
+          components: nodes.length,
+          movedCount: apply.value?.done ?? 0,
+          placed: moves,
+          usedNets: nets.length,
+          bbox: laid.bbox,
+          iterations: laid.iterations,
+          warnings,
+          hint:
+            '已按连接关系布局。接着 eda_pcb_route({layers:[1,2]}) 布线；' +
+            '若仍布不通，先 eda_pcb_outline 把板框加大到上面建议的尺寸',
+        },
+      };
+    }
 
     const layoutCode =
       engine === 'auto'
