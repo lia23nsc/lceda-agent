@@ -1263,6 +1263,47 @@ return { name: f.name, size: f.size, saved: saved === true };
     if (ex.format === 'jpg' && out.endsWith('.png')) out = out.replace(/\.png$/, '.jpg');
     writeFileSync(out, ex.image);
     rmSync(rawOut, { force: true });
+
+    // ---- 附带数据层校验 ----
+    //
+    // **截图不能作为「画布是否干净」的唯一依据。**
+    // 实测：数据层 part/netflag/attr 全为 0 时，导出的图里仍有 17 个历史网络标签残影
+    // （closeDocument 重开、zoomTo 改比例、切 PCB 再切回都试过，都不消失）。
+    // 这是编辑器渲染层的问题，不是工程数据的问题。
+    // 所以这里把**真实的图元计数**一并返回，看这个才靠得住。
+    const audit = await invoke<{
+      part: number;
+      netFlags: number;
+      wires: number;
+      visibleAttrs: number;
+      flagNames: Record<string, number>;
+    }>(
+      c.sessionId,
+      `
+      const pageUuid = ${JSON.stringify(c.pageUuid ?? '')};
+      if (pageUuid) {
+        try {
+          await eda.dmt_EditorControl.openDocument(pageUuid);
+          await eda.dmt_EditorControl.waitForDocumentReady(pageUuid, 20000);
+        } catch (e) {}
+      }
+      const TYPES = ['part','netflag','netport','nonElectrical_symbol','short_symbol','offPageConnector','diffPairsFlag','block_symbol'];
+      let part = 0, netFlags = 0;
+      const flagNames = {};
+      for (const t of TYPES) {
+        const l = (await eda.sch_PrimitiveComponent.getAll(t).catch(() => [])) || [];
+        if (t === 'part') part += l.length;
+        else { netFlags += l.length; for (const x of l) { const n = String(x.name||'').trim(); if (n) flagNames[n] = (flagNames[n]||0)+1; } }
+      }
+      const wires = ((await eda.sch_PrimitiveWire.getAll().catch(() => [])) || []).length;
+      const attrs = ((await eda.sch_PrimitiveAttribute.getAll().catch(() => [])) || [])
+        .filter(a => a.valueVisible === true || a.keyVisible === true).length;
+      return { part, netFlags, wires, visibleAttrs: attrs, flagNames };
+    `,
+      { cliPath: cli, timeoutMs: 90_000 },
+    ).catch(() => null);
+
+    const canvas = audit?.value;
     return {
       ok: true,
       data: {
@@ -1270,7 +1311,20 @@ return { name: f.name, size: f.size, saved: saved === true };
         bytes: ex.image.length,
         format: ex.format,
         wrappedInZip: ex.source === 'zip',
-        hint: '打开这个图片检查布局是否重叠',
+        ...(canvas
+          ? {
+              /** 图上真实存在的器件数（以此为准，不看截图） */
+              canvasPart: canvas.part,
+              /** 电源符号 + 网络标签数 */
+              canvasNetFlags: canvas.netFlags,
+              canvasWires: canvas.wires,
+              canvasVisibleAttrs: canvas.visibleAttrs,
+              ...(Object.keys(canvas.flagNames).length ? { canvasFlagNames: canvas.flagNames } : {}),
+            }
+          : {}),
+        hint:
+          '看图检查布局重叠。**判断画布是否干净请看 canvasPart / canvasNetFlags / canvasVisibleAttrs，不要只看图**' +
+          '——实测数据层为 0 时截图仍可能带历史标签残影（编辑器渲染层问题，非工程数据问题）',
       },
     };
   } catch (err) {
