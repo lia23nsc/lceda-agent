@@ -322,14 +322,33 @@ export async function edaSearch(
 
     // 冷启动容错：session 刚建立时库列表要 ~2s 才初始化完（实测报
     // "库列表尚未初始化完成"）。等 1.5s 重试一次，比让模型干等一轮省步数。
+    //
+    // **也要认 `reading 'lists'` 这类内部错**：
+    // 编辑器刚启动/切换工程时，搜索接口内部对象还没建好，
+    // 会抛 `TypeError: Cannot read properties of undefined (reading 'lists')`。
+    // 实测这就是一次瞬态——同一条命令过几秒手动再跑就成功了。
+    // 如果不在这里重试，模型会看到「搜索失败」然后放弃整个任务（已踩过）。
+    const transientRe = /尚未初始化|稍后重试|reading 'lists'|Cannot read propert|not ready|请稍等/i;
     let hits: Awaited<ReturnType<typeof searchDevice>> = [];
     try {
       hits = await searchDevice({ sessionId, cliPath: cli }, kw, input.limit ?? 12);
     } catch (err) {
       const msg = (err as Error).message;
-      if (/尚未初始化|稍后重试/.test(msg)) {
-        await new Promise((r) => setTimeout(r, 1500));
-        hits = await searchDevice({ sessionId, cliPath: cli }, kw, input.limit ?? 12);
+      if (transientRe.test(msg)) {
+        // 两次退避重试（1.2s / 2.4s），仍失败才如实报错
+        let lastErr: unknown = err;
+        for (const wait of [1200, 2400]) {
+          await new Promise((r) => setTimeout(r, wait));
+          try {
+            hits = await searchDevice({ sessionId, cliPath: cli }, kw, input.limit ?? 12);
+            lastErr = null;
+            break;
+          } catch (e2) {
+            lastErr = e2;
+            if (!transientRe.test((e2 as Error).message)) break;
+          }
+        }
+        if (lastErr) throw lastErr;
       } else {
         throw err;
       }
