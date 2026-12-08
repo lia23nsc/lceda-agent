@@ -309,6 +309,25 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
       for (let i = 0; i < got.length; i++) allGeom.push(got[i]);
     } catch (e) {}
 
+    // 过孔：双面板才有。DRC 需要它来查「过孔压焊盘」这类短路。
+    const vias = [];
+    try {
+      const got = (await eda.pcb_PrimitiveVia.getAll()) || [];
+      for (let i = 0; i < got.length; i++) {
+        const v = got[i];
+        const hole = Number(v.holeDiameter ?? v.holeSize ?? 0) || 0;
+        const dia = Number(v.diameter ?? v.viaDiameter ?? 0) || 0;
+        vias.push({
+          netName: String(v.net || ''),
+          x: Number(v.x) || 0,
+          y: Number(v.y) || 0,
+          diameter: dia,
+          hole,
+          layerId: 1,
+        });
+      }
+    } catch (e) {}
+
     // pad 数组格式为 [shape, width, height, rotation]
     const sizeW = function (pad) {
       return Array.isArray(pad) && pad.length >= 3 ? Number(pad[1]) || 0 : 0;
@@ -404,7 +423,7 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
       }
     } catch (e) {}
 
-    return { ok: true, pads, lines, outline, layerCount: 2, docReady, debug };
+    return { ok: true, pads, lines, vias, outline, layerCount: 2, docReady, debug };
   `, { cliPath: cli, timeoutMs: 120_000 });
 
   const v = raw.value;
@@ -417,6 +436,7 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
       lines: v.lines ?? [],
       board,
       layerCount: v.layerCount ?? 2,
+      vias: (v as { vias?: unknown[] }).vias as never[] ?? [],
     },
     layerCount: v.layerCount ?? 2,
     outlineSegments: (v.outline ?? []).length,

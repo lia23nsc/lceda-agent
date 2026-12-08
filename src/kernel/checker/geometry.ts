@@ -47,11 +47,25 @@ export type GeomBoard = {
   bbox: { minX: number; minY: number; maxX: number; maxY: number; w: number; h: number };
 };
 
+export type GeomVia = {
+  /** 所属网络（空串表示未分配） */
+  netName: string;
+  x: number;
+  y: number;
+  /** 外径（mil） */
+  diameter: number;
+  /** 孔径（mil） */
+  hole: number;
+  layerId: number;
+};
+
 export type PcbGeometry = {
   pads: GeomPad[];
   lines: GeomLine[];
   board: GeomBoard | null;
   layerCount: number;
+  /** 过孔（双面板才有）。DRC 会查过孔压焊盘 / 过孔互压 */
+  vias?: GeomVia[];
 };
 
 type Doc = {

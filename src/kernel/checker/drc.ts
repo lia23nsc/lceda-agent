@@ -175,5 +175,55 @@ export function runDrcOnGeometry(geom: PcbGeometry, rules: Partial<DrcRules> = {
     }
   }
 
+  // 5) 过孔：压到异网络焊盘上会直接短路（双面板必查）
+  //
+  // 踩过的真实事故：EDA 给的飞线端点有时正好落在**别人焊盘**的位置，
+  // 照着端点打过孔 = 在 VBUS 焊盘上钻一个 GND 孔。
+  // 之前 extract 根本没提过孔、DRC 也没查，这种短路完全看不见。
+  const vias = geom.vias ?? [];
+  for (const v of vias) {
+    if (!v.diameter || !Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+    for (const p of geom.pads) {
+      // 同网络：过孔就该连到这个焊盘，不算问题
+      if (v.netName && v.netName === p.netName) continue;
+      const dx = Math.abs(v.x - p.x);
+      const dy = Math.abs(v.y - p.y);
+      // 过孔外径与焊盘矩形有交叠即视为压到
+      if (dx < p.w / 2 + v.diameter / 2 && dy < p.h / 2 + v.diameter / 2) {
+        out.push(
+          d(
+            'DRC_VIA_PAD',
+            'error',
+            `过孔 ${v.netName || '(无名)'} 压在焊盘 ${p.num}(${p.netName || '无名'}) 上——短路`,
+            { refdes: ownerOf(p.num), net: v.netName, layer: String(v.layerId) },
+            { other: p.num, otherNet: p.netName },
+            '把过孔挪到焊盘禁布区之外；如果是换层布线自动打的孔，说明该引脚被包死了，需要调整器件位置',
+          ),
+        );
+      }
+    }
+  }
+  // 过孔之间互压（同网络可以合并，异网络不允许）
+  for (let i = 0; i < vias.length; i++) {
+    for (let j = i + 1; j < vias.length; j++) {
+      const a = vias[i]!;
+      const b = vias[j]!;
+      if (a.netName && a.netName === b.netName) continue;
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (dist < (a.diameter + b.diameter) / 2) {
+        out.push(
+          d(
+            'DRC_VIA_VIA',
+            'error',
+            `过孔 ${a.netName || '(无名)'} 与 ${b.netName || '(无名)'} 交叠（间距 ${mil2mm(dist).toFixed(3)}mm）`,
+            { net: a.netName },
+            { other: b.netName, actualMm: Number(mil2mm(dist).toFixed(3)) },
+            '挪开其中一个过孔',
+          ),
+        );
+      }
+    }
+  }
+
   return { diagnostics: out, geometry: geom };
 }
