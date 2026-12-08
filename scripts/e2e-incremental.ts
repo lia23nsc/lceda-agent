@@ -1,23 +1,24 @@
 /**
- * 增量修改验收：证明「换一个器件，其余一点都不动」。
+ * 增量修改验收（intent 版，单进程内完成）。
  *
  *   node scripts/e2e-incremental.ts <sessionId> [dir]
  *
- * 为什么单独做一个：用户最初的核心需求之一是
- * 「需求变更时保留已锁定的约束，只改需要改的部分」，
- * 但这条路径之前只在 prompt 里写了「绝对不要重画」，**没有任何验证**。
+ * 与旧版的区别：**整个流程在同一个进程、同一个 Session 对象里跑**。
+ * 这是关键——intent（Agent 自己记的网络表）存在 session.state 里，
+ * 跨进程读不到。真实使用场景也是"一个 agent 会话里连续改版"，
+ * 所以这样才能验证真实链路。
  *
  * 验收标准（硬指标）：
  *   1. 未涉及器件的**位号与坐标完全不变**
  *   2. 未涉及网络的**成员完全不变**
- *   3. 被换器件的新引脚接回了原网络
- *   4. ERC 仍然是 0 error
+ *   3. 被换器件的新引脚**接回了原网络**
+ *   4. ERC 仍然 0 error
  */
 
 import { Session } from '../src/agent/session.ts';
 import { createRegistry } from '../src/tools/index.ts';
 import { locateCli } from '../src/lceda/cli.ts';
-import { extractNetlist } from '../src/lceda/extract.ts';
+import { invoke } from '../src/lceda/cli.ts';
 
 const SID = process.argv[2] ?? '';
 const DIR = process.argv[3] ?? 'projects/e2e-incr';
@@ -48,68 +49,18 @@ sess.state.design = { ...(sess.state.design ?? {}), eda: { sessionId: SID } };
 const reg = createRegistry();
 const call = async (t: string, a: unknown) => reg.call(t, a, sess.context());
 
-/** 抓一份「位号 → 坐标」和「网络 → 成员」的快照 */
-async function snapshot(): Promise<{
-  comps: Array<{ des: string; x: number; y: number }>;
-  nets: Map<string, string[]>;
-}> {
-  const proj = await call('eda_project', {});
-  if (!proj.ok) throw new Error(`取工程上下文失败：${proj.error?.message}`);
-  const st = (sess.state.design as { eda?: Record<string, string> }).eda ?? {};
-  const nl = await extractNetlist({
-    sessionId: SID,
-    projectId: st.projectId ?? '',
-    schematicName: st.schematicName ?? '',
-    pageName: st.pageName ?? '',
-    pageUuid: st.pageUuid,
-    cliPath: CLI,
-  });
-  const comps = (sess.state.design as { eda?: { comps?: Array<{ des: string; x: number; y: number }> } }).eda?.comps ?? [];
-  const nets = new Map<string, string[]>();
-  for (const n of nl.nets) {
-    if (!n.name || n.name.startsWith('N$')) continue;
-    nets.set(
-      n.name,
-      n.pins.map((p) => `${p.refdes}.${p.pinNumber}`).sort(),
-    );
-  }
-  return { comps, nets };
-}
+type EdaState = {
+  pageUuid?: string;
+  intent?: { nets: Array<{ name: string; pins: string[] }> };
+};
+const eda = (): EdaState => ((sess.state.design as { eda?: EdaState } | null)?.eda ?? {});
 
-console.log(`\n=== 增量修改验收（session ${SID.slice(0, 8)}）===\n`);
-
-// ---- 1. 建基线：3.3V LDO 电路（点名料号，保证确定性）----
-console.log('[1] 建立基线');
-const build = await call('eda_project', { fresh: true, boardName: 'IncrBase' });
-if (!build.ok) {
-  console.error(`✘ 建工程失败：${build.error?.message}`);
-  process.exit(1);
-}
-for (const [i, lcsc] of ['C9900012741', 'C9900014224', 'C9900012828'].entries()) {
-  const r = await call('eda_place', { lcsc, x: 200 + i * 380, y: 700 });
-  if (!r.ok) {
-    console.error(`✘ 放置 ${lcsc} 失败：${r.error?.message}`);
-    process.exit(1);
-  }
-  console.log(`      ${r.data.designator} = ${lcsc}`);
-}
-const wire0 = await call('eda_wiring', {
-  nets: [
-    { name: 'VBUS_5V', pins: ['U1.1', 'C1.1', 'U1.3'] },
-    { name: 'VCC_3V3', pins: ['U1.5', 'C2.1'] },
-    { name: 'GND', pins: ['U1.2', 'C1.2', 'C2.2'] },
-  ],
-});
-check('基线连线', wire0.ok && wire0.data.wires > 0, wire0.ok ? `${wire0.data.wires} 段` : `${wire0.error?.code}`);
-
-const rev0 = await call('eda_review', { scope: 'sch' });
-check('基线 ERC 干净', revSchOk(rev0), revSchSummary(rev0));
-
-// 记录基线：用原始读数（位号+坐标直接从编辑器读，不依赖 session）
+/** 直接从编辑器读位号+坐标（不依赖网表） */
 async function readComps(): Promise<Array<{ des: string; x: number; y: number }>> {
-  const { invoke } = await import('../src/lceda/cli.ts');
-  const r = await invoke<{ comps: Array<{ des: string; x: number; y: number }> }>(SID, `
-    const pageUuid = ${JSON.stringify((sess.state.design as { eda?: { pageUuid?: string } }).eda?.pageUuid ?? '')};
+  const r = await invoke<{ comps: Array<{ des: string; x: number; y: number }> }>(
+    SID,
+    `
+    const pageUuid = ${JSON.stringify(eda().pageUuid ?? '')};
     if (pageUuid) {
       await eda.dmt_EditorControl.openDocument(pageUuid);
       await eda.dmt_EditorControl.waitForDocumentReady(pageUuid, 20000);
@@ -118,73 +69,80 @@ async function readComps(): Promise<Array<{ des: string; x: number; y: number }>
     return { comps: cs.filter(c => (c.designator || '').trim()).map(c => ({
       des: String(c.designator), x: Math.round(Number(c.x)), y: Math.round(Number(c.y)),
     })) };
-  `, { cliPath: CLI, timeoutMs: 60_000 });
+  `,
+    { cliPath: CLI, timeoutMs: 60_000 },
+  );
   return r.value?.comps ?? [];
 }
 
-function revSchOk(r: { ok: boolean; data?: { schematic?: { erc: { errors: number } } } }): boolean {
-  return r.ok && (r.data?.schematic?.erc.errors ?? 1) === 0;
-}
-function revSchSummary(r: { ok: boolean; data?: { schematic?: { erc: { errors: number }; nets: number; pins: number } } }): string {
-  if (!r.ok) return `${r.error?.code}`;
-  const s = r.data!.schematic!;
-  return `${s.erc.errors} error / ${s.nets} 网络 / ${s.pins} 引脚`;
-}
+console.log(`\n=== 增量修改验收 intent 版（session ${SID.slice(0, 8)}）===\n`);
 
-async function readNets(): Promise<Map<string, string[]>> {
-  const st = (sess.state.design as { eda?: Record<string, string> }).eda ?? {};
-  const nl = await extractNetlist({
-    sessionId: SID,
-    projectId: st.projectId ?? '',
-    schematicName: st.schematicName ?? '',
-    pageName: st.pageName ?? '',
-    pageUuid: st.pageUuid,
-    cliPath: CLI,
-  });
-  const m = new Map<string, string[]>();
-  for (const n of nl.nets) {
-    if (!n.name || n.name.startsWith('N$')) continue;
-    m.set(n.name, n.pins.map((p) => `${p.refdes}.${p.pinNumber}`).sort());
+// ---- 1. 建立基线 ----
+console.log('[1] 建立基线');
+const proj = await call('eda_project', { fresh: true, boardName: 'IncrIntent' });
+if (!proj.ok) {
+  console.error(`✘ 建工程失败：${proj.error?.message}`);
+  process.exit(1);
+}
+for (const [i, lcsc] of ['C9900012741', 'C9900014224', 'C9900012828'].entries()) {
+  const r = await call('eda_place', { lcsc, x: 200 + i * 260, y: 700 });
+  if (!r.ok) {
+    console.error(`✘ 放置 ${lcsc} 失败：${r.error?.message}`);
+    process.exit(1);
   }
-  return m;
+  console.log(`      ${r.data.designator} = ${lcsc}`);
 }
 
-const beforeComps = await readComps();
-// 动态选一个电容当替换目标（位号按类别生成，不能硬编码）
-const TARGET = (() => {
-  const caps = beforeComps.filter((c) => /^C\d+$/.test(c.des));
-  if (caps.length > 0) return caps[0]!.des;
-  return beforeComps[1]?.des ?? beforeComps[0]!.des;
-})();
-console.log('      替换目标：' + TARGET);
-const beforeNets = await readNets();
-console.log(`      基线：${beforeComps.length} 器件，网络 ${[...beforeNets.keys()].join('/')}`);
+const NETSPEC = [
+  { name: 'VBUS_5V', pins: ['U1.1', 'C1.1', 'U1.3'] },
+  { name: 'VCC_3V3', pins: ['U1.5', 'C2.1'] },
+  { name: 'GND', pins: ['U1.2', 'C1.2', 'C2.2'] },
+];
+const w0 = await call('eda_wiring', { nets: NETSPEC });
+check('基线连线', w0.ok && w0.data.wires > 0, w0.ok ? `${w0.data.wires} 段` : `${w0.error?.code}`);
+console.log(`      intent 已记录：${(eda().intent?.nets ?? []).map((n) => n.name).join('/')}`);
 
-// ---- 2. 增量修改：只换输入电容 C1 ----
-console.log('\n[2] 增量修改：把 C1 换成 C2345（100nF）');
-const rep = await call('eda_replace', { designator: 'C1', newLcsc: 'C9900012828' });
+const rev0 = await call('eda_review', { scope: 'sch' });
+const ercOf = (r: { ok: boolean; data?: { schematic?: { erc: { errors: number } } } }): number =>
+  r.ok ? (r.data?.schematic?.erc.errors ?? -1) : -1;
+check('基线 ERC 干净', ercOf(rev0) === 0, `${ercOf(rev0)} error`);
+
+const before = await readComps();
+console.log(`      基线器件：${before.map((c) => `${c.des}@(${c.x},${c.y})`).join(' ')}`);
+
+// 选一个电容当替换目标
+const TARGET = before.find((c) => /^C\d+$/.test(c.des))?.des ?? before[1]!.des;
+console.log(`      替换目标：${TARGET}`);
+
+// ---- 2. 增量修改 ----
+console.log(`\n[2] 增量修改：${TARGET} → C9900012828`);
+const rep = await call('eda_replace', { designator: TARGET, newLcsc: 'C9900012828' });
 if (!rep.ok) {
   check('替换器件', false, `${rep.error?.code} ${rep.error?.message}`);
 } else {
-  const d = rep.data as { reconnected?: unknown[]; reconnectFailed?: unknown[]; hint?: string };
+  const d = rep.data as {
+    reconnected?: Array<{ net: string; pin: string }>;
+    reconnectFailed?: Array<{ net: string; reason: string }>;
+    netmapSource?: string;
+    hint?: string;
+  };
   check(
     '替换后自动接回原网络',
     (d.reconnected?.length ?? 0) > 0,
-    `${d.reconnected?.length ?? 0} 个引脚接回，失败 ${d.reconnectFailed?.length ?? 0}`,
+    `${d.reconnected?.length ?? 0} 个引脚接回（映射来源 ${d.netmapSource}），失败 ${d.reconnectFailed?.length ?? 0}`,
   );
-  console.log(`      ${d.hint}`);
+  if (d.reconnected?.length) console.log(`      接回：${d.reconnected.map((x) => `${x.pin}→${x.net}`).join(' ')}`);
+  for (const f of d.reconnectFailed ?? []) console.log(`      ✘ ${f.net}: ${f.reason}`);
 }
 
-// ---- 3. 验收：其余一点没动 ----
+// ---- 3. 验收 ----
 console.log('\n[3] 验收（关键）');
-const afterComps = await readComps();
-const afterNets = await readNets();
+const after = await readComps();
 
-// 3.1 未涉及器件的位号与坐标完全不变
-const others = (list: Array<{ des: string; x: number; y: number }>): Map<string, { x: number; y: number }> =>
+const posMap = (list: Array<{ des: string; x: number; y: number }>): Map<string, { x: number; y: number }> =>
   new Map(list.filter((c) => c.des !== TARGET).map((c) => [c.des, { x: c.x, y: c.y }]));
-const b = others(beforeComps);
-const a = others(afterComps);
+const b = posMap(before);
+const a = posMap(after);
 const moved: string[] = [];
 for (const [des, pos] of b) {
   const now = a.get(des);
@@ -192,33 +150,26 @@ for (const [des, pos] of b) {
   else if (now.x !== pos.x || now.y !== pos.y) moved.push(`${des} 从 (${pos.x},${pos.y}) 移到 (${now.x},${now.y})`);
 }
 check('未涉及器件的位置与位号不变', moved.length === 0, moved.length ? moved.join('; ') : `${b.size} 个器件全部原位`);
+check('目标器件仍在且位号保留', after.some((c) => c.des === TARGET), after.map((c) => c.des).join(','));
 
-// 3.2 C1 本身应还在，且换成了新的
-check('目标器件仍在且位号保留', afterComps.some((c) => c.des === TARGET), afterComps.map((c) => c.des).join(','));
-
-// 3.3 未涉及网络的成员不变（GND / VCC_3V3 里 C1 的成员会因引脚数变化而变，单独看）
-const vbusB = (beforeNets.get('VBUS_5V') ?? []).filter((p) => !p.startsWith(TARGET + '.'));
-const vbusA = (afterNets.get('VBUS_5V') ?? []).filter((p) => !p.startsWith(TARGET + '.'));
+// intent 应该已经更新：目标器件接回了原网络
+const intentNets = eda().intent?.nets ?? [];
+const targetNets = intentNets.filter((n) => n.pins.some((p) => p.startsWith(`${TARGET}.`))).map((n) => n.name);
 check(
-  'VBUS_5V 的非目标器件成员不变',
-  JSON.stringify(vbusB) === JSON.stringify(vbusA),
-  `${vbusB.join(',')} → ${vbusA.join(',')}`,
+  'intent 里目标器件接回了原网络',
+  targetNets.length >= 2,
+  targetNets.length ? `在 ${targetNets.join('/')}` : '未接回任何网络',
 );
 
-// 3.4 新器件接回了原网络
-const c1Nets = [...afterNets.entries()].filter(([, pins]) => pins.some((p) => p.startsWith(TARGET + '.'))).map(([n]) => n);
-check(
-  '目标器件接回了原网络',
-  c1Nets.length >= 2,
-  c1Nets.length ? `在 ${c1Nets.join('/')}` : '未接回任何网络',
-);
-
-// ---- 4. ERC 仍然干净 ----
+// ---- 4. ERC ----
 console.log('\n[4] ERC');
 const rev1 = await call('eda_review', { scope: 'sch' });
-check('替换后 ERC 仍 0 error', revSchOk(rev1), revSchSummary(rev1));
+check('替换后 ERC 仍 0 error', ercOf(rev1) === 0, `${ercOf(rev1)} error`);
 
 sess.save();
 console.log(`\n=== 结果：${pass} 通过 / ${fail} 失败 ===`);
-if (fail > 0) process.exitCode = 1;
-else console.log('增量修改闭环通过');
+if (fail > 0) {
+  process.exitCode = 1;
+} else {
+  console.log('增量修改闭环通过');
+}

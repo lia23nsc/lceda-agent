@@ -200,10 +200,30 @@ export async function edaRemove(
       warnings.push('没有删到导线——可能这些器件本来就没连线，或导线端点与引脚坐标有偏差');
     }
 
+    const removed = [...new Set(v.removed ?? [])];
+
+    // **同步更新 intent**：删掉的器件要从声明的网络表里摘出去，
+    // 否则后续 eda_replace / eda_check 会拿不存在的位号去重连。
+    // intent 是「Agent 自己记住画了什么」的权威记录，必须跟着变更走。
+    const prevIntent = edaState(ctx).intent;
+    if (prevIntent && prevIntent.nets.length > 0 && removed.length > 0) {
+      const gone = new Set(removed);
+      const nextNets = prevIntent.nets
+        .map((n) => ({ ...n, pins: n.pins.filter((p) => !gone.has(String(p).split('.')[0]!)) }))
+        .filter((n) => n.pins.length > 0);
+      saveEdaState(ctx, {
+        intent: {
+          ...prevIntent,
+          nets: nextNets,
+          declaredAt: new Date().toISOString(),
+        },
+      });
+    }
+
     return {
       ok: true,
       data: {
-        removedComponents: [...new Set(v.removed ?? [])],
+        removedComponents: removed,
         removedCounts: v.removedCounts ?? {},
         removedWires: v.removedWires ?? 0,
         notFound: v.notFound ?? [],
@@ -256,24 +276,46 @@ export async function edaReplace(
     // 重画整张图，位号/坐标/其他网络全可能被动到，根本不是增量修改。
     // 记下映射后只需要重连这个器件涉及的几个网络，其余部分一个字节都不动。
     const oldNetmap = new Map<string, string>(); // 引脚号 → 网络名
-    try {
-      const { extractNetlist } = await import('../lceda/extract.ts');
-      const nl = await extractNetlist({
-        sessionId: st.sessionId,
-        projectId: st.projectId ?? '',
-        schematicName: st.schematicName ?? '',
-        pageName: st.pageName ?? '',
-        pageUuid: st.pageUuid,
-        cliPath: cli,
-      });
-      for (const net of nl.nets) {
-        if (!net.name || net.name.startsWith('N$')) continue; // 自动名没意义
-        for (const pin of net.pins) {
-          if (pin.refdes === designator) oldNetmap.set(String(pin.pinNumber), net.name);
-        }
+
+    // **第一优先：从 intent（自己声明的网络表）读**。
+    //
+    // 为什么不能只靠几何：编辑器会把同组线段合并成一条 polyline 并清空 net，
+    // 实测声明 3 个网络、画了 13 段，图面只能读回 0~1 个具名网络。
+    // 也就是说「事后从图上猜网络」这条路在多网络场景下不可靠。
+    //
+    // 但 Agent 自己画的时候就把网络表记进了 session.state.design.eda.intent ——
+    // 这是**权威记录**，不受编辑器合并影响。增量修改优先用它。
+    const intentNets = edaState(ctx).intent?.nets ?? [];
+    for (const net of intentNets) {
+      if (!net.name) continue;
+      for (const ref of net.pins ?? []) {
+        const [rd, pinNo] = String(ref).split('.');
+        if (rd === designator && pinNo) oldNetmap.set(pinNo, net.name);
       }
-    } catch {
-      /* 读不到网表就退化为"不自动重连"，后面会明确告知 */
+    }
+    const netmapSource = oldNetmap.size > 0 ? 'intent' : 'geometry';
+
+    // 第二优先：几何提取（intent 没有时兜底，比如用户手工改过的图）
+    if (oldNetmap.size === 0) {
+      try {
+        const { extractNetlist } = await import('../lceda/extract.ts');
+        const nl = await extractNetlist({
+          sessionId: st.sessionId,
+          projectId: st.projectId ?? '',
+          schematicName: st.schematicName ?? '',
+          pageName: st.pageName ?? '',
+          pageUuid: st.pageUuid,
+          cliPath: cli,
+        });
+        for (const net of nl.nets) {
+          if (!net.name || net.name.startsWith('N$') || net.name.startsWith('AUTO_')) continue;
+          for (const pin of net.pins) {
+            if (pin.refdes === designator) oldNetmap.set(String(pin.pinNumber), net.name);
+          }
+        }
+      } catch {
+        /* 读不到就退化为"不自动重连"，后面会明确告知 */
+      }
     }
 
     const pos = await invoke<{ x?: number; y?: number; ok: boolean }>(st.sessionId, `
@@ -349,29 +391,28 @@ export async function edaReplace(
     const reconnected: Array<{ net: string; pin: string }> = [];
     const reconnectFailed: Array<{ net: string; reason: string }> = [];
     if (oldNetmap.size > 0) {
-      const { extractNetlist } = await import('../lceda/extract.ts');
       const { edaWiring } = await import('./eda.ts');
-      let after;
-      try {
-        after = await extractNetlist({
+
+      // 新器件实际有哪些引脚号（这个必须问编辑器，不能靠猜）
+      const { getPinGeometry } = await import('../lceda/workflow.ts');
+      const newPins = await getPinGeometry(
+        {
           sessionId: st.sessionId,
           projectId: st.projectId ?? '',
           schematicName: st.schematicName ?? '',
           pageName: st.pageName ?? '',
-          pageUuid: st.pageUuid,
           cliPath: cli,
-        });
-      } catch {
-        after = null;
-      }
-      // 新器件实际有哪些引脚号
+        },
+        (add.data as { componentId?: string })?.componentId ?? '',
+      ).catch(() => []);
       const newPinNumbers = new Set(
-        (after?.allPins ?? []).filter((x) => x.refdes === designator).map((x) => String(x.pinNumber)),
+        newPins.map((x) => String((x as { pinNumber?: string; number?: string }).pinNumber ?? (x as { number?: string }).number ?? '')),
       );
+
       // 按「旧引脚号 → 网络」构造重连请求：同一网络的引脚合并成一条
       const byNet = new Map<string, string[]>();
       for (const [pinNo, netName] of oldNetmap) {
-        if (!newPinNumbers.has(pinNo)) {
+        if (newPinNumbers.size > 0 && !newPinNumbers.has(pinNo)) {
           reconnectFailed.push({ net: netName, reason: `新器件没有 ${pinNo} 号引脚` });
           continue;
         }
@@ -379,15 +420,24 @@ export async function edaReplace(
         arr.push(`${designator}.${pinNo}`);
         byNet.set(netName, arr);
       }
-      // 每个网络要把「该器件引脚」和「该网络的其他引脚」连起来，
-      // 所以再从替换后的网表里补上其他引脚
+
+      // **其他引脚从 intent 里取**，不要再依赖几何网表。
+      // intent 是 Agent 自己画的权威记录，不受编辑器合并 polyline 影响。
+      const intentByNet = new Map<string, string[]>();
+      for (const net of intentNets) {
+        if (!net.name) continue;
+        intentByNet.set(
+          net.name,
+          (net.pins ?? []).map(String).filter((r) => !r.startsWith(`${designator}.`)),
+        );
+      }
+
       const netsToWire: Array<{ name: string; pins: string[] }> = [];
       for (const [netName, minePins] of byNet) {
-        const others = (after?.nets ?? [])
-          .find((n) => n.name === netName)
-          ?.pins.filter((p) => p.refdes !== designator)
-          .map((p) => `${p.refdes}.${p.pinNumber}`) ?? [];
+        const others = intentByNet.get(netName) ?? [];
         if (others.length === 0) {
+          // 该网络只有被换的那个器件 → 换了之后自然没有别的引脚可连，
+          // 这不是失败，只是这个网络暂时孤立
           reconnectFailed.push({ net: netName, reason: '该网络除被换器件外没有其他引脚' });
           continue;
         }
@@ -423,6 +473,8 @@ export async function edaReplace(
         reconnected,
         /** 接不回的及原因 */
         reconnectFailed,
+        /** 旧器件的网络映射是从哪读来的：intent（自己声明，可靠）或 geometry（从图面猜） */
+        netmapSource,
         hint,
       },
     };
