@@ -37,3 +37,6 @@ scripts/_*
 ui/_shots/.e2e/
 ui/_shots/.probe/
 ui/_shots/_preview_*.png
+
+# EDA session 导出目录（e2e 运行时产生）
+61a50205-*/
