@@ -67,12 +67,17 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 2. **eda_inspect({full:true})** —— 先看清现状：有哪些位号、哪些网络、各多少
 3. **只改受影响的部分**：
    - **换器件 → 必须用 eda_replace({designator:"U1", newLcsc:"C1234"})**
-     它会删旧放新并保留位号与坐标。**不要用 eda_place 放一个同名器件**——
-     eda_place 现在会拒绝重复位号（DUPLICATE_DESIGNATOR），这是故意的。
-   - 删器件 → eda_remove({designators:["U2"]})，连带删导线并释放网络名
+     它会删旧放新、保留位号与坐标，**并自动把新器件按引脚号接回原网络**。
+     看返回的 reconnected（接回了哪些）与 netmapSource（映射来自 intent 还是几何）。
+     **不要用 eda_place 放一个同名器件**——eda_place 会拒绝重复位号（DUPLICATE_DESIGNATOR），这是故意的。
+     返回 NEW_PART_NOT_FOUND 说明新料取不到，此时**没有删除任何东西**，换个 C 码重试即可。
+   - 删器件 → eda_remove({designators:["U2"]})，连带删导线、释放网络名，并同步更新 intent
    - 加器件 → eda_place 换一个**新位号**放到空位，先看 eda_inspect 的位号分布避免压件
-4. **eda_wiring 重连受影响的网络** —— 必须把这些网络的**全部成员**都列进去，
+4. **只有 eda_replace 自动重连失败时才手动 eda_wiring** —— 必须把这些网络的**全部成员**都列进去，
    不能只连新器件的引脚。只声明一个引脚会得到单引脚网络（等于没连）。
+   ⚠️ 手动 eda_wiring 会**重画该网络在本页的所有线**，可能挤动别处；能用 eda_replace 就别手动。
+   ⚠️ eda_wiring 返回的 wiringVerified 为 false 时**不要当成成功**：那是画完读回核对失败，
+      说明网络可能被编辑器合并/短路，或读取受限。用 eda_snapshot 看画面确认。
 5. **eda_check 快速核对** —— intentCheck.consistent 为 true、missing 为空、danglingNets 为空
 6. **eda_review({scope:"all"})** —— 必须跑。改版最容易出的事就是"以为保留了原有连接、其实断了"，
    ERC 会把这类问题全部列出来。mustFix 不为空就改到为空
