@@ -17,6 +17,7 @@
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import type { Diagnostic } from '../lib/eprj3/validate.ts';
 import { runErc, ercSummary } from '../kernel/checker/erc.ts';
+import { analyzeReview, nextRounds, type ReviewAnalysis } from '../kernel/checker/review-analysis.ts';
 import { runDrcOnGeometry, DEFAULT_DRC, type DrcRules } from '../kernel/checker/drc.ts';
 import { runDfm, loadDfmTable, contextFromGeometry } from '../kernel/checker/dfm.ts';
 import { extractNetlist, extractPcbGeometry } from '../lceda/extract.ts';
@@ -321,17 +322,44 @@ export async function edaReview(
       );
     }
 
+    // ---- 归组分析 + 跨轮次对比 ----
+    // 把平铺的 mustFix 变成「按类分组 + 哪些是修了没修好的」，
+    // 否则 Agent 只能逐条修，看不出主要矛盾、也意识不到自己在原地打转。
+    // 注意别和模块级函数 edaState() 重名——同名的 const 在函数后段声明会造成 TDZ，
+    // 让前面第 107 行的 edaState(ctx) 调用直接报 "Cannot access before initialization"。
+    const edaRec = (ctx.session.state.design as { eda?: Record<string, unknown> } | null)?.eda;
+    const prevCodes = (edaRec?.reviewCodes as string[] | undefined) ?? [];
+    const prevRounds = (edaRec?.reviewRounds as Record<string, number> | undefined) ?? {};
+    const analysis = analyzeReview(mustFix, prevCodes, prevRounds);
+    // 写回，供下一轮对比
+    if (edaRec) {
+      edaRec.reviewCodes = analysis.groups.map((g) => g.code);
+      edaRec.reviewRounds = nextRounds(analysis, prevRounds);
+    } else if (ctx.session.state.design) {
+      (ctx.session.state.design as { eda?: Record<string, unknown> }).eda = {
+        reviewCodes: analysis.groups.map((g) => g.code),
+        reviewRounds: nextRounds(analysis, prevRounds),
+      };
+    }
+    try {
+      ctx.session.save();
+    } catch {
+      /* 存不下不影响本次审查结果 */
+    }
+
     return {
       ok: true,
       data: {
         ...result,
+        analysis,
         hint:
           mustFix.length > 0
-            ? `有 ${mustFix.length} 项必须修：按 mustFix 逐条改，改完再跑 eda_review`
+            ? analysis.advice +
+              '。修完再跑 eda_review 复核；**如果某一类连续几轮都还在，说明修法错了，换方向而不是重复**'
             : blocked.length > 0
               ? `可修项已清零；有 ${blocked.length} 项环境限制（blocked）修不了，如实告知用户，不要重画`
               : '审查通过，可以继续下一步',
-      } satisfies ReviewResult & { hint: string },
+      } satisfies ReviewResult & { hint: string; analysis: ReviewAnalysis },
     };
   } catch (err) {
     return {
