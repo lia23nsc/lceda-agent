@@ -173,18 +173,48 @@ export function routeOnGrid(input: RouterInput): RouterResult {
   }
 
   // ---- 起点终点吸附 ----
-  const snap = (p: Pt, allowBlocked: boolean): { i: number; j: number } | null => {
+  const snap = (p: Pt, allowBlocked: boolean, ownNet?: string): { i: number; j: number } | null => {
     const ci = Math.round((p.x - bounds.minX) / step - 0.5);
     const cj = Math.round((p.y - bounds.minY) / step - 0.5);
     const clampI = (v: number): number => Math.max(0, Math.min(cols - 1, v));
     const clampJ = (v: number): number => Math.max(0, Math.min(rows - 1, v));
     const base = { i: clampI(ci), j: clampJ(cj) };
-    if (blocked[idx(base.i, base.j)] === 0) return base;
+
+    const centerOf = (i: number, j: number): Pt => ({
+      x: bounds.minX + (i + 0.5) * step,
+      y: bounds.minY + (j + 0.5) * step,
+    });
+
+    /**
+     * **扇出（fanout）判定**：从焊盘中心连到候选格，这条线段能不能干净地出去？
+     *
+     * 这是 Type-C 这类细间距封装的核心问题：引脚间距 20mil，
+     * 相邻焊盘把引脚围得很紧。如果只挑「最近的空格」，
+     * 很可能挑到一个在**别的焊盘另一侧**的格——路径一出发就横穿邻居焊盘，
+     * 后面 A* 再怎么绕都白搭。实测 CC1 就是这样压过 5 个邻居焊盘的。
+     *
+     * 所以：候选格除了要「不被挡」，还必须满足「焊盘中心 → 该格」不穿过异网焊盘。
+     */
+    const fanoutOk = (i: number, j: number): boolean => {
+      // 没给 pads 时退化为原行为（保持向后兼容）
+      if (!input.pads || input.pads.length === 0) return true;
+      if (ownNet === undefined) return true;
+      const c = centerOf(i, j);
+      for (const pad of input.pads) {
+        if (pad.net && pad.net === ownNet) continue; // 自己的焊盘，正常
+        if (segIntersectsRect(p.x, p.y, c.x, c.y, pad.x, pad.y, pad.w / 2 + halfW, pad.h / 2 + halfW)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    if (blocked[idx(base.i, base.j)] === 0 && fanoutOk(base.i, base.j)) return base;
 
     // 吸附点落在障碍里（焊盘被别的网络压住、或半格偏移进了障碍带）：
-    // **先向外找最近的空格**，这样 A* 能从真正的空旷处起步。
+    // **先向外找最近的、且扇出干净的空格**。
     // 直接返回障碍格会导致「一步都走不出去」的死锁。
-    for (let rad = 1; rad <= 12; rad++) {
+    for (let rad = 1; rad <= 16; rad++) {
       let best: { i: number; j: number } | null = null;
       let bestD = Infinity;
       for (let dj = -rad; dj <= rad; dj++) {
@@ -193,6 +223,7 @@ export function routeOnGrid(input: RouterInput): RouterResult {
           const i = clampI(base.i + di);
           const j = clampJ(base.j + dj);
           if (blocked[idx(i, j)] !== 0) continue;
+          if (!fanoutOk(i, j)) continue; // **扇出必须干净**，否则这一圈跳过
           const d = Math.hypot(i - base.i, j - base.j);
           if (d < bestD) {
             bestD = d;
@@ -205,8 +236,8 @@ export function routeOnGrid(input: RouterInput): RouterResult {
     return allowBlocked ? base : null;
   };
 
-  const s0 = snap(input.start, true);
-  const e0 = snap(input.end, true);
+  const s0 = snap(input.start, true, input.net);
+  const e0 = snap(input.end, true, input.net);
   if (!s0 || !e0) return { path: null, visited: 0, ms: Date.now() - t0 };
 
   // ---- A* ----

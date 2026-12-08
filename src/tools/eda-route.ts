@@ -307,12 +307,14 @@ export async function edaPcbRoute(
       x2: number,
       y2: number,
       onLayer = layer,
+      /** 线宽。细间距封装会用更细的线重试，所以要能覆盖默认值 */
+      wOverride?: number,
     ): Promise<boolean> => {
       if (Math.abs(x2 - x1) < 0.01 && Math.abs(y2 - y1) < 0.01) return true;
       const r = await invoke<{ ok: boolean }>(sessionId, `
         try {
           await eda.pcb_PrimitiveLine.create(${JSON.stringify(net)}, ${onLayer},
-            ${x1}, ${y1}, ${x2}, ${y2}, ${width});
+            ${x1}, ${y1}, ${x2}, ${y2}, ${wOverride ?? width});
           return { ok: true };
         } catch (e) { return { ok: false }; }
       `, { cliPath: cli, timeoutMs: 60_000 });
@@ -520,14 +522,60 @@ export async function edaPcbRoute(
           width,
           maxNodes: 120_000,
         });
-        if (res.path && res.path.length >= 2) {
+        // **细间距自适应：布不通就换更细的线再试。**
+        //
+        // Type-C 这类封装的焊盘间隙只有 ~7.9mil（0.5mm pitch、0.3mm 焊盘）。
+        // 默认 10mil 线宽 + 8mil 间距要求 18mil 的通道 —— 物理上放不下，
+        // 硬布只会擦着邻焊盘走，产出短路。
+        // 真实做法就是降线宽：6mil 线 + 6mil 间距，7.9 > 6 勉强能出去。
+        let usable = res;
+        let usedWidth = width;
+        if (!res.path) {
+          // **只试一档细线。**
+          // 试两档（7mil、6mil）能把 PAD_TRACE 压到 0，但每条失败线都要跑两次 A*，
+          // 实测整轮从 20s 涨到 91s，已经逼近 invoke 的 90s 超时线。
+          // 只试 6mil（嘉立创标准工艺下限 5mil，6mil 留余量）——收益大头在这一档。
+          for (const thin of [Math.max(6, width - 4)].filter((w) => w < width)) {
+            const retry = routeOnGrid({
+              start: { x: rl.x1, y: rl.y1 },
+              end: { x: rl.x2, y: rl.y2 },
+              net,
+              traces: geom.lines.filter((l) => l.layer === activeLayer).map((l) => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, net: l.net })),
+              pads: geom.pads
+                .filter((pd) => pd.layer === activeLayer || dualLayer === false)
+                .map((pd) => ({ x: pd.x, y: pd.y, w: pd.hw * 2, h: pd.hh * 2, net: pd.net })),
+              bounds,
+              // **网格保持原步长。**
+              // 试过细化到 5/6mil 来满足「6mil 线 + 5.9mil 间距 → 中心距 11.9mil」，
+              // 理论上更对，但实测代价不可接受：单次布线 20s → 74s，
+              // 而且会因为格数爆掉 maxNodes 直接返回空（ratlinesAfter 变成 undefined）。
+              // 所以这里只降线宽/间距，网格不动 —— 代价是可能剩几处 SPACING 擦边，
+              // 交给 review 如实报出来，比「跑 74 秒还拿不到结果」强。
+              step: gridStep,
+              clearance: Math.min(clearanceMil, thin),
+              width: thin,
+              // **节点上限要给小。**
+              // 细线重试是「10mil 已经布不通了」之后的兜底，能通的话路径通常很短；
+              // 给 12 万节点会让它在大范围里穷搜，实测整轮耗时冲到 117s（超过 invoke 90s 超时）。
+              // 3 万节点：够走一条短扇出，布不通就快速失败，交给 review 如实报告。
+              maxNodes: 30_000,
+            });
+            if (retry.path && retry.path.length >= 2) {
+              usable = retry;
+              usedWidth = thin;
+              break;
+            }
+          }
+        }
+
+        if (usable.path && usable.path.length >= 2) {
           let ok = true;
-          for (let i = 0; i + 1 < res.path.length; i++) {
-            const a = res.path[i]!;
-            const b = res.path[i + 1]!;
+          for (let i = 0; i + 1 < usable.path.length; i++) {
+            const a = usable.path[i]!;
+            const b = usable.path[i + 1]!;
             // drawSeg 内部已把成功的线段并入 geom.lines（供后续飞线避让），
             // 这里不要重复 push，否则同一段会被算两次障碍。
-            if (!(await drawSeg(net, a.x, a.y, b.x, b.y, activeLayer))) ok = false;
+            if (!(await drawSeg(net, a.x, a.y, b.x, b.y, activeLayer, usedWidth))) ok = false;
           }
           if (!ok) { failed++; }
           else if (isFallbackRound) {
