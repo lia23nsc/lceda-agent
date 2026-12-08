@@ -80,7 +80,16 @@ const wire = await call('eda_wiring', {
     { name: 'GND', pins: [`${u!.des}.2`, `${c1!.des}.2`, `${c2!.des}.2`] },
   ],
 });
-check('连线', wire.ok && wire.data.wires > 0, wire.ok ? `${wire.data.wires} 段 / ${wire.data.nets.length} 网络` : String(wire.error?.code));
+// 幂等短路（网络表没变、一个图元都不碰）也算通过——
+// 它表达的是「本来就是对的」，不是「什么都没做所以失败」。
+const wireOk = wire.ok && (wire.data.wires > 0 || wire.data.unchanged === true);
+check(
+  '连线',
+  wireOk,
+  wire.ok
+    ? `${wire.data.unchanged ? '幂等短路（已有连接有效）' : `${wire.data.wires} 段`} / ${wire.data.nets.length} 网络`
+    : String(wire.error?.code),
+);
 if (wire.ok) {
   console.log(`      网络: ${wire.data.nets.join(', ')}`);
   console.log(`      电源符号: ${wire.data.powerSymbols ?? 0} 个`);

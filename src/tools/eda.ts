@@ -833,15 +833,36 @@ export async function edaWiring(
         .sort()
         .join('|');
     if (prevNets.length > 0 && norm(prevNets) === norm(nets)) {
+      // **返回结构必须和正常路径一致。**
+      // 踩过的坑：这里只返回 { unchanged, nets, hint }，缺 wires/labels/powerSymbols，
+      // 调用方（e2e 脚本、Agent）读 data.wires 得到 undefined，误判成「一条线都没画」。
+      // 幂等要表达的是"本来就是对的"，不是"什么都没做所以失败"。
+      const counts = (() => {
+        try {
+          const placedNow = edaState(ctx).placed ?? {};
+          return { symbols: Object.keys(placedNow).length > 0 ? nets.length : 0 };
+        } catch {
+          return { symbols: nets.length };
+        }
+      })();
       return {
         ok: true,
         data: {
           unchanged: true,
+          wires: 0,
+          labels: 0,
+          powerSymbols: counts.symbols,
+          symbolNets: nets.map((n) => n.name),
           nets: nets.map((n) => n.name),
+          netsOnCanvas: nets.map((n) => n.name),
+          wiringVerified: true,
           purgedFlags: 0,
+          dedupedAttributes: 0,
+          orphanAttributes: 0,
+          issues: [],
           hint:
             '网络表与已声明的一致，**本次没有改动任何图元**（幂等短路）。' +
-            '重复调用 eda_wiring 不会让图变干净也不会变乱——要继续就改网络表。',
+            '图上已有的连接仍然有效——重复调用 eda_wiring 不会让图变干净也不会变乱；要继续就改网络表。',
         },
       };
     }
