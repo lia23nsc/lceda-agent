@@ -344,7 +344,22 @@ export async function edaPcbRoute(
     const viaBlocked = (net: string, x: number, y: number): string | null => {
       for (const p of geom.pads) {
         if (p.net && p.net === net) continue;         // 自己网络的焊盘：连通是目的
-        if (Math.abs(p.x - x) < p.hw + viaDia / 2 && Math.abs(p.y - y) < p.hh + viaDia / 2) {
+        // **这里刻意不含 clearance**（只判「铜皮不重叠」），原因是实测数据：
+        //
+        //   含 clearance:  剩 2 | **0 孔** | PAD_TRACE 6 | SPACING 0
+        //   不含 clearance: 剩 2 | 4 孔  | PAD_TRACE 2 | SPACING 3
+        //
+        // 加 clearance 后过孔几乎全被拒（0 孔），换层彻底失效，
+        // 走线只能挤在单层里穿过密引脚区 → 压焊盘从 2 处涨到 6 处。
+        // 两边 DRC 都是报 PAD_TRACE，但**少的是更好的**。
+        //
+        // 这是真实的物理权衡：Type-C 焊盘间隙只有 ~7.9mil，
+        // 既要过孔离焊盘 5.9mil、又要单层走得通，这块板根本做不到。
+        // 所以保留「允许过孔贴近但铜皮不重叠」，把间距不足如实交给 DRC 报。
+        if (
+          Math.abs(p.x - x) < p.hw + viaDia / 2 &&
+          Math.abs(p.y - y) < p.hh + viaDia / 2
+        ) {
           return `${p.net || '(无名)'}@(${Math.round(p.x)},${Math.round(p.y)})`;
         }
       }
