@@ -35,6 +35,43 @@ function edaState(ctx: ToolContext): EdaState {
   return d.eda ?? {};
 }
 
+/**
+ * 解析 Protel2 格式网表，得到「网络名 → [位号.引脚]」。
+ *
+ * 格式（官方 sch_ManufactureData.getNetlistFile 的输出）：
+ *   PROTEL NETLIST 2.0
+ *   [
+ *   DESIGNATOR
+ *   K1
+ *   ...器件属性...
+ *   ]
+ *   (
+ *   VIN
+ *   K1-1 KTM1301SB-ST3-1 Input
+ *   C1-1 CC0603KRX7R9BB104-1 Passive
+ *   )
+ *
+ * 每行取「位号-引脚号」，位号是编辑器认的（不是模型猜的 U1/K1 之别）。
+ */
+export function parseProtelNetlist(text: string): Array<{ name: string; pins: string[] }> {
+  const nets: Array<{ name: string; pins: string[] }> = [];
+  // 按 "( " 开头切块
+  const blocks = text.split(/\(\s*\r?\n/);
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (lines.length < 2) continue;
+    const name = lines[0].replace(/\)$/, "").trim();
+    if (!name || /^PROTEL|^DESIGNATOR|^\[/.test(name)) continue;
+    const pins: string[] = [];
+    for (const ln of lines.slice(1)) {
+      const m = ln.match(/^([A-Za-z0-9_]+)-(\S+)/);
+      if (m) pins.push(m[1] + '.' + m[2]);
+    }
+    if (pins.length > 0) nets.push({ name, pins });
+  }
+  return nets;
+}
+
 function cliPath(): string {
   const found = locateCli();
   if (!found.path) throw new Error(found.error ?? '找不到嘉立创EDA CLI');
@@ -53,6 +90,8 @@ export type PcbActionResult = {
   outlineCount: number;
   /** 按原理图网表修正了多少个焊盘网络 */
   netFixed?: number;
+  /** official=用编辑器网表修正（权威）/ intent=用我们声明的网表 */
+  netSource?: string;
   /** 本次清掉的旧走线段数 */
   removedTraces?: number;
   /** PCB 上实际存在的网络名 */
@@ -84,6 +123,43 @@ export async function edaPcbSync(
     const t0 = Date.now();
     // 默认清掉旧走线：不清会不断叠加（实测三轮 DRC 违规 83→133→198）
     const resetTraces = input.resetTraces !== false;
+
+    // ---- 先读官方网表（必须在切到 PCB 之前，因为 getNetlistFile 要原理图激活）----
+    // 解析放 Node 侧：正则放进模板字符串会被转义破坏（实测报过
+    // "Invalid regular expression: missing /" 和 "Unexpected token '?'"）。
+    const officialNets = await (async (): Promise<Array<{ name: string; pins: string[] }>> => {
+      try {
+        const nr = await invoke<{ nets?: Array<{ name: string; pins: string[] }>; err?: string }>(
+          st.sessionId,
+          `const wantSch = ${JSON.stringify(input.schematicUuid ?? '')} || ${JSON.stringify(st.schematicUuid ?? '')};
+           const p = await eda.dmt_Project.getCurrentProjectInfo();
+           let t = null;
+           for (const d of (p.data || [])) {
+             const s = d.schematic;
+             if (!s) continue;
+             if (!wantSch || s.uuid === wantSch || s.name === ${JSON.stringify(st.schematicName ?? '')}) { t = s; break; }
+           }
+           if (!t) return { err: 'not found' };
+           const page = (t.page || [])[0];
+           if (!page) return { err: 'no page' };
+           await eda.dmt_EditorControl.openDocument(page.uuid);
+           await eda.dmt_EditorControl.waitForDocumentReady(page.uuid, 20000);
+           try { await eda.sch_Document.waitForAllDocsConsistent(); } catch (e) {}
+           const f = await eda.sch_ManufactureData.getNetlistFile('syncnl', 'Protel2');
+           const txt = await f.text();
+           return { nets: [], raw: String(txt) };`,
+          { cliPath: cli, timeoutMs: 90_000 },
+        );
+        const raw = (nr.value as { raw?: string } | undefined)?.raw ?? '';
+        return parseProtelNetlist(raw);
+      } catch {
+        return [];
+      }
+    })();
+    const intentNets = ((ctx.session.state.design as { eda?: { intent?: { nets: Array<{ name: string; pins: string[] }> } } } | null)
+      ?.eda?.intent?.nets ?? []).map((n) => ({ name: n.name, pins: n.pins ?? [] }));
+    const effectiveNets = officialNets.length > 0 ? officialNets : intentNets;
+    const effectiveNetSource = officialNets.length > 0 ? 'official' : intentNets.length > 0 ? 'intent' : 'none';
 
     const r = await invoke<{
       ok: boolean;
@@ -145,23 +221,27 @@ export async function edaPcbSync(
 
       await new Promise(r => setTimeout(r, 1200));
 
-      // ---- 按原理图网表修正焊盘网络 ----
+      // ---- 按网表修正焊盘网络 ----
       // importChanges 实测不可靠：3 个网络（VBUS_5V/VCC_3V3/GND）导入后，
       // PCB 上 9 个焊盘**全部**变成 GND，于是 autoRouting 无事可做（0 段走线）。
-      // 这里按「位号.引脚号 → 网络名」的映射把网络直接刷到焊盘上。
+      //
+      // **优先用官方网表**（sch_ManufactureData.getNetlistFile），而不是我们自己的 intent。
+      // 原因：intent 里的位号是模型写下的（如 'U1.1'），而编辑器自动分配的实际位号
+      // 可能是 'K1'（LDO 按 refdes 前缀规则拿到 K）。两者不一致时，
+      // 按 intent 匹配会**静默跳过**一半焊盘 —— 实测 7 个焊盘只有 4 个拿到网络，
+      // 而官方 DRC 说 passed（单焊盘网络不产生飞线，它查不出来）。
+      //
+      // 网表在 Node 侧单独读好再注入：那段解析含多个正则，
+      // 放进模板字符串会被转义破坏（实测报过 "Invalid regular expression" 和
+      // "Unexpected token '?'" 两种，外层都只看到「同步失败」，极难定位）。
       let netFixed = 0;
-      const declaredNets = ${JSON.stringify(
-        (() => {
-          const it = (ctx.session.state.design as { eda?: { intent?: { nets: Array<{ name: string; pins: string[] }> } } } | null)
-            ?.eda?.intent;
-          return (it?.nets ?? []).map((n) => ({ name: n.name, pins: n.pins ?? [] }));
-        })(),
-      )};
+      const netSource = ${JSON.stringify(effectiveNetSource)};
+      const declaredNets = ${JSON.stringify(effectiveNets)};
+
       if (declaredNets.length > 0) {
         const pinToNet = new Map();
         for (const n of declaredNets) {
           for (const ref of n.pins) {
-            // ref 是 "U1.1" 形式，直接做键
             pinToNet.set(String(ref).toUpperCase(), n.name);
           }
         }
@@ -207,11 +287,12 @@ export async function edaPcbSync(
         pcbUuid: board.pcb.uuid,
         before, after: comps.length,
         designators: comps.map(c => c.designator || '').filter(Boolean).slice(0, 20),
-        outlineCount, imported, netFixed, pcbNets, removedTraces,
+        outlineCount, imported, netFixed, netSource, pcbNets, removedTraces,
       };
     `, { cliPath: cli, timeoutMs: 180_000 });
 
     const v = r.value;
+    if (!r.ok) console.error('[sync] invoke 失败:', JSON.stringify(r.error).slice(0, 500));
     if (!r.ok || !v?.ok) {
       return {
         ok: false,
@@ -238,6 +319,8 @@ export async function edaPcbSync(
         designators: v.designators ?? [],
         outlineCount: v.outlineCount ?? 0,
         netFixed: v.netFixed ?? 0,
+        /** 焊盘网络的来源：official=编辑器网表（权威）/ intent=我们声明的 */
+        netSource: v.netSource ?? 'none',
         ...(v.removedTraces ? { removedTraces: v.removedTraces } : {}),
         pcbNets: v.pcbNets ?? [],
         ms: Date.now() - t0,
