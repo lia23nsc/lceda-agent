@@ -24,6 +24,7 @@ import { extractNetlist, extractPcbGeometry } from '../lceda/extract.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
 import type { LcedaContext } from '../lceda/workflow.ts';
 import { PCB_PICK_JS, PCB_PICK_RETURN_JS } from '../lceda/pcb-resolve.ts';
+import { mapViolationCode, describeViolation, fixHintForCode } from '../lceda/official-drc.ts';
 
 type EdaState = {
   sessionId?: string;
@@ -74,7 +75,14 @@ export type ReviewResult = {
     traces: number;
     hasOutline: boolean;
     outlineSegments: number;
-    drc: { errors: number; warnings: number; issues: Array<{ code: string; severity: string; message: string; fixHint?: string }> };
+    drc: {
+      /** official=编辑器板规 DRC（权威）/ local=自研兜底 */
+      source?: 'official' | 'local';
+      errors: number;
+      warnings?: number;
+      issues: Array<{ code: string; severity: string; message: string; fixHint?: string }>;
+      note?: string;
+    };
     /** 板框缺失时 DRC 的板边检查会被跳过——必须如实说明 */
     skipped: string[];
   };
@@ -191,8 +199,86 @@ export async function edaReview(
       } else {
         const ex = await extractPcbGeometry(c, pcbUuid);
         const rules: Partial<DrcRules> = {};
-        const drc = runDrcOnGeometry(ex.geometry, rules);
-        const drcErrs = blocking(drc.diagnostics);
+
+        // ---- DRC：**官方优先，自研兜底** ----
+        //
+        // 编辑器里的 `pcb_Drc` 用的就是板子自己的设计规则（JLCPCB 工艺规则集），
+        // 是唯一权威。我们自研那套判据是硬编码的，反复出现
+        // 「router 说过了、DRC 说不过」，修了好多轮判据对齐都只是补特例。
+        //
+        // 官方不可用时（文档没激活、API 报错）再退回自研，保证 review 永远有结论。
+        const official = await invoke<{
+          ok: boolean;
+          state?: string;
+          totalCount?: number;
+          failedItems?: number;
+          violations?: Array<Record<string, unknown>>;
+          groups?: Array<{ name: string; count: number }>;
+          err?: string;
+        }>(c.sessionId, `
+          ${PCB_PICK_JS}
+          if (!pickedBoard || !pickedBoard.pcb) return { ok: false, err: '没有可用的 PCB' };
+          const pu = String(pickedBoard.pcb.uuid);
+          await eda.dmt_EditorControl.openDocument(pu);
+          const ready = await eda.dmt_EditorControl.waitForDocumentReady(pu, 20000);
+          if (!ready) return { ok: false, err: 'PCB 文档未就绪' };
+          try {
+            await eda.pcb_Document.save();
+            const passed = await eda.pcb_Drc.check(true, false, false);
+            if (passed === true) return { ok: true, state: 'passed', totalCount: 0, violations: [] };
+            const d = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+            return {
+              ok: true,
+              state: d && d.state ? d.state : 'failed',
+              totalCount: d && typeof d.totalCount === 'number' ? d.totalCount : -1,
+              failedItems: d && typeof d.failedItems === 'number' ? d.failedItems : 0,
+              violations: (d && d.violations) || [],
+              groups: (d && d.groups) || [],
+            };
+          } catch (e) {
+            return { ok: false, err: String(e && e.message ? e.message : e).slice(0, 200) };
+          }
+        `, { cliPath: cli.path, timeoutMs: 120_000 });
+
+        // 统一成 (code, message, fixHint) 三元组，供 mustFix 使用
+        const pcbFindings: Array<{ code: string; message: string; fixHint?: string }> = [];
+        let drcSource: 'official' | 'local' = 'official';
+        let officialNote = '';
+
+        if (official.ok && official.value?.ok) {
+          const ov = official.value;
+          const seen = new Map<string, number>();
+          for (const raw of ov.violations ?? []) {
+            const v = raw as Parameters<typeof mapViolationCode>[0];
+            const code = mapViolationCode(v);
+            seen.set(code, (seen.get(code) ?? 0) + 1);
+            if (pcbFindings.length < 40) {
+              pcbFindings.push({ code, message: describeViolation(v), fixHint: fixHintForCode(code) });
+            }
+          }
+          const total = typeof ov.totalCount === 'number' && ov.totalCount >= 0 ? ov.totalCount : (ov.violations?.length ?? 0);
+          if (ov.failedItems && ov.failedItems > 0) {
+            officialNote = `官方 DRC 有 ${ov.failedItems} 条规则未能执行完（结果可能不完整）`;
+            notes.push(officialNote);
+          }
+          if (ov.state === 'passed' || total === 0) {
+            officialNote = '官方 DRC 通过';
+          }
+        } else {
+          // 兜底：自研 DRC
+          drcSource = 'local';
+          officialNote = `官方 DRC 不可用（${official.value?.err ?? official.error?.message ?? '未知'}），已退回自研检查——结论可能和编辑器 DRC 面板不一致`;
+          notes.push(officialNote);
+          const drc = runDrcOnGeometry(ex.geometry, rules);
+          for (const d of blocking(drc.diagnostics).slice(0, 40)) {
+            pcbFindings.push({ code: d.code, message: d.message, ...(d.fixHint ? { fixHint: d.fixHint } : {}) });
+          }
+        }
+
+        const drcErrors = pcbFindings.length;
+        for (const f of pcbFindings) {
+          mustFix.push({ area: 'pcb', code: f.code, message: f.message, ...(f.fixHint ? { fixHint: f.fixHint } : {}) });
+        }
 
         const skipped: string[] = [];
         if (!ex.geometry.board) skipped.push('板边间距（没有板框）');
@@ -256,26 +342,21 @@ export async function edaReview(
           outlineSegments: ex.outlineSegments,
           ...(unrouted.length ? { unroutedNets: unrouted } : {}),
           drc: {
-            errors: drcErrs.length,
-            warnings: drc.diagnostics.filter((d) => d.severity === 'warning').length,
-            issues: drc.diagnostics.slice(0, 20).map((d) => ({
-              code: d.code,
-              severity: d.severity,
-              message: d.message,
-              ...(d.fixHint ? { fixHint: d.fixHint } : {}),
+            /** 检查来源：official=编辑器里的板规 DRC（权威）/ local=自研兜底 */
+            source: drcSource,
+            errors: drcErrors,
+            issues: pcbFindings.slice(0, 20).map((f) => ({
+              code: f.code,
+              severity: 'error' as const,
+              message: f.message,
+              ...(f.fixHint ? { fixHint: f.fixHint } : {}),
             })),
+            ...(officialNote ? { note: officialNote } : {}),
           },
           skipped,
         };
 
-        for (const d of drcErrs.slice(0, 10)) {
-          mustFix.push({
-            area: 'pcb',
-            code: d.code,
-            message: d.message,
-            ...(d.fixHint ? { fixHint: d.fixHint } : {}),
-          });
-        }
+        // （mustFix 已在上面统一加过，这里不再重复）
 
         if (!ex.geometry.board) {
           blocked.push({
