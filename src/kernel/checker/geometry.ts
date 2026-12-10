@@ -234,9 +234,84 @@ export function pointSegmentDistance(
 }
 
 /** 焊盘到线段的最短距离（减去线宽与焊盘半径） */
+/**
+ * 走线到焊盘的最小间距（边到边，mil）。
+ *
+ * **RECT 焊盘用「矩形 vs 线段」精确算法，不用外接圆。**
+ *
+ * 之前是 `点(焊盘中心)到线段距离 − padRadius − 线半宽`，而 padRadius 取**外接圆**半径。
+ * Type-C 这类细长焊盘（约 12×79mil）外接圆半径 40mil、实际半宽只有 6mil，
+ * 于是中心 40mil 内的任何走线都被算成「间距 0」——实测一块用官方引擎
+ * 6mil 规则布好的板，被报 7 处 DRC_PAD_TRACE 间距 0.000mm，
+ * 逐个核对：要么线根本不在焊盘附近，要么是同网络走线接到自己焊盘上（正常连接）。
+ *
+ * 算法：把线段按半宽膨胀成「胶囊」，求它与焊盘 AABB 的最近距离。
+ *   1. 线段与矩形相交 → 0
+ *   2. 否则取「矩形四条边 到 线段」的最小值（线段-线段距离），再减去线半宽
+ * 两个端点落在矩形内的情形被第 1 步覆盖。
+ */
 export function padLineDistance(p: GeomPad, l: GeomLine): number {
-  const d = pointSegmentDistance(p.x, p.y, l.x1, l.y1, l.x2, l.y2);
-  return Math.max(0, d - padRadius(p) - l.width / 2);
+  const isRect = p.shape !== 'ELLIPSE';
+  if (!isRect) {
+    const d = pointSegmentDistance(p.x, p.y, l.x1, l.y1, l.x2, l.y2);
+    return Math.max(0, d - padRadius(p) - l.width / 2);
+  }
+  const hw = p.w / 2;
+  const hh = p.h / 2;
+  const minX = p.x - hw, maxX = p.x + hw;
+  const minY = p.y - hh, maxY = p.y + hh;
+  // 1) 线段穿过矩形（含端点在内）→ 间距 0
+  if (segIntersectsRect(l.x1, l.y1, l.x2, l.y2, minX, minY, maxX, maxY)) return 0;
+  // 2) 矩形四边 与 线段 的最小距离
+  const corners: Array<[number, number, number, number]> = [
+    [minX, minY, maxX, minY],
+    [maxX, minY, maxX, maxY],
+    [maxX, maxY, minX, maxY],
+    [minX, maxY, minX, minY],
+  ];
+  let best = Infinity;
+  for (const [ax, ay, bx, by] of corners) {
+    best = Math.min(best, segSegDistance(ax, ay, bx, by, l.x1, l.y1, l.x2, l.y2));
+  }
+  return Math.max(0, best - l.width / 2);
+}
+
+/** 线段是否与轴对齐矩形相交（Liang–Barsky） */
+function segIntersectsRect(
+  x1: number, y1: number, x2: number, y2: number,
+  minX: number, minY: number, maxX: number, maxY: number,
+): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let t0 = 0;
+  let t1 = 1;
+  const clip = (pp: number, q: number): boolean => {
+    if (Math.abs(pp) < 1e-12) return q >= 0;
+    const r = q / pp;
+    if (pp < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return clip(-dx, x1 - minX) && clip(dx, maxX - x1) && clip(-dy, y1 - minY) && clip(dy, maxY - y1) && t0 <= t1;
+}
+
+/** 两条线段的最短距离（相交则为 0） */
+function segSegDistance(
+  ax1: number, ay1: number, ax2: number, ay2: number,
+  bx1: number, by1: number, bx2: number, by2: number,
+): number {
+  if (segmentsIntersect(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)) return 0;
+  return Math.min(
+    pointSegmentDistance(ax1, ay1, bx1, by1, bx2, by2),
+    pointSegmentDistance(ax2, ay2, bx1, by1, bx2, by2),
+    pointSegmentDistance(bx1, by1, ax1, ay1, ax2, ay2),
+    pointSegmentDistance(bx2, by2, ax1, ay1, ax2, ay2),
+  );
 }
 
 /** 线段到线段的最短距离（保守：取四个端点到对方线段的最小值） */

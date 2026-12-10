@@ -64,6 +64,12 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
    - **eda_pcb_outline({width, height})** → 画板框（**必须先有板框**，否则 Gerber 缺外形层）
      顺序很重要：**先 outline 再 layout**。cluster 布局会自动把板框撑到够大，
      若在 layout 之后再调 outline，会把它撑开的尺寸改回去，器件立刻跑出框外
+   - **review 报 DRC_BOARD_EDGE（焊盘超出板框）时**：说明器件跑到框外了。
+     正确解法是**把板框画大一点**（eda_pcb_outline 传比现在更大的 width/height），
+     或者 eda_pcb_layout({engine:"cluster", gap: 更小}) 让器件排得更紧凑。
+     **绝不要在 outline 和 layout 之间来回调**——outline 会重置 layout 撑开的尺寸，
+     layout 又会把器件摆到新框外，实测这样来回 3 轮还是同样 3 条报错，白烧步数。
+     同一个 DRC_BOARD_EDGE **出现两次还没消，就换上面另一种解法**，别重复刚才那步。
    - **\`eda_pcb_route({engine:"official", skipNets:["GND"]})}\`** → 只布信号网络，GND 交给铺铜
      官方极速引擎比自研快一个量级（实测同板 7s vs 28s）且布通率更高，**默认用它**。
      密引脚板（Type-C、0.5mm pitch 的 IC）加 \`rulesPreset:"fine"\`（6/6mil 细线），
