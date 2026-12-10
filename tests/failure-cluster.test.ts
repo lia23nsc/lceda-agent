@@ -129,45 +129,62 @@ test('renderClusters 带上醒目的标题', () => {
 
 test('集成：同码失败 3 次后，回调能看到 repeatedFailure', async () => {
   const { AgentLoop } = await import('../src/agent/loop.ts');
-  const { createRegistry } = await import('../src/tools/index.ts');
+  const { ToolRegistry } = await import('../src/agent/session.ts');
   const { Session } = await import('../src/agent/session.ts');
   type Resp = { content: string; toolCalls: Array<{ id: string; name: string; input: unknown }> };
 
-  const sess = Session.openOrCreate(`test-cluster-${Date.now()}`);
-  // 三次「只声明一个 GND 引脚」的 wiring（参数各不相同，避开原样重试拦截），
-  // 都会撞 WIRING_WOULD_BREAK_NET
-  const script = [
-    { name: 'eda_project', input: { fresh: true, boardName: 'T' } },
-    { name: 'eda_place', input: { lcsc: 'C9900095793', x: 200, y: 500 } },
-    { name: 'eda_place', input: { lcsc: 'C9900014224', x: 400, y: 500 } },
-    { name: 'eda_place', input: { lcsc: 'C9900012828', x: 600, y: 500 } },
-    {
-      name: 'eda_wiring',
-      input: {
-        nets: [
-          { name: 'VIN', pins: ['U1.1', 'C1.1'] },
-          { name: 'VOUT', pins: ['U1.2', 'C2.1'] },
-          { name: 'GND', pins: ['U1.3', 'C1.2', 'C2.2'] },
-        ],
+  // **不依赖真编辑器。**
+  //
+  // 这个用例验证的是「loop 的聚类逻辑」，不是 EDA —— 之前它真的去放器件、连线，
+  // 靠编辑器返回 WIRING_WOULD_BREAK_NET，单独跑要 55 秒；全量并行时撞 30s 超时，
+  // 表现为「偶发失败」，而其实被测逻辑一点问题没有。
+  // 用返回固定错误码的假工具，几十毫秒跑完，且结果确定。
+  const reg = new ToolRegistry();
+  let n = 0;
+  reg.register({
+    name: 'fake_wiring',
+    title: '假连线工具',
+    description: '总是返回 WIRING_WOULD_BREAK_NET',
+    inputSchema: { type: 'object', properties: {} },
+    idempotent: false,
+    implemented: true,
+    handler: async () => ({
+      ok: false,
+      error: {
+        code: 'WIRING_WOULD_BREAK_NET',
+        message: `第 ${++n} 次失败`,
+        fixHint: '补齐引脚',
       },
-    },
-    { name: 'eda_wiring', input: { nets: [{ name: 'GND', pins: ['U1.3'] }] } },
-    { name: 'eda_inspect', input: {} },
-    { name: 'eda_wiring', input: { nets: [{ name: 'GND', pins: ['C1.2'] }] } },
-    { name: 'eda_inspect', input: {} },
-    { name: 'eda_wiring', input: { nets: [{ name: 'GND', pins: ['C2.2'] }] } },
-  ];
+    }),
+  });
+  reg.register({
+    name: 'fake_inspect',
+    title: '假检查工具',
+    description: '总是成功',
+    inputSchema: { type: 'object', properties: {} },
+    idempotent: true,
+    implemented: true,
+    handler: async () => ({ ok: true, data: { ok: true } }),
+  });
+
+  // 失败 → 成功穿插（成功调用会把 consecutiveFailures 清零），
+  // 所以只有「同码计数」这条路径能发现它 —— 正是本用例要验证的。
+  const script = ['fake_wiring', 'fake_inspect', 'fake_wiring', 'fake_inspect', 'fake_wiring'].map(
+    (name, k) => ({ name, input: { k } }),
+  );
   let i = 0;
   const provider = {
     complete: async (): Promise<Resp> => {
       if (i >= script.length) return { content: '结束', toolCalls: [] };
-      const s = script[i++]!;
-      return { content: '', toolCalls: [{ id: `c${i}`, name: s.name, input: s.input }] };
+      const sc = script[i++]!;
+      return { content: '', toolCalls: [{ id: `c${i}`, name: sc.name, input: sc.input }] };
     },
   };
-  const loop = new AgentLoop(createRegistry(), provider as never, sess, {
-    maxSteps: 14,
-    hardMaxSteps: 14,
+  const sess = Session.openOrCreate(`test-cluster-fake-${Date.now()}`);
+  const loop = new AgentLoop(reg as never, provider as never, sess, {
+    maxSteps: 10,
+    hardMaxSteps: 10,
+    toolFilter: (name: string) => name.startsWith('fake_'),
   });
 
   const clustersSeen: string[] = [];

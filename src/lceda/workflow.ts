@@ -78,10 +78,39 @@ export async function ensureProject(
       if (state0 === 'ready' && i && i.uuid) return { projectId: i.uuid, reused: true, state: state0 };
     }
 
+    // **按官方签名传参，不吞错。**
+    //
+    // 官方签名（prodocs.easyeda.com/docs/cli-for-ai.md §8.2）：
+    //   createProject(friendlyName, projectName?, teamUuid?, folderUuid?, description?, ...)
+    // projectName 规则是「小写字母、数字、连字符」，省略时自动生成。
+    //
+    // 踩过的坑：原来只传一个 name，而且 name 是 'BoardWish_2026...' 这种带大写的，
+    // 实测返回 undefined 却**不抛错**——于是 catch 里 err 是空串，
+    // 最终报出「createFailed:」后面什么都没有，根本没法定位。
+    // 新开一个裸编辑器窗口（ready=notLoaded、没有任何可复用工程）时必现。
+    const projName = ${JSON.stringify(name)}.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'board';
     let uuid = '';
     let err = '';
-    try { uuid = await eda.dmt_Project.createProject(${JSON.stringify(name)}); }
-    catch (e) { err = (e && e.message) ? e.message : String(e); }
+    // **重名会让 createProject 返回 undefined 且不抛错**（逐个参数形式隔离实测出来的）。
+    // 本调用方传的工程名是固定的 'wish-eda'，第二次运行必撞名——
+    // 表现就是「既无法创建、也没有可复用的就绪工程（createFailed:）」，错误信息还是空的。
+    // 所以：先试原名，undefined 就依次加序号后缀重试。
+    for (const suffix of ['', '-2', '-3', '-4', '-5', '-6']) {
+      try {
+        uuid = await eda.dmt_Project.createProject(
+          ${JSON.stringify(name)} + (suffix ? ' ' + suffix.trim() : ''),
+          projName + suffix,
+          undefined,
+          undefined,
+          'created by lceda-agent',
+        );
+      } catch (e) {
+        err = (e && e.message) ? e.message : String(e);
+        break;
+      }
+      if (uuid) { err = ''; break; }
+    }
+    if (!uuid && !err) err = 'createProject 连续返回 undefined（未抛错）——通常是重名，且带后缀的名字也都被占用';
 
     if (!uuid) {
       // 创建失败：若当前已有就绪工程，直接复用（ONLINE 模式下创建可能受登录态影响）

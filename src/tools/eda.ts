@@ -1031,6 +1031,25 @@ export async function edaWiring(
       /* 拿不到包围盒就跳过这项检查，不影响布线本身 */
     }
 
+    // ---- 悬空引脚：本次 eda_wiring 没有声明到的引脚 ----
+    //
+    // **为什么需要**：官方 DRC 的 `Netlist Error: PCB and schematic netlist does not match`
+    // 和一堆 `No Connection`，排查到最后是**测试网表漏了 J1.B1A12（Type-C 另一侧的地）**，
+    // 外壳脚也没处理。而 eda_wiring 之前对此完全沉默——
+    // 它只管「你声明的网络画出来」，不告诉你「这个器件还有脚没被任何网络提到」。
+    //
+    // 这不是错误（NC 脚、未用的功能脚悬空很正常），但必须让 Agent 看见：
+    // Type-C 这类连接器的地/电源常常是**多脚并联**，漏一个就是网表不一致。
+    const floating: string[] = [];
+    for (const [des, pins] of pinHints) {
+      for (const p of pins) {
+        const pinNo = p.split(':')[0]!;
+        const declared = nets.some((n) => (n.pins ?? []).some((ref) => ref === `${des}.${pinNo}`));
+        if (!declared) floating.push(`${des}.${p}`);
+      }
+    }
+    const floatingReport = { total: floating.length, sample: floating.slice(0, 8) };
+
     // 画：主干 + 下垂线 + 引出短线。
     // 电源/地**不放网络标签**，改用符号直接接在引出线末端（用户要求：GND 直连）。
     // 实测：createNetFlag 的引脚就在锚点坐标上，所以把锚点放在 stub 末端即可电气连通。
@@ -1199,14 +1218,25 @@ export async function edaWiring(
          */
         ...(singlePinNets.length ? { singlePinNets } : {}),
         ...(missingNets.length ? { missingNets } : {}),
+        /**
+         * **悬空引脚**——这些器件引脚没有被本次声明的任何网络提到。
+         * 不算错误（NC 脚悬空很正常），但连接器的地/电源常是多脚并联，
+         * 漏一个就会让 PCB 网表和原理图对不上（官方 DRC 报 Netlist Error）。
+         */
+        ...(floatingReport.total > 0 ? { floatingPins: floatingReport } : {}),
         issues,
         ...(unresolved.length ? { unresolved } : {}),
         hint:
-          wiringVerified === true
+          (wiringVerified === true
             ? '声明的网络表已记录，且图上核对一致。用 eda_check 可再核对"声称的网 vs 实际画的网"'
             : wiringVerified === null
               ? '网络已按声明画好并记录；但图上读不回网络名（A 路径已知限制），**这不代表画错，不要重复 eda_wiring**。确认效果用 eda_snapshot 看画面'
-              : '⚠ 网络核对未通过（读回少了网络），很可能短路，见 issues',
+              : '⚠ 网络核对未通过（读回少了网络），很可能短路，见 issues') +
+          // 悬空脚提示：连接器的地/电源常是多脚并联（如 Type-C 两侧各一个 GND），
+          // 漏掉会让 PCB 网表对不上。确实不用的 NC 脚可忽略，所以只是提示不是错误。
+          (floatingReport.total > 0
+            ? ` 另有 ${floatingReport.total} 个引脚没被任何网络声明（见 floatingPins）——连接器的地/电源常是多脚并联，漏掉会让 PCB 网表对不上；确实不用的脚可忽略。`
+            : ''),
       },
     };
   } catch (err) {

@@ -23,6 +23,7 @@ import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
 import { edaPcbFixPads } from './eda-pad-fix.ts';
 import { edaCheckFootprint } from './eda-check-footprint.ts';
 import { edaPcbRoute } from './eda-route.ts';
+import { edaPcbRules, RULE_PRESETS } from './eda-rules.ts';
 import { edaPcbOutline } from './eda-outline.ts';
 import { edaPcbPour } from './eda-pour.ts';
 import { edaPcbSilkscreen } from './eda-silk.ts';
@@ -985,14 +986,37 @@ export function createRegistry(): ToolRegistry {
   });
 
   reg.register({
-    name: 'eda_pcb_route',
-    title: 'PCB 布线（飞线驱动）',
+    name: 'eda_pcb_rules',
+    title: 'PCB 设计规则（线宽/间距/过孔）',
     description:
-      '按飞线画走线（官方 autoRouting 不可用）。默认 astar 网格寻路，能在障碍间绕行、尽量避免交叉。\n\n**引脚密集（SOP/QFN 等 pitch < 50mil）必须用双面板**：传 layers:[1,2]，先用顶层布，布不通的自动换到基层并打两个过孔。单层在这种情况下物理上布不下（焊盘障碍带会盖住邻脚），硬布会画出穿越线导致短路。\n\n返回 complete 字段说明是否全部布通——false 说明这块板还不能制造。',
+      '读取或切换 PCB 设计规则。DRC 按这里的规则检查。**要用细线工艺布线（Type-C、0.5mm pitch 等密引脚封装），必须先切到 fine，再布线**——只改布线参数不改规则，引擎按 6mil 布通、DRC 却按 10mil 报 DRC_PAD_TRACE。数值不得低于嘉立创工艺下限（线宽/间距 5mil，过孔外径 0.5mm 孔径 0.3mm）。',
     inputSchema: {
       type: 'object',
       properties: {
-        engine: { type: 'string', enum: ['astar', 'lshape'], description: 'astar（默认，网格寻路尽量不交叉）| lshape（旧的两条 L 形候选）' },
+        action: { type: 'string', enum: ['get', 'set'], description: 'get=读取当前规则（默认）；set=切换档位' },
+        preset: {
+          type: 'string',
+          enum: ['standard', 'fine', 'ultrafine'],
+          description: 'standard=10mil 线（默认）；fine=6/6mil 细线（密引脚推荐）；ultrafine=5/5mil 工艺下限（可能加钱）',
+        },
+      },
+    },
+    idempotent: true,
+    implemented: true,
+    handler: async (i: { action?: 'get' | 'set'; preset?: keyof typeof RULE_PRESETS }, ctx: ToolContext) =>
+      edaPcbRules(i, ctx),
+  });
+
+  reg.register({
+    name: 'eda_pcb_route',
+    title: 'PCB 布线（飞线驱动）',
+    description:
+      'PCB 布线。**推荐 engine:"official"**（嘉立创官方极速引擎）：实测同一块板 4 秒布通 100%，而自研 A* 要 28 秒还会剩飞线。\n密引脚板（Type-C / 0.5mm pitch）必须配 engine:"official", rulesPreset:"fine"（6/6mil 细线工艺）——引擎和 DRC 用同一组数值才不会互相打架。\n\n自研 astar（网格寻路）留作兜底：\n**引脚密集（SOP/QFN 等 pitch < 50mil）必须用双面板**：传 layers:[1,2]，先用顶层布，布不通的自动换到基层并打两个过孔。单层在这种情况下物理上布不下（焊盘障碍带会盖住邻脚），硬布会画出穿越线导致短路。\n\n返回 complete 字段说明是否全部布通——false 说明这块板还不能制造。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        engine: { type: 'string', enum: ['official', 'astar', 'lshape'], description: 'official（推荐，官方极速引擎）| astar（自研网格寻路，兜底）| lshape（旧 L 形）' },
+        rulesPreset: { type: 'string', enum: ['standard', 'fine', 'ultrafine'], description: '仅 official 用：布线前把板子设计规则切到该工艺档。密引脚用 fine(6/6mil)' },
         style: { type: 'string', enum: ['L', 'straight'], description: 'lshape 引擎的形状；straight=直线' },
         layer: { type: 'number', description: '走线层，默认 1（顶层）' },
         widthMil: { type: 'number', description: '线宽 mil，默认 10' },
@@ -1021,10 +1045,14 @@ export function createRegistry(): ToolRegistry {
         viaDiaMil?: number;
         widthMil?: number;
         maxTraces?: number;
-        engine?: 'astar' | 'lshape';
+        engine?: 'astar' | 'lshape' | 'official';
+        rulesPreset?: 'standard' | 'fine' | 'ultrafine';
         gridStep?: number;
         clearanceMil?: number;
         skipNets?: string[];
+        layers?: number[];
+        viaHoleMil?: number;
+        viaDiaMil?: number;
       },
       ctx: ToolContext,
     ) =>

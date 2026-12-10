@@ -144,8 +144,8 @@ export async function edaPcbRoute(
     layer?: number;
     widthMil?: number;
     maxTraces?: number;
-    /** astar（默认，网格寻路，尽量不交叉）| lshape（旧的两条 L 形候选） */
-    engine?: 'astar' | 'lshape';
+    /** astar（默认，网格寻路，尽量不交叉）| lshape（旧的两条 L 形候选）| official（官方极速引擎） */
+    engine?: 'astar' | 'lshape' | 'official';
     /** A* 网格步长（mil），默认 10 */
     gridStep?: number;
     /** 最小间距（mil），默认 8 */
@@ -162,6 +162,11 @@ export async function edaPcbRoute(
     viaHoleMil?: number;
     /** 过孔外径（mil），默认 24 */
     viaDiaMil?: number;
+    /**
+     * 仅 engine:"official" 用：布线前先把板子设计规则切到这个工艺档位
+     * （'standard' | 'fine' | 'ultrafine'）。引擎与 DRC 用同一组数值，布出来的线 DRC 才认。
+     */
+    rulesPreset?: 'standard' | 'fine' | 'ultrafine';
   },
   ctx: ToolContext,
 ): Promise<ToolResult> {
@@ -171,6 +176,101 @@ export async function edaPcbRoute(
       return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project' } };
     }
     const cli = cliPath();
+
+    // ======================= 官方极速引擎分支 =======================
+    //
+    // 嘉立创官方 CLI 文档（prodocs.easyeda.com/docs/cli-for-ai.md §8.12）明确推荐
+    // `pcb_Document.startAutoRouting({ optimization: ULTRA_FAST })`。
+    // 实测同一块 Type-C 板（5 器件 / 4 网络）：
+    //   官方引擎：4 秒、布通 100%、零飞线
+    //   手写 A*：28 秒、剩 1~3 条飞线
+    //
+    // 但有一个**必须配对使用**的前提：引擎按 engineConfig 布线，而 DRC 按**板子的设计规则**检查。
+    // 只改布线参数不改规则 → 引擎 6mil 布通、DRC 按 10mil 报 DRC_PAD_TRACE × 10。
+    // 所以这里会先读板规线宽，用它作为引擎线宽（保持两边一致）；
+    // 想用细线工艺就先调 eda_pcb_rules({action:"set",preset:"fine"})。
+    if (input.engine === 'official') {
+      const preset = input.rulesPreset;
+      let applied = '';
+      if (preset) {
+        const { edaPcbRules } = await import('./eda-rules.ts');
+        const rr = await edaPcbRules({ action: 'set', preset }, ctx);
+        if (!rr.ok) return rr;
+        applied = ((rr.data as { label?: string }).label) ?? preset;
+      }
+      const t0 = Date.now();
+      const run = await invoke<{ state: string; progress: number; error?: unknown; widthMil: number | null; nets: number; skipped: string[] }>(
+        st.sessionId,
+        `const rc = await eda.pcb_Drc.getCurrentRuleConfiguration();
+         const tr = rc && rc.config && rc.config.Physics && rc.config.Physics.Track && rc.config.Physics.Track.copperThickness1oz;
+         const wMm = tr && tr.form && tr.form.data && tr.form.data['1'] ? tr.form.data['1'].defaultValue : null;
+         // 引擎线宽 = 板规线宽（mm -> mil），保证布出来的线 DRC 认可
+         const wMil = wMm === null ? 10 : wMm / 0.0254;
+         const skip = ${JSON.stringify(input.skipNets ?? [])};
+         const layers = await eda.pcb_Layer.getAllLayers();
+         const sig = layers.filter(l => l.type === 'SIGNAL' && l.layerStatus === 1);
+         const job = await eda.pcb_Document.startAutoRouting({
+           optimization: EPCB_AutoRoutingOptimization.ULTRA_FAST,
+           existingPrimitiveMode: EPCB_AutoRoutingExistingPrimitiveMode.REMOVE,
+           engineConfig: {
+             rules: { width: wMil, clearance: wMil >= 9 ? 6 : wMil, padClearance: wMil >= 9 ? 6 : wMil },
+             layers: sig.map(l => ({ id: l.id })),
+             classes: [{ name: 'ALL', nets: ['*'], width: wMil, neck: Math.max(5, wMil - 1) }],
+             skipNets: skip,
+           },
+         });
+         let st = null;
+         for (;;) {
+           st = await eda.pcb_Document.getAutoJobStatus(job.jobId);
+           if (!st) throw new Error('auto job ' + job.jobId + ' not found');
+           if (['completed','failed','canceled'].includes(st.state)) break;
+           await new Promise((res, rej) => { if (!eda.sys_Timer.setTimeoutTimer('ar-' + job.jobId, 1000, res)) rej(new Error('定时器创建失败')); });
+         }
+         return { state: st.state, progress: st.progress, error: st.error, widthMil: wMil, nets: 0, skipped: skip };`,
+        { cliPath: cli, timeoutMs: 180_000 },
+      );
+      const ms = ((Date.now() - t0) / 1000).toFixed(1);
+      if (!run.ok) {
+        return {
+          ok: false,
+          error: {
+            code: 'OFFICIAL_ROUTE_FAILED',
+            message: `官方布线引擎启动失败：${run.error?.message ?? '未知'}`,
+            fixHint: '确认 PCB 文档已激活（先 eda_pcb_sync / eda_pcb_outline），官方文档注明未激活时作业会停在扇出阶段',
+          },
+        };
+      }
+      const v = run.value!;
+      // 读结果
+      const cnt = await invoke<{ lines: number; vias: number; ratlines: number }>(
+        st.sessionId,
+        `return { lines: ((await eda.pcb_PrimitiveLine.getAll().catch(()=>[]))||[]).length,
+                   vias: ((await eda.pcb_PrimitiveVia.getAll().catch(()=>[]))||[]).length,
+                   ratlines: (await eda.pcb_Document.getRatlines()).length };`,
+        { cliPath: cli, timeoutMs: 60_000 },
+      ).catch(() => null);
+      const c = cnt?.value ?? { lines: 0, vias: 0, ratlines: -1 };
+      return {
+        ok: v.state === 'completed',
+        data: {
+          engine: 'official',
+          jobState: v.state,
+          progress: v.progress,
+          seconds: Number(ms),
+          traces: c.lines,
+          vias: c.vias,
+          ratlinesAfter: c.ratlines,
+          routeWidthMil: Number(v.widthMil.toFixed(1)),
+          ...(applied ? { rulesApplied: applied } : {}),
+          skipNets: v.skipped,
+          hint:
+            v.state === 'completed'
+              ? `官方引擎 ${ms}s 布完：${c.lines} 段 / ${c.vias} 孔 / 剩 ${c.ratlines} 飞线。下一步 eda_review({scope:"pcb"}) 复核。`
+              : `官方引擎未完成（${v.state}）${JSON.stringify(v.error ?? '').slice(0, 160)}。几何未提交，可用 engine:"astar" 兜底。`,
+        },
+      };
+    }
+
     const style = input.style ?? 'L';
     const layer = input.layer ?? 1;
     const width = input.widthMil ?? 10;
