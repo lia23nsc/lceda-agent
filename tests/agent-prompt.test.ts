@@ -31,6 +31,12 @@ test('系统提示词内容完整：关键工具都提到了', async () => {
     'eda_check_footprint',
     'eda_pcb_route',
     'eda_pcb_fix_pads',
+    // 官方引擎 + 设计规则是密引脚板能过 DRC 的前提，提示词不能漏
+    'eda_pcb_rules',
+    'rulesPreset',
+    'engine:"official"',
+    // 悬空引脚检查：连接器多脚并联漏一个就会让 PCB 网表对不上
+    'floatingPins',
   ]) {
     assert.ok(prompt.includes(tool), `提示词应提到 ${tool}`);
   }

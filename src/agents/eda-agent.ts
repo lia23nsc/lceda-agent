@@ -29,8 +29,9 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 
 **PCB**
 - \`eda_pcb_sync\` 同步 → \`eda_pcb_outline\` 板框 → \`eda_pcb_layout({engine:"cluster"})\` 布局
-- \`eda_pcb_route({layers:[1,2]})\` 布线（密引脚必须双面板）
-- \`eda_pcb_pour\` GND 铺铜 / \`eda_pcb_silkscreen\` 丝印 / \`eda_pcb_fix_pads\` 修焊盘重叠
+- **\`eda_pcb_route({engine:"official", skipNets:["GND"]})\` 布线**（嘉立创官方极速引擎，默认用这个）
+- 密引脚板（Type-C / 0.5mm pitch）加 \`rulesPreset:"fine"\`：6/6mil 细线工艺
+- \`eda_pcb_rules\` 读/改设计规则 / \`eda_pcb_pour\` GND 铺铜 / \`eda_pcb_silkscreen\` 丝印 / \`eda_pcb_fix_pads\` 修焊盘重叠
 
 **交付**
 - \`eda_review({scope:"pcb"})\` DRC 审查 → \`eda_fab\` 导出制造文件 / \`eda_snapshot\` 出图
@@ -63,8 +64,12 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
    - **eda_pcb_outline({width, height})** → 画板框（**必须先有板框**，否则 Gerber 缺外形层）
      顺序很重要：**先 outline 再 layout**。cluster 布局会自动把板框撑到够大，
      若在 layout 之后再调 outline，会把它撑开的尺寸改回去，器件立刻跑出框外
-   - **eda_pcb_route({skipNets: ["GND"], layers: [1,2]})** → 只布信号网络，GND 交给铺铜，双面板
-   - 看返回的 **complete**：false 说明还有飞线没布通，这块板不能制造。**不要忽略它**
+   - **\`eda_pcb_route({engine:"official", skipNets:["GND"]})}\`** → 只布信号网络，GND 交给铺铜
+     官方极速引擎比自研快一个量级（实测同板 7s vs 28s）且布通率更高，**默认用它**。
+     密引脚板（Type-C、0.5mm pitch 的 IC）加 \`rulesPreset:"fine"\`（6/6mil 细线），
+     它会同时改引擎参数和板子设计规则——只改一边，DRC 会照样报 DRC_PAD_TRACE。
+     自研 \`engine:"astar"\` 只在官方引擎启动失败时兜底（传 \`layers:[1,2]\`）。
+   - 看返回的 **ratlinesAfter**：不为 0 说明还有飞线没布通，这块板不能制造。**不要忽略它**
    - **布不通时的收手规则**（很重要）：看 warnings 里那条「剩下这 N 条」
      · **N ≤ 5 就收手**：记为「需手工补线」，继续 pour / silkscreen / fab 导出制造文件，
        在总结里如实说明。**别为了这 N 条重排布局**——重新 layout 会清掉已布好的走线，
@@ -143,6 +148,10 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
    这是标准做法，走线数量能少 70% 以上。
 12. **PCB 同步后必须核对网络**：eda_pcb_sync 返回的 pcbNets 要包含原理图的全部网络名。
    若只剩 1 个（通常是 GND），说明 importChanges 没把网络带过去——网络不对时 autoRouting 会拒绝工作。
+13. **看 eda_wiring 返回的 floatingPins**：这些引脚没被任何网络声明。大多数是正常悬空（NC 脚、
+   没用到的数据脚），但**连接器的地和电源常常是多脚并联**——比如 Type-C 两侧各有一个 GND
+   （A1B12 和 B1A12）。漏掉一个，PCB 网表就和原理图对不上，官方 DRC 会报 Netlist Error，
+   对应引脚在 PCB 上没有网络、布线时布不了。看到 GND/VCC 名字的引脚在 floatingPins 里，就要补进网络。
 13. **每个信号网络至少 2 个引脚**。只有 1 个引脚的网络等于没连，eda_wiring 返回的 singlePinNets 会直接列出来。
 10. **交付前必须 eda_review，且必须分清 mustFix 与 blocked**：
     - 「mustFix」 是**你能修的**（断网、间距、悬空引脚）——逐条改，改完重跑，直到为空
