@@ -123,9 +123,9 @@ export async function edaPcbOutline(
     if (!st.sessionId) {
       return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project' } };
     }
-    const w = Number(input.width);
-    const h = Number(input.height);
-    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    const wIn = Number(input.width);
+    const hIn = Number(input.height);
+    if (!Number.isFinite(wIn) || !Number.isFinite(hIn) || wIn <= 0 || hIn <= 0) {
       return {
         ok: false,
         error: { code: 'INVALID_SIZE', message: `板框尺寸不合法：${input.width}×${input.height}（要正整数 mil）` },
@@ -134,7 +134,72 @@ export async function edaPcbOutline(
     const x0 = Number(input.x ?? 0);
     const y0 = Number(input.y ?? 0);
     const r = Number(input.cornerRadius ?? 0);
-    const points = r > 0 ? roundedRectPoints(w, h, r, x0, y0) : rectPoints(w, h, x0, y0);
+    const cli0 = cliPath();
+
+    // **板框不能小于器件的实际范围。**
+    //
+    // 实测 Agent 会在 layout 和 outline 之间死循环：
+    //   [27] layout（cluster 会把板框撑到够大）→ EDGE 报错消失
+    //   [28] outline（按固定 width/height 重画）→ 把撑开的尺寸改回去 → EDGE 又出现
+    //   [29] layout → [30] outline → ...
+    // 三轮下来报错一模一样，白烧步数。
+    //
+    // 根因是 outline 无条件按给定尺寸画，而布局算法有自己的想法。
+    // 这里改成「宁可画大不可画小」：先量出所有焊盘的外接范围，
+    // 若请求尺寸装不下，就自动扩到刚好包住（并留工艺边距）。
+    const bbox = await invoke<{ ok: boolean; minX: number; maxX: number; minY: number; maxY: number }>(
+      st.sessionId,
+      `const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+       const board = (boards || []).find(b => b.pcb && b.schematic) || (boards || []).find(b => b.pcb);
+       if (!board) return { ok: false, minX: 0, maxX: 0, minY: 0, maxY: 0 };
+       await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
+       await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
+       const pads = (await eda.pcb_PrimitivePad.getAll()) || [];
+       if (!pads.length) return { ok: false, minX: 0, maxX: 0, minY: 0, maxY: 0 };
+       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+       for (const p of pads) {
+         const arr = p.pad || [];
+         const pw = Array.isArray(arr) && arr.length >= 3 ? Number(arr[1]) || 0 : 0;
+         const ph = Array.isArray(arr) && arr.length >= 3 ? Number(arr[2]) || 0 : 0;
+         minX = Math.min(minX, p.x - pw / 2); maxX = Math.max(maxX, p.x + pw / 2);
+         minY = Math.min(minY, p.y - ph / 2); maxY = Math.max(maxY, p.y + ph / 2);
+       }
+       return { ok: true, minX, maxX, minY, maxY };`,
+      { cliPath: cli0, timeoutMs: 60_000 },
+    ).catch(() => null);
+
+    let w = wIn;
+    let h = hIn;
+    let fx0 = x0;
+    let fy0 = y0;
+    let expanded: { from: string; to: string } | null = null;
+    const bb = bbox?.value;
+    if (bb?.ok) {
+      const MARGIN = 60; // 工艺边距（mil）：器件离板边留一点，方便铣边和贴片
+      // 请托尺寸覆盖的范围（y 向下为负，见 rectPoints）
+      const reqMinX = x0;
+      const reqMaxX = x0 + w;
+      const reqMinY = y0 - h;
+      const reqMaxY = y0;
+      const needMinX = bb.minX - MARGIN;
+      const needMaxX = bb.maxX + MARGIN;
+      const needMinY = bb.minY - MARGIN;
+      const needMaxY = bb.maxY + MARGIN;
+      if (needMinX < reqMinX || needMaxX > reqMaxX || needMinY < reqMinY || needMaxY > reqMaxY) {
+        const newMinX = Math.min(reqMinX, needMinX);
+        const newMaxX = Math.max(reqMaxX, needMaxX);
+        const newMinY = Math.min(reqMinY, needMinY);
+        const newMaxY = Math.max(reqMaxY, needMaxY);
+        const before = `${Math.round(w)}x${Math.round(h)}`;
+        fx0 = Math.round(newMinX);
+        fy0 = Math.round(newMaxY);
+        w = Math.round(newMaxX - newMinX);
+        h = Math.round(newMaxY - newMinY);
+        expanded = { from: before, to: `${w}x${h}` };
+      }
+    }
+
+    const points = r > 0 ? roundedRectPoints(w, h, r, fx0, fy0) : rectPoints(w, h, fx0, fy0);
     const source = toPolygonSource(points);
 
     const cli = cliPath();
@@ -260,11 +325,22 @@ export async function edaPcbOutline(
       data: {
         width: w,
         height: h,
-        origin: { x: x0, y: y0 },
+        origin: { x: fx0, y: fy0 },
         cornerRadius: r,
         layer11Count: v.layer11 ?? 0,
         polylineId: v.polylineId ?? '',
+        ...(expanded
+          ? {
+              /** 请求尺寸装不下器件，已自动扩大（宁可画大不可画小） */
+              autoExpanded: expanded,
+            }
+          : {}),
         warnings,
+        ...(expanded
+          ? {
+              hint: `板框从 ${expanded.from} 自动扩到 ${expanded.to}（装得下全部焊盘 + 工艺边距）。不需要再调 outline 反复试尺寸`,
+            }
+          : {}),
       } satisfies OutlineResult,
     };
   } catch (err) {
