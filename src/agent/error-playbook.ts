@@ -90,6 +90,15 @@ const PLAYBOOKS: Record<string, Playbook> = {
       '不确定该连谁：eda_inspect({full:true}) 先看现有网络',
     ],
   },
+  WIRING_PIN_UNRESOLVED: {
+    retryable: true,
+    wrongMove: '**不要原样重试**——位号写错了，同样的参数再调一次结果不会变',
+    steps: [
+      '看 error.fixHint 里给出的「板上现有的位号」，以它为准改网表里的 pins',
+      '位号以 eda_place 返回的 designator 为准：不同种类器件的前缀不同（稳压器可能是 K，IC 可能是 U）',
+      '不确定板上有什么就调 eda_inspect 看，不要凭记忆写位号',
+    ],
+  },
   EDA_PROJECT_FAILED: {
     retryable: false,
     wrongMove: '**不要反复重试 eda_project**——如果消息里写着「未登录」，重试多少次都一样',

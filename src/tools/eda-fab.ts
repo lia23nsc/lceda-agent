@@ -98,18 +98,31 @@ export async function edaFab(
     //
     // 判据全部用官方 API。官方 DRC 不可用时**拒绝**而不是放行：
     // 「检查不了」不等于「没问题」。
-    const { judgeGate, GATE_COLLECT_JS } = await import('../lceda/fab-gate.ts');
+    const { judgeGate, GATE_COLLECT_JS, GATE_NETLIST_JS } = await import('../lceda/fab-gate.ts');
     const collected = await invoke<Record<string, unknown>>(sessionId, GATE_COLLECT_JS, {
       cliPath: cli,
       timeoutMs: 120_000,
     }).catch(() => null);
-    const gate = judgeGate({
-      pcbFound: Boolean(collected?.value?.pcbFound),
+    // 原理图网表单独采一次：导网表要先激活原理图页，和 PCB 采集放在同一段脚本里
+    // 会来回切换文档，每次都要等就绪，实测拖到超时。
+    const netlist = await invoke<{ nets: string[] | null }>(sessionId, GATE_NETLIST_JS, {
+      cliPath: cli,
+      timeoutMs: 120_000,
+    }).catch(() => null);
+    // 对照的是调用方在 eda_wiring 里声明的网络。
+    const declaredNets = (
+      ((ctx.session.state.design as { eda?: { intent?: { nets?: Array<{ name?: string }> } } } | null)?.eda?.intent?.nets ?? [])
+        .map((n) => String(n?.name ?? ''))
+        .filter(Boolean)
+    );
+    const gate = judgeGate({      pcbFound: Boolean(collected?.value?.pcbFound),
       drcAvailable: Boolean(collected?.value?.drcAvailable),
       drcPassed: (collected?.value?.drcPassed as boolean | null | undefined) ?? null,
       violations: (collected?.value?.violations as Array<{ errorType?: string; obj1Type?: string; obj2Type?: string }>) ?? [],
       ratlines: (collected?.value?.ratlines as number | null | undefined) ?? null,
       ratlineNets: (collected?.value?.ratlineNets as string[] | undefined) ?? [],
+      schematicNets: netlist?.value?.nets ?? null,
+      declaredNets,
     });
 
     if (!gate.ok) {

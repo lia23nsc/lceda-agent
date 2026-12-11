@@ -1195,6 +1195,34 @@ export async function edaWiring(
       );
     }
 
+    // ---- 有引脚没解析到，就不能报成功 ----
+    //
+    // 实测踩过：稳压器的实际位号是 K1，调用方按 U1 写了网表，
+    // 于是 U1.1/U1.2/U1.3 三个引脚都没连上。但工具返回的是 ok:true，
+    // hint 还写着「网络已按声明画好并记录」。
+    // 调用方看到成功就继续往下做：同步到 PCB 时稳压器三个脚没有网络，
+    // 官方认为每个网络只有一个点、不需要连线，飞线为 0、DRC 通过，
+    // 制造闸门也放行——最后交付的是一块稳压器没接入电路的板子。
+    //
+    // 所以只要 unresolved 不为空，就判失败并说明是哪个位号对不上。
+    if (unresolved.length > 0) {
+      const wrong = [...new Set(unresolved.map((u) => u.split('（')[0]?.split('.')[0]).filter(Boolean))];
+      return {
+        ok: false,
+        error: {
+          code: 'WIRING_PIN_UNRESOLVED',
+          message:
+            `有 ${unresolved.length} 个引脚没能连上：${unresolved.slice(0, 6).join('；')}` +
+            (unresolved.length > 6 ? ` …共 ${unresolved.length} 个` : ''),
+          fixHint:
+            `位号对不上。板上现有的位号是：${[...byDesignator.keys()].join(', ') || '无'}。` +
+            `你写的是 ${wrong.join(', ')}——以 eda_place 返回的 designator 为准（各类器件的位号前缀不同，` +
+            `例如稳压器可能是 K、IC 可能是 U），改对后重新调用 eda_wiring`,
+        },
+        data: { unresolved, existingDesignators: [...byDesignator.keys()] },
+      };
+    }
+
     return {
       ok: true,
       data: {

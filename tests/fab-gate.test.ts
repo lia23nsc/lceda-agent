@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { judgeGate, GATE_COLLECT_JS } from '../src/lceda/fab-gate.ts';
+import { judgeGate, GATE_COLLECT_JS, GATE_NETLIST_JS } from '../src/lceda/fab-gate.ts';
 
 /**
  * 制造闸门。
@@ -101,4 +101,71 @@ test('采集脚本是纯 JS：不含 TS 语法、不含反引号', () => {
   assert.ok(!GATE_COLLECT_JS.includes('`'), '采集脚本里不能有反引号');
   assert.ok(!/\b(const|let)\s+\w+\s*:\s*[A-Za-z]/.test(GATE_COLLECT_JS), '不能有 TS 类型注解');
   assert.ok(!/\]!/.test(GATE_COLLECT_JS), '不能有非空断言');
+});
+
+// ---------------------------------------------------------------------------
+// 原理图网表必须覆盖声明的网络
+//
+// 实测：一块 3 器件的板，7 个焊盘全部被标成 GND（输入、输出、地短接）。
+// 官方 DRC 通过、飞线为 0，闸门放行并导出了 Gerber。
+// 原因是多个网络被并成了一个，每个「网络」都只有一个点，官方不会报问题。
+// ---------------------------------------------------------------------------
+
+test('实测场景：DRC 通过、飞线为 0，但声明的网络在原理图网表里不存在 → 拒绝', () => {
+  const r = judgeGate({
+    ...pass,
+    ratlines: 0,
+    declaredNets: ['VIN', 'VOUT', 'GND'],
+    schematicNets: ['GND'],
+  });
+  assert.equal(r.ok, false, '短路的板不能放行');
+  const issue = r.issues.find((i) => i.code === 'NETLIST_INCOMPLETE');
+  assert.ok(issue, '应有 NETLIST_INCOMPLETE');
+  assert.match(issue!.message, /VIN、VOUT/, '应指出缺了哪些网络');
+  assert.match(issue!.message, /只有 1 个/, '应说明网表里实际有几个');
+  assert.match(issue!.fixHint, /eda_wiring/);
+});
+
+test('原理图网表覆盖全部声明的网络 → 这一项不报问题', () => {
+  const r = judgeGate({ ...pass, ratlines: 0, declaredNets: ['VIN', 'VOUT', 'GND'], schematicNets: ['GND', 'VIN', 'VOUT'] });
+  assert.equal(r.ok, true);
+  assert.match(r.summary, /覆盖全部 3 个网络/);
+});
+
+test('网表比声明的多（比如多出自动命名的网络）不算缺', () => {
+  const r = judgeGate({ ...pass, ratlines: 0, declaredNets: ['VIN', 'GND'], schematicNets: ['VIN', 'GND', '$1N572'] });
+  assert.ok(!r.issues.some((i) => i.code === 'NETLIST_INCOMPLETE'));
+});
+
+test('声明的网络里有重复或空白时按去重后的算', () => {
+  const r = judgeGate({ ...pass, ratlines: 0, declaredNets: ['VIN', 'VIN', ' ', 'GND'], schematicNets: ['VIN', 'GND'] });
+  assert.equal(r.ok, true);
+  assert.match(r.summary, /2 个网络/);
+});
+
+test('网表读取失败（null）时不凭空报缺失，但摘要也不说覆盖', () => {
+  const r = judgeGate({ ...pass, ratlines: 0, declaredNets: ['VIN'], schematicNets: null });
+  assert.equal(r.ok, true, '读不到网表不能当作缺失');
+  assert.doesNotMatch(r.summary, /覆盖/);
+});
+
+test('没有声明网络时跳过这一项', () => {
+  const r = judgeGate({ ...pass, ratlines: 0, declaredNets: [], schematicNets: ['GND'] });
+  assert.equal(r.ok, true);
+});
+
+test('网表缺失和 DRC 问题同时存在时都列出', () => {
+  const r = judgeGate({
+    pcbFound: true, drcAvailable: true, drcPassed: false, violations: [{ errorType: 'Safe Spacing' }],
+    ratlines: 0, declaredNets: ['A', 'B'], schematicNets: ['A'],
+  });
+  assert.deepEqual(r.issues.map((i) => i.code), ['DRC_FAILED', 'NETLIST_INCOMPLETE']);
+});
+
+test('网表采集脚本是纯 JS：不含反引号、TS 语法、模板插值', () => {
+  // 它放在模板字符串里，所以正则的反斜杠必须双写；这里只检查结果是否合法
+  assert.ok(GATE_NETLIST_JS.length > 100);
+  assert.ok(!GATE_NETLIST_JS.includes('`'), '不能有反引号');
+  assert.ok(!/\b(const|let)\s+\w+\s*:\s*[A-Za-z]/.test(GATE_NETLIST_JS), '不能有 TS 类型注解');
+  assert.doesNotThrow(() => new Function('return (async () => {' + GATE_NETLIST_JS + '\n})'), '应能作为 async 函数体');
 });

@@ -156,7 +156,11 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
    这是标准做法，走线数量能少 70% 以上。
 12. **PCB 同步后必须核对网络**：eda_pcb_sync 返回的 pcbNets 要包含原理图的全部网络名。
    若只剩 1 个（通常是 GND），说明 importChanges 没把网络带过去——网络不对时 autoRouting 会拒绝工作。
-13. **看 eda_wiring 返回的 floatingPins**：这些引脚没被任何网络声明。大多数是正常悬空（NC 脚、
+14. **位号以 eda_place 返回的 designator 为准，不要自己起**。不同种类器件的位号前缀不同：
+   实测稳压器拿到的是 K1 而不是 U1。按自己以为的位号写网表，那些引脚不会连上，
+   而 PCB 不会报错——它只看到「每个网络只有一个点」，于是不产生飞线、DRC 也通过。
+   eda_wiring 现在遇到对不上的位号会直接返回 WIRING_PIN_UNRESOLVED，按提示改对再继续。
+15. **看 eda_wiring 返回的 floatingPins**：这些引脚没被任何网络声明。大多数是正常悬空（NC 脚、
    没用到的数据脚），但**连接器的地和电源常常是多脚并联**——比如 Type-C 两侧各有一个 GND
    （A1B12 和 B1A12）。漏掉一个，PCB 网表就和原理图对不上，官方 DRC 会报 Netlist Error，
    对应引脚在 PCB 上没有网络、布线时布不了。看到 GND/VCC 名字的引脚在 floatingPins 里，就要补进网络。
