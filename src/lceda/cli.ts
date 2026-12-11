@@ -269,7 +269,7 @@ const CODE_INLINE_LIMIT = 24_000;
 export async function invoke<T = unknown>(
   sessionId: string,
   code: string,
-  opts: CliOptions & { file?: string; timeoutMs?: number } = {},
+  opts: CliOptions & { file?: string; timeoutMs?: number; cliArgs?: Record<string, unknown> } = {},
 ): Promise<CliEnvelope<T>> {
   const args = ['invoke', '--session', sessionId];
 
@@ -277,6 +277,20 @@ export async function invoke<T = unknown>(
   // 不对齐时会出现「外层还在等、内层已放弃」的错位）
   const budget = Math.min(opts.timeoutMs ?? 120_000, 600_000);
   args.push('--timeout', String(budget));
+
+  // **参数走官方的 --args，不要拼进脚本。**
+  //
+  // 以前参数是用模板字符串插值塞进脚本的（const nets = ${JSON.stringify(nets)}），
+  // 脚本因此只能写在模板字符串里，反引号和反斜杠都会被转义破坏。
+  // 官方 CLI 提供了 --args：脚本里通过 __CLI__.args 读取，
+  // 这样编辑器端脚本可以放在独立的 .ts 常量或 .js 文件里，不再依赖插值。
+  // 官方要求 args 必须是 JSON 对象（数组会被拒绝）。
+  if (opts.cliArgs !== undefined) {
+    if (opts.cliArgs === null || typeof opts.cliArgs !== 'object' || Array.isArray(opts.cliArgs)) {
+      throw new Error('cliArgs 必须是对象（官方 --args 只接受 JSON 对象）');
+    }
+    args.push('--args', JSON.stringify(opts.cliArgs));
+  }
 
   if (opts.file) {
     // 显式指定文件

@@ -15,7 +15,7 @@
 
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
-import { toPolygonSource } from './eda-outline.ts';
+import { POUR_JS } from '../lceda/scripts/pour.ts';
 import { toolFailure } from './tool-error.ts';
 
 type EdaState = { sessionId?: string };
@@ -83,105 +83,12 @@ export async function edaPcbPour(
       skipped?: string[];
       created?: number;
       removed?: number;
-    }>(st.sessionId, `
-      const nets = ${JSON.stringify(nets)};
-      const layers = ${JSON.stringify(layers)};
-      const inset = ${inset};
-      const replace = ${replace};
-
-      const pcbs = await eda.dmt_Pcb.getAllPcbsInfo().catch(() => []);
-      if (!pcbs || pcbs.length === 0) return { ok: false, err: '没有 PCB 文档' };
-      await eda.dmt_EditorControl.openDocument(pcbs[0].uuid);
-      const ready = await eda.dmt_EditorControl.waitForDocumentReady(pcbs[0].uuid, 20000);
-      if (!ready) return { ok: false, err: 'PCB 未就绪' };
-
-      // 1) 板框 bbox（没有板框就用焊盘范围外扩）
-      const pls = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];
-      const ob = pls.find(x => Number(x.layer) === 11);
-      let box = null;
-      if (ob) {
-        let src = [];
-        try { src = ob.polygon && ob.polygon.getSource ? ob.polygon.getSource() : []; } catch (e) {}
-        const nums = [];
-        for (let i = 0; i < src.length; i++) if (typeof src[i] === 'number' && isFinite(src[i])) nums.push(src[i]);
-        if (nums.length >= 6) {
-          const xs = [], ys = [];
-          for (let i = 0; i + 1 < nums.length; i += 2) { xs.push(nums[i]); ys.push(nums[i + 1]); }
-          box = { minX: Math.min.apply(null, xs), maxX: Math.max.apply(null, xs),
-                  minY: Math.min.apply(null, ys), maxY: Math.max.apply(null, ys) };
-        }
-      }
-      if (!box) {
-        const pads = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
-        if (pads.length === 0) return { ok: false, err: '既没有板框也没有焊盘，无法确定铺铜范围' };
-        const px = pads.map(p => Number(p.x)), py = pads.map(p => Number(p.y));
-        box = { minX: Math.min.apply(null, px) - 100, maxX: Math.max.apply(null, px) + 100,
-                minY: Math.min.apply(null, py) - 100, maxY: Math.max.apply(null, py) + 100 };
-      }
-
-      const rx0 = box.minX + inset, ry0 = box.minY + inset;
-      const rx1 = box.maxX - inset, ry1 = box.maxY - inset;
-      if (!(rx1 > rx0 && ry1 > ry0)) {
-        return { ok: false, err: '内缩 ' + inset + 'mil 后区域为空，板框太小' };
-      }
-
-      // 2) 造内缩矩形 polygon（格式：起点 + 单个 'L' + 坐标对 + 闭合）
-      const srcArr = [rx0, ry0, 'L', rx1, ry0, rx1, ry1, rx0, ry1, rx0, ry0];
-      let poly = null;
-      try { poly = await eda.pcb_MathPolygon.createPolygon(srcArr); } catch (e) {}
-      if (!poly) {
-        return { ok: false, err: 'createPolygon 返回 undefined（坐标格式必须是 [x0,y0,"L",x1,y1,...]）' };
-      }
-
-      // 3) 先清掉同网络同层的旧铺铜（保证可重复调用）
-      const skipped = [];
-      let removed = 0;
-      if (replace) {
-        const existing = (await eda.pcb_PrimitivePour.getAll().catch(() => [])) || [];
-        const toDelete = [];
-        for (let i = 0; i < existing.length; i++) {
-          const e = existing[i];
-          const eNet = String(e.net || '');
-          const eLayer = Number(e.layer || 0);
-          if (nets.indexOf(eNet) >= 0 && layers.indexOf(eLayer) >= 0) toDelete.push(e.primitiveId);
-        }
-        if (toDelete.length > 0) {
-          try { await eda.pcb_PrimitivePour.delete(toDelete); removed = toDelete.length; } catch (e) {}
-        }
-      }
-
-      // 4) 逐层逐网络铺铜
-      let created = 0;
-      for (let li = 0; li < layers.length; li++) {
-        const layer = layers[li];
-        for (let ni = 0; ni < nets.length; ni++) {
-          const net = nets[ni];
-          try {
-            const p = await eda.pcb_PrimitivePour.create(net, layer, poly, undefined, true,
-              net + '_L' + layer, 0);
-            if (p) created++;
-            else skipped.push(net + '@层' + layer + '：create 返回 undefined');
-          } catch (e) {
-            skipped.push(net + '@层' + layer + '：' + String(e && e.message ? e.message : e).slice(0, 80));
-          }
-        }
-      }
-
-      // 4) 重建填充几何
-      if (${rebuild}) {
-        try { await eda.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (e) {}
-      }
-      await new Promise(r => setTimeout(r, 800));
-
-      const pours = (await eda.pcb_PrimitivePour.getAll().catch(() => [])) || [];
-      return {
-        ok: true,
-        region: { minX: rx0, minY: ry0, maxX: rx1, maxY: ry1 },
-        created, removed,
-        skipped,
-        pours: pours.map(p => ({ net: String(p.net || ''), layer: Number(p.layer || 0) })),
-      };
-    `, { cliPath: cli, timeoutMs: 240_000 });
+    }>(st.sessionId, POUR_JS, {
+      cliPath: cli,
+      timeoutMs: 120_000,
+      // 参数走官方 --args，脚本里用 __CLI__.args 读；脚本本身不含任何插值
+      cliArgs: { nets, layers, inset, replace, rebuild },
+    });
 
     const v = r.value;
     if (!r.ok || !v?.ok) {
