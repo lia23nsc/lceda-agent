@@ -14,30 +14,88 @@
  *  3. 有 `pcb` 的任意板
  */
 
-/** 可直接嵌进 invoke 代码里的 JS 片段，产出变量 `pickedBoard` */
-export const PCB_PICK_JS = `
-  const __boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
-  let pickedBoard = null;
-  // 1) 优先：有 schematic + pcb
-  for (const b of (__boards || [])) {
-    if (b && b.pcb && b.schematic) { pickedBoard = b; break; }
+/** 一块板的摘要（编辑器端 getAllBoardsInfo 的返回里我们关心的字段） */
+export type BoardInfo = {
+  name?: string;
+  schematic?: { uuid?: string; name?: string; page?: Array<{ uuid?: string; name?: string }> };
+  pcb?: { uuid?: string; name?: string };
+};
+
+/** Node 侧判定结果 */
+export type PickedBoard =
+  | { ok: true; board: BoardInfo; reason: 'schematic-match' | 'linked' | 'pcb-only' }
+  | { ok: false; reason: 'no-board' };
+
+/**
+ * 从板的列表里选出「当前上下文对应的那块 PCB」。纯函数，可单测。
+ *
+ * **为什么要在 Node 侧判**：这个项目里有 11 处各自写了一遍选板逻辑，
+ * 写法都是「取第一块同时有原理图和 PCB 的板」，没有一处对照当前原理图。
+ * 一个工程里有多块板时，就会选到别的板的 PCB，把旧器件一起带进来——
+ * 实测现象是原理图只放了 2~3 个器件，同步后 PCB 上有 6 个。
+ *
+ * 规则（从优到劣）：
+ *   1. 板的原理图 **就是当前上下文的原理图**（按 uuid，其次按名字）
+ *   2. 同时有原理图和 PCB 的板
+ *   3. 只有 PCB 的板
+ *
+ * @param wantSch   当前上下文的原理图 uuid（没有就传 undefined）
+ * @param wantName  当前上下文的原理图名字（uuid 对不上时的备用判据）
+ */
+export function pickBoard(boards: BoardInfo[], wantSch?: string, wantName?: string): PickedBoard {
+  const list = Array.isArray(boards) ? boards.filter((b) => b && b.pcb && b.pcb.uuid) : [];
+  if (list.length === 0) return { ok: false, reason: 'no-board' };
+
+  const want = (wantSch ?? '').trim();
+  const name = (wantName ?? '').trim();
+
+  // 1) 原理图对得上的那块
+  if (want || name) {
+    const byUuid = want ? list.find((b) => String(b.schematic?.uuid ?? '') === want) : undefined;
+    if (byUuid) return { ok: true, board: byUuid, reason: 'schematic-match' };
+    const byName = name ? list.find((b) => String(b.schematic?.name ?? '') === name) : undefined;
+    if (byName) return { ok: true, board: byName, reason: 'schematic-match' };
   }
-  // 2) 退回：有 pcb 的板里，取元件最多的（避开后建的空板）
+
+  // 2) 同时有原理图和 PCB
+  const linked = list.find((b) => b.schematic && b.schematic.uuid);
+  if (linked) return { ok: true, board: linked, reason: 'linked' };
+
+  // 3) 只有 PCB
+  return { ok: true, board: list[0]!, reason: 'pcb-only' };
+}
+
+/** 在编辑器里只做一件事：把板列表取回来。判定在 Node 侧的 pickBoard 里。 */
+export const BOARD_LIST_JS = `
+  const __boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+  return (__boards || []).map(b => ({
+    name: b && b.name,
+    schematic: b && b.schematic ? { uuid: b.schematic.uuid, name: b.schematic.name, page: b.schematic.page } : undefined,
+    pcb: b && b.pcb ? { uuid: b.pcb.uuid, name: b.pcb.name } : undefined,
+  }));
+`;
+
+/** 可直接嵌进 invoke 代码里的 JS 片段，产出变量 `pickedBoard`。
+ *  用法：先在 Node 侧调 pickBoard 得到目标 PCB 的 uuid，再把它填进 WANT_PCB。
+ *  这样所有工具的选板规则都来自同一个函数。 */
+export function pcbPickJs(wantPcbUuid: string): string {
+  return `
+  const __boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
+  const __want = ${JSON.stringify(String(wantPcbUuid ?? ''))};
+  let pickedBoard = null;
+  for (const b of (__boards || [])) {
+    if (b && b.pcb && String(b.pcb.uuid) === __want) { pickedBoard = b; break; }
+  }
   if (!pickedBoard) {
-    let bestCount = -1;
     for (const b of (__boards || [])) {
-      if (!b || !b.pcb) continue;
-      let n = 0;
-      try {
-        await eda.dmt_EditorControl.openDocument(b.pcb.uuid);
-        await eda.dmt_EditorControl.waitForDocumentReady(b.pcb.uuid, 15000);
-        const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
-        n = cs.length;
-      } catch (e) {}
-      if (n > bestCount) { bestCount = n; pickedBoard = b; }
+      if (b && b.pcb && b.schematic) { pickedBoard = b; break; }
     }
   }
 `;
+}
+
+/** 旧接口，保留给还没迁移的调用方：行为等同 wantPcb 为空时的 pcbPickJs */
+export const PCB_PICK_JS = pcbPickJs('');
 
 /** 在 Node 侧解析当前 PCB 的 uuid（供需要先知道 uuid 的场景用） */
 export const PCB_PICK_RETURN_JS = `

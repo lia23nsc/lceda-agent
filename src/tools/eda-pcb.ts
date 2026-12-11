@@ -19,6 +19,7 @@
 
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
+import { pickBoard, BOARD_LIST_JS } from '../lceda/pcb-resolve.ts';
 
 type EdaState = {
   sessionId?: string;
@@ -161,6 +162,23 @@ export async function edaPcbSync(
     const effectiveNets = officialNets.length > 0 ? officialNets : intentNets;
     const effectiveNetSource = officialNets.length > 0 ? 'official' : intentNets.length > 0 ? 'intent' : 'none';
 
+    // ---- 先在 Node 侧决定「同步到哪块 PCB」 ----
+    //
+    // 以前这里写的是：只要上下文里没有原理图 uuid，就取第一块同时有原理图和 PCB 的板。
+    // 工程里有多块板时就会选到别的板，把旧器件带进来（实测原理图 2~3 个器件、PCB 上 6 个）。
+    // 现在统一走 pickBoard：优先选原理图对得上的那块，uuid 和名字都对不上才退回。
+    const wantSch = input.schematicUuid || st.schematicUuid || '';
+    const wantSchName = st.schematicName || '';
+    const blist = await invoke<unknown[]>(st.sessionId, BOARD_LIST_JS, { cliPath: cli, timeoutMs: 60_000 }).catch(() => null);
+    const picked = pickBoard((blist?.value ?? []) as never, wantSch, wantSchName);
+    if (!picked.ok) {
+      return {
+        ok: false,
+        error: { code: 'PCB_SYNC_FAILED', message: '工程里没有 PCB 文档', fixHint: '先用 eda_project 新建设计（会同时建原理图、PCB 和 Board）' },
+      };
+    }
+    const wantPcb = String(picked.board.pcb?.uuid ?? '');
+
     const r = await invoke<{
       ok: boolean;
       reason?: string;
@@ -175,14 +193,12 @@ export async function edaPcbSync(
       pcbNets?: string[];
       imported?: string;
     }>(st.sessionId, `
-      const wantSch = ${JSON.stringify(input.schematicUuid ?? '')} || ${JSON.stringify(st.schematicUuid ?? '')};
-
-      // 1) 找 Board（必须同时有 schematic 与 pcb）
+      // 1) 找 Board：按 Node 侧 pickBoard 选定的 PCB uuid，不再各写一套
+      const __wantPcb = ${JSON.stringify(wantPcb)};
       const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
       let board = null;
       for (const b of (boards || [])) {
-        if (!b.pcb || !b.schematic) continue;
-        if (!wantSch || b.schematic.uuid === wantSch) { board = b; break; }
+        if (b && b.pcb && b.schematic && String(b.pcb.uuid) === __wantPcb) { board = b; break; }
       }
       if (!board) {
         return { ok: false, reason: '没有同时关联原理图和 PCB 的 Board（importChanges 会静默失败）' };
