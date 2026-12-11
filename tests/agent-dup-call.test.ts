@@ -92,18 +92,48 @@ test('参数里键的顺序不同也应认为是同一次调用', async () => {
   assert.equal(blocked.length, 1, '键序不同但内容相同，应判为重复');
 });
 
+// ---------------------------------------------------------------------------
+// 超步数中止：改用假工具，不依赖编辑器
+//
+// 原来它真的连调 30 次 eda_project。编辑器状态不对时 eda_project 会连续失败，
+// 循环走的是「连续失败中止」而不是「超步数」，failedAt 变成工具名，断言就挂了。
+// 要验证的是「超步数中止时摘要带进度」，和 EDA 无关。
+// ---------------------------------------------------------------------------
+
 test('超步数中止时带可续做的进度', async () => {
-  const registry = createRegistry();
-  // 一直调 eda_inspect（成功但没进展），会因停滞/步数中止
-  const script: Array<{ name: string; input: unknown }> = [];
-  for (let i = 0; i < 30; i++) script.push({ name: 'eda_project', input: { fresh: true } });
-  const loop = new AgentLoop(registry, scriptedProvider(script), freshSession(), {
-    maxSteps: 3,
-    hardMaxSteps: 5,
+  const { ToolRegistry } = await import('../src/agent/session.ts');
+  type Resp = { content: string; toolCalls: Array<{ id: string; name: string; input: unknown }> };
+
+  const reg = new ToolRegistry();
+  // 一个总是成功、但不算任何进度的工具：循环只会因步数用尽而停
+  reg.register({
+    name: 'fake_idle',
+    title: '空转工具',
+    description: '总是成功，不产生里程碑',
+    inputSchema: { type: 'object', properties: {} },
+    idempotent: true,
+    implemented: true,
+    handler: async () => ({ ok: true, data: { ok: true } }),
   });
+
+  let i = 0;
+  const provider = {
+    complete: async (): Promise<Resp> => ({
+      content: '',
+      toolCalls: [{ id: 'c' + ++i, name: 'fake_idle', input: { i } }],
+    }),
+  };
+  const sess = Session.openOrCreate(`test-budget-${Date.now()}`);
+  const loop = new AgentLoop(reg as never, provider as never, sess, {
+    maxSteps: 3,
+    hardMaxSteps: 4,
+    stallSteps: 1,
+    toolFilter: (name: string) => name === 'fake_idle',
+  });
+
   const r = await loop.run('测试进度摘要');
   assert.equal(r.ok, false);
-  assert.equal(r.failedAt, 'maxSteps');
+  assert.equal(r.failedAt, 'maxSteps', '应当是步数用尽而停，不是连续失败');
   assert.match(r.summary, /进度：/, '中止摘要必须带进度');
-  assert.match(r.summary, /已完成|还没做/, '应列出里程碑');
+  assert.match(r.summary, /还没做/, '应列出还没做的里程碑');
 });

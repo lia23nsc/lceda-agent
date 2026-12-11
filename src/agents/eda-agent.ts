@@ -84,7 +84,9 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
    - **eda_pcb_pour({nets: ["GND"], layers: [1]})** → GND 铺铜
    - **eda_pcb_silkscreen({title})** → 标位号 + 板名（装配必需，不要漏）
    - eda_pcb_status → 确认元件/焊盘/板框/飞线
-   - eda_fab → 导出 Gerber/BOM/坐标
+   - eda_fab → 导出 Gerber/BOM/坐标。**它自带制造闸门**：官方 DRC 没过或有飞线时会返回
+     FAB_GATE_BLOCKED 拒绝导出。被拦下就按 data.gate.issues 修，修完重新导出。
+     **绝不传 force 绕过**——强行导出的文件带 unverified 标记，是不能下单的废板。
    - 再跑 eda_review({scope:"pcb"}) 确认 PCB（**DRC 必须是 0 错误**）
 
 ### B. 改版（工程里已有电路，只改一部分）

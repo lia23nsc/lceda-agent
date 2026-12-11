@@ -88,6 +88,26 @@ export async function ensureProject(
     // 实测返回 undefined 却**不抛错**——于是 catch 里 err 是空串，
     // 最终报出「createFailed:」后面什么都没有，根本没法定位。
     // 新开一个裸编辑器窗口（ready=notLoaded、没有任何可复用工程）时必现。
+    // **创建前先确认登录态。**
+    //
+    // 实测踩过：编辑器窗口是 ONLINE 模式、桥接正常，但登录态过期后
+    // sys_Environment.getUserInfo() 返回空对象（keys 为空），
+    // 此时 createProject 内部读用户拿到 undefined，抛出
+    // "Cannot read properties of undefined (reading 'uuid')" / "(reading 'username')"。
+    // Agent 看到这种报错完全无从下手，只会反复重试。
+    // 这里提前判一次，把原因说清楚。
+    let loginErr = '';
+    try {
+      const ui = await eda.sys_Environment.getUserInfo();
+      const keys = ui && typeof ui === 'object' ? Object.keys(ui) : [];
+      if (keys.length === 0) loginErr = 'NOT_LOGGED_IN';
+    } catch (e) {
+      loginErr = 'NOT_LOGGED_IN';
+    }
+    if (loginErr) {
+      return { projectId: '', reused: false, state: 'notLoggedIn' };
+    }
+
     const projName = ${JSON.stringify(name)}.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'board';
     let uuid = '';
     let err = '';
@@ -128,7 +148,15 @@ export async function ensureProject(
     return { projectId: uuid, reused: false, state };
   `;
   const r = await run<{ projectId: string; reused: boolean; state: string }>({ sessionId, ...opts }, code);
-  if (!r.projectId) throw new Error(`既无法创建、也没有可复用的就绪工程（${r.state}）`);
+  if (!r.projectId) {
+    if (r.state === 'notLoggedIn') {
+      throw new Error(
+        '编辑器未登录（登录态已过期）。请在嘉立创EDA窗口里重新登录，然后重试。' +
+          '这不是代码问题，重试 eda_project 不会成功',
+      );
+    }
+    throw new Error(`既无法创建、也没有可复用的就绪工程（${r.state}）`);
+  }
   return r;
 }
 

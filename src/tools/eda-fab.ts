@@ -76,7 +76,7 @@ export type FabResult = {
  * @param input.outDir  相对工程目录的输出目录，默认 build/fab
  */
 export async function edaFab(
-  input: { formats?: FabFormat[]; outDir?: string },
+  input: { formats?: FabFormat[]; outDir?: string; force?: boolean },
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -86,6 +86,48 @@ export async function edaFab(
     }
     const cli = cliPath();
     const sessionId = st.sessionId;
+
+    // ======================= 制造闸门 =======================
+    //
+    // **导出制造文件前，官方 DRC 必须通过、飞线必须为 0。**
+    //
+    // 在此之前 eda_fab 没有任何检查：一块「9 个未连接 + 网表不一致」的板子
+    // 可以直接导出 Gerber 交付。项目原则是「宁可如实失败」，但它只到 review 为止，
+    // 没有延伸到交付。闸门放在代码里，不靠提示词——
+    // 项目自己的记录证明过：playbook 写了「别原样重试」，模型照样重试。
+    //
+    // 判据全部用官方 API。官方 DRC 不可用时**拒绝**而不是放行：
+    // 「检查不了」不等于「没问题」。
+    const { judgeGate, GATE_COLLECT_JS } = await import('../lceda/fab-gate.ts');
+    const collected = await invoke<Record<string, unknown>>(sessionId, GATE_COLLECT_JS, {
+      cliPath: cli,
+      timeoutMs: 120_000,
+    }).catch(() => null);
+    const gate = judgeGate({
+      pcbFound: Boolean(collected?.value?.pcbFound),
+      drcAvailable: Boolean(collected?.value?.drcAvailable),
+      drcPassed: (collected?.value?.drcPassed as boolean | null | undefined) ?? null,
+      violations: (collected?.value?.violations as Array<{ errorType?: string; obj1Type?: string; obj2Type?: string }>) ?? [],
+      ratlines: (collected?.value?.ratlines as number | null | undefined) ?? null,
+      ratlineNets: (collected?.value?.ratlineNets as string[] | undefined) ?? [],
+    });
+
+    if (!gate.ok) {
+      // force=true 才允许强行导出，且结果里永久带上「未经验证」标记。
+      // 默认不走这条路：Agent 没有理由绕过制造检查。
+      if (input.force !== true) {
+        return {
+          ok: false,
+          error: {
+            code: 'FAB_GATE_BLOCKED',
+            message: gate.summary,
+            fixHint: gate.issues.map((i) => i.fixHint).join('；'),
+          },
+          data: { gate: { ok: false, issues: gate.issues } },
+        } as ToolResult;
+      }
+    }
+
     const formats = input.formats?.length ? input.formats : (['gerber', 'bom', 'pickplace'] as FabFormat[]);
 
     // 输出目录：必须是绝对路径，编辑器要直接写磁盘
@@ -277,14 +319,20 @@ export async function edaFab(
       warnings,
     };
 
+    // 闸门结论随结果一起返回。强行导出（force）的文件带 unverified 标记，
+    // Agent 和用户都能看出「这批文件没有通过制造检查」。
+    const unverified = !gate.ok;
     return {
       ok: true,
       data: {
         ...result,
-        hint:
-          warnings.length > 0
+        gate: { ok: gate.ok, summary: gate.summary, ...(gate.issues.length ? { issues: gate.issues } : {}) },
+        ...(unverified ? { unverified: true } : {}),
+        hint: unverified
+          ? '⚠ 这些文件**未通过制造前检查**（' + gate.summary + '），不能直接下单。先按 issues 修复，再不带 force 重新导出'
+          : warnings.length > 0
             ? '有警告：先用 eda_place 在 PCB 上放元件、画板框，再重新导出才能下单'
-            : '制造文件已导出，可直接上传嘉立创下单',
+            : gate.summary + '。制造文件已导出，可上传嘉立创下单',
       },
     };
   } catch (err) {

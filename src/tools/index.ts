@@ -786,6 +786,8 @@ export function createRegistry(): ToolRegistry {
   // ----- A 路径：直接驱动嘉立创EDA 编辑器（模型可自主编排这几步） -----
   reg.register({
     name: 'eda_project',
+    // 前置条件：编辑器必须已登录。未登录时 getUserInfo() 返回空对象，createProject 会抛出难懂的 uuid 错误。
+    // 工具内部已提前判断并给出明确提示（见 workflow.ts 的 createProjectOrReuse）。
     title: '打开工程上下文',
     description:
       '在嘉立创EDA 编辑器里准备工程与原理图图页，返回 projectId/schematicName/pageName。后续 eda_place/eda_wiring 都依赖这个上下文。',
@@ -817,7 +819,7 @@ export function createRegistry(): ToolRegistry {
     name: 'eda_fab',
     title: '导出制造文件',
     description:
-      '把 PCB 导出成可下单的制造文件：Gerber（制版）、BOM（物料）、PickAndPlace（贴片坐标）。全走官方 API，格式即嘉立创要求。会报告 PCB 元件数与板框状态，识别"导出成功但空板"。',
+      '把 PCB 导出成可下单的制造文件：Gerber（制版）、BOM（物料）、PickAndPlace（贴片坐标）。全走官方 API，格式即嘉立创要求。\n\n**导出前有制造闸门**：官方 DRC 必须通过、板上不能有飞线，否则拒绝导出并返回 FAB_GATE_BLOCKED。被拦下时按 fixHint 修复后重新调用，**不要用 force 绕过**——强行导出的文件带 unverified 标记，不能下单。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -827,11 +829,12 @@ export function createRegistry(): ToolRegistry {
           description: '要导出的类型，默认 gerber+bom+pickplace',
         },
         outDir: { type: 'string', description: '相对工程目录的输出目录，默认 build/fab' },
+        force: { type: 'boolean', description: '跳过制造闸门强行导出（默认 false）。仅在用户明确要求"先出文件我自己检查"时使用，结果会带 unverified 标记' },
       },
     },
     idempotent: true,
     implemented: true,
-    handler: async (i: { formats?: never; outDir?: string }, ctx: ToolContext) => edaFab(i, ctx),
+    handler: async (i: { formats?: never; outDir?: string; force?: boolean }, ctx: ToolContext) => edaFab(i, ctx),
   });
 
   reg.register({

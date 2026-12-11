@@ -90,6 +90,27 @@ const PLAYBOOKS: Record<string, Playbook> = {
       '不确定该连谁：eda_inspect({full:true}) 先看现有网络',
     ],
   },
+  EDA_PROJECT_FAILED: {
+    retryable: false,
+    wrongMove: '**不要反复重试 eda_project**——如果消息里写着「未登录」，重试多少次都一样',
+    steps: [
+      '消息含「未登录」→ 这是环境问题：停下来告诉用户「请在嘉立创EDA窗口里重新登录」，然后结束本轮',
+      '消息含 createFailed 且不是登录问题 → 可能是工程重名，换一个 boardName 再试一次',
+      '其它情况 → 用 eda_pcb_status 或重新打开编辑器窗口确认状态，不要连续调用',
+    ],
+  },
+  FAB_GATE_BLOCKED: {
+    retryable: true,
+    wrongMove: '**不要传 force 绕过闸门**——被拦下说明这块板不能制造，强行导出的文件是废板',
+    steps: [
+      '看 data.gate.issues 里的分类：DRC_FAILED 按 issues 里的类型逐类修，RATLINES 说明还有线没布通',
+      'No Connection 多 → 多数是网络没同步全：eda_pcb_sync 后看返回的 netSource 是否为 official',
+      'Netlist Error → 原理图和 PCB 网表不一致：检查 eda_wiring 是否漏了连接器的脚（看 floatingPins）',
+      'Safe Spacing → 密引脚板先 eda_pcb_rules({action:"set",preset:"fine"}) 再重布',
+      'DRC_UNAVAILABLE → PCB 没激活，先 eda_pcb_status，不要反复调 eda_fab',
+      '修完重新 eda_fab（不带 force）',
+    ],
+  },
   DUPLICATE_CALL_BLOCKED: {
     retryable: false,
     wrongMove: '**不要再用同样的参数调一次**——正是因为你这么做了，系统才拦下这次调用',
