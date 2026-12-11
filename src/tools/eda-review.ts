@@ -7,7 +7,8 @@
  *
  * 三个来源各自解决一类错误：
  *  · **ERC**（`runErc`）：悬空引脚、单引脚网络、输出对输出、电源短路——原理图层的电气错误
- *  · **DRC**（`runDrcOnGeometry`）：焊盘间距、走线间距、线宽、板边距——PCB 层的几何错误
+ *  · **DRC**：走编辑器里的官方 pcb_Drc（按板子自己的设计规则检查，唯一权威）。
+ *    官方不可用时判 fail 并说明「PCB 未验证」，不再退回自研判据
  *  · **DFM**（`runDfm`）：嘉立创工艺能力（板厚/线宽/孔距/层数）——能不能真的造出来
  *
  * 数据来源是编辑器实时状态（`extract.ts`），所以审查结果反映的是"现在图上是啥"，
@@ -18,7 +19,6 @@ import type { ToolContext, ToolResult } from '../agent/types.ts';
 import type { Diagnostic } from '../lib/eprj3/validate.ts';
 import { runErc, ercSummary } from '../kernel/checker/erc.ts';
 import { analyzeReview, nextRounds, type ReviewAnalysis } from '../kernel/checker/review-analysis.ts';
-import { runDrcOnGeometry, DEFAULT_DRC, type DrcRules } from '../kernel/checker/drc.ts';
 import { runDfm, loadDfmTable, contextFromGeometry } from '../kernel/checker/dfm.ts';
 import { extractNetlist, extractPcbGeometry } from '../lceda/extract.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
@@ -76,8 +76,8 @@ export type ReviewResult = {
     hasOutline: boolean;
     outlineSegments: number;
     drc: {
-      /** official=编辑器板规 DRC（权威）/ local=自研兜底 */
-      source?: 'official' | 'local';
+      /** official=编辑器板规 DRC（权威）/ unavailable=无法执行，PCB 未验证 */
+      source?: 'official' | 'unavailable';
       errors: number;
       warnings?: number;
       issues: Array<{ code: string; severity: string; message: string; fixHint?: string }>;
@@ -198,7 +198,6 @@ export async function edaReview(
         notes.push('工程里没有 PCB 文档，跳过 PCB 与 DFM 检查');
       } else {
         const ex = await extractPcbGeometry(c, pcbUuid);
-        const rules: Partial<DrcRules> = {};
 
         // ---- DRC：**官方优先，自研兜底** ----
         //
@@ -242,7 +241,7 @@ export async function edaReview(
 
         // 统一成 (code, message, fixHint) 三元组，供 mustFix 使用
         const pcbFindings: Array<{ code: string; message: string; fixHint?: string }> = [];
-        let drcSource: 'official' | 'local' = 'official';
+        let drcSource: 'official' | 'unavailable' = 'official';
         let officialNote = '';
 
         if (official.ok && official.value?.ok) {
@@ -265,14 +264,22 @@ export async function edaReview(
             officialNote = '官方 DRC 通过';
           }
         } else {
-          // 兜底：自研 DRC
-          drcSource = 'local';
-          officialNote = `官方 DRC 不可用（${official.value?.err ?? official.error?.message ?? '未知'}），已退回自研检查——结论可能和编辑器 DRC 面板不一致`;
+          // **官方 DRC 不可用时，不再退回自研，而是明确「无法验证」。**
+          //
+          // 原来这里会调用自研的 runDrcOnGeometry 兜底。但自研的判据是硬编码的，
+          // 实测同一块板：自研说 pass 0 错误，官方说 fail 13 错误。
+          // 给出一个偏松的结论，比没有结论更危险——Agent 会据此认为可以交付。
+          // 「检查不了」就如实说检查不了，让调用方去把 PCB 激活后重试。
+          drcSource = 'unavailable';
+          const why = official.value?.err ?? official.error?.message ?? '未知原因';
+          officialNote = `官方 DRC 无法执行（${why}）——**PCB 未经验证，不能据此交付**`;
           notes.push(officialNote);
-          const drc = runDrcOnGeometry(ex.geometry, rules);
-          for (const d of blocking(drc.diagnostics).slice(0, 40)) {
-            pcbFindings.push({ code: d.code, message: d.message, ...(d.fixHint ? { fixHint: d.fixHint } : {}) });
-          }
+          blocked.push({
+            area: 'pcb',
+            code: 'DRC_UNAVAILABLE',
+            message: officialNote,
+            reason: 'pcb_Drc.check 没有返回结果，通常是 PCB 文档未激活',
+          });
         }
 
         const drcErrors = pcbFindings.length;
@@ -396,11 +403,13 @@ export async function edaReview(
     // ---------- 结论 ----------
     result.verdict = mustFix.length > 0 ? 'fail' : blocked.length > 0 || notes.length > 0 ? 'warn' : 'pass';
 
-    // 默认 DRC 阈值一并回报，方便判断"是不是规则太松"
-    if (scope !== 'sch') {
-      notes.push(
-        `DRC 阈值：间距 ${DEFAULT_DRC.minClearanceMm}mm / 边距 ${DEFAULT_DRC.minEdgeClearanceMm}mm / 线宽 ${DEFAULT_DRC.minTraceWidthMm}mm`,
-      );
+    // **「PCB 未验证」不能只算 warn。**
+    //
+    // 原来的规则是 mustFix 为空时，blocked 只让 verdict 降成 warn。
+    // 但 DRC_UNAVAILABLE 的含义是「这块板没被检查过」，Agent 看到 warn 很可能继续往下导出。
+    // 未验证的板子和验证不通过的板子一样不能交付，所以直接判 fail。
+    if (blocked.some((b) => b.code === 'DRC_UNAVAILABLE')) {
+      result.verdict = 'fail';
     }
 
     // ---- 归组分析 + 跨轮次对比 ----
