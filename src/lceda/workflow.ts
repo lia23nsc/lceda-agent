@@ -818,6 +818,44 @@ export async function createNetFlag(
 }
 
 /**
+ * 把指定网络的标签恢复为可见。
+ *
+ * 背景：dedupeAttributeText 以前的存活列表只收录器件，而网络标签的父图元是导线，
+ * 于是标签被当成孤儿全部关掉。规则修正后新标签不会再被误关，
+ * 但**以前被关掉的不会自己恢复**，eda_wiring 在网络表不变时又会跳过、不重新创建标签。
+ * 所以连线结束时显式恢复一次。
+ *
+ * 只处理「父图元是导线、内容是本次声明的网络名、当前不可见」的属性，
+ * 不碰其他文字，避免把本来就该隐藏的重复文字重新显示出来。
+ *
+ * 注意：写入是异步的，设置后要等约 1 秒才能读到，这里设置完不回读。
+ * 返回恢复的数量。
+ */
+export async function restoreNetLabels(ctx: LcedaContext, nets: string[]): Promise<number> {
+  if (nets.length === 0) return 0;
+  const code = `
+    const NETS = ${JSON.stringify(nets.map((n) => String(n)))};
+    const wires = (await eda.sch_PrimitiveWire.getAll().catch(() => [])) || [];
+    const wireIds = new Set(wires.map(w => String(w.primitiveId || '')));
+    const attrs = (await eda.sch_PrimitiveAttribute.getAll().catch(() => [])) || [];
+    let restored = 0;
+    for (const a of attrs) {
+      const val = String(a.value || '').trim();
+      if (NETS.indexOf(val) < 0) continue;
+      if (!wireIds.has(String(a.parentPrimitiveId || ''))) continue;
+      if (a.valueVisible === true || a.keyVisible === true) continue;
+      try {
+        await eda.sch_PrimitiveAttribute.modify(String(a.primitiveId || ''), { keyVisible: false, valueVisible: true });
+        restored++;
+      } catch (e) {}
+    }
+    return restored;
+  `;
+  const r = await run<number>(ctx, code);
+  return typeof r === 'number' ? r : 0;
+}
+
+/**
  * 清理画面上「重复显示」的属性文字（不删图元，只关可见性）。
  *
  * 背景：`sch_PrimitiveAttribute` 不支持删除，而删器件/符号时属性会残留成孤儿，
@@ -831,7 +869,17 @@ export async function dedupeAttributeText(
 ): Promise<{ hidden: number; orphans: number }> {
   const code = `
     const comps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+    // **存活列表必须包含导线，不能只收器件。**
+    //
+    // 网络标签的父图元是导线。以前这里只收录器件，于是每个网络标签的父图元
+    // 都不在列表里，被当成「删符号后残留的孤儿」全部关掉——
+    // 实测连线后信号网络的标签可见数为 0，图上看不到任何网络名。
+    // 电源和地网络不受影响，因为它们的网络名显示在电源符号（属于器件）上。
+    const wires = (await eda.sch_PrimitiveWire.getAll().catch(() => [])) || [];
     const alive = new Set(comps.map(c => String(c.primitiveId || '')));
+    for (const w of wires) alive.add(String(w.primitiveId || ''));
+    // 图纸根节点也是合法的父图元：直接创建在网络标签层级的文字就挂在它下面
+    alive.add('$$root');
     const attrs = (await eda.sch_PrimitiveAttribute.getAll().catch(() => [])) || [];
     const byParent = {};
     let orphans = 0;

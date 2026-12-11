@@ -1136,6 +1136,23 @@ export async function edaWiring(
       /* 去重失败不阻塞，但会在返回值里体现 */
     }
 
+    // ---- 把网络标签恢复为可见 ----
+    //
+    // 以前的清理步骤把「父图元不是器件」的文字一律当成孤儿关掉，
+    // 而网络标签的父图元是导线，所以信号网络的标签全部被隐藏了。
+    // 清理规则已经修正（存活列表加入导线），但**以前被关掉的标签不会自己恢复**，
+    // 而且本工具在网络表不变时会直接跳过、不重新创建标签。
+    // 所以这里显式把本次声明网络的标签设回可见。
+    //
+    // 注意：写入是异步的，设置后要等约 1 秒才读得到，这里不回读，由后面的核对步骤确认。
+    let labelsRestored = 0;
+    try {
+      const { restoreNetLabels } = await import('../lceda/workflow.ts');
+      labelsRestored = await restoreNetLabels(c, nets.map((n) => n.name));
+    } catch {
+      /* 恢复失败不阻塞 */
+    }
+
     // ---- 画完立刻核对：图上真的有几个网络？----
     //
     // **这道校验是为了防止"静默做出短路板"。**
@@ -1233,6 +1250,8 @@ export async function edaWiring(
         purgedFlags,
         /** 关掉的重复/孤儿属性文字数（原理图上重复的 GND/VCC 文字来源） */
         dedupedAttributes: deduped.hidden,
+        /** 本次恢复为可见的网络标签数 */
+        labelsRestored,
         orphanAttributes: deduped.orphans,
         symbolNets: symbols.map((x) => x.net),
         nets: declared,
