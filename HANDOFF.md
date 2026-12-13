@@ -43,6 +43,15 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 一、最近改动（**倒序，最新在上**）
 
+### 2026-12-14 · P1-07 真实三轮通过，M2 完成
+
+- `ecffe39` 修复新建工程的窗口选择。原先优先选择已加载工程的窗口，出现创建返回 UUID 但打开失败、原工程仍活动。相同 HALF_OFFLINE 模式下，已登录的空白窗口可打开新工程并回读一致的 UUID。现在 `fresh:true` 单独开窗，最多等待约 10 秒加载登录信息，窗口已占用或用户信息持续为空则停止。非 fresh 仍走原选择逻辑。
+- `0bdcadd` 修复新工程默认 Board 未读到时的补建问题。前一批 `305948c7bdc3436396b1d7427c920733/batch/bae5c8bd-b60` 第三轮走补建路径，P2 页所属 Board 无 PCB，另一 Board 只有 PCB，停在 SYNC。现等待唯一默认 Board 同时具备原理图、图页、PCB 的 UUID，约 20 秒仍不完整则在 PROJECT 停止，不再自动补建。
+- 本机批次 `E:\Codex_project\typec-acceptance\316e48f6380a435084f6b275db151533\batch\5664982e-827`。每轮的 `.wish/session.json`、`transcripts` 和 `build/fab` 保存完整证据。三轮均使用 `qwen:qwen-plus`，独立窗口、任务和工程，各 15 次注册表调用和 1 次本地复核，终态 DONE、version 10、nextSeq 16。旧失败批次未混入。三轮约 130、132、130 秒。全批次续验复核通过。去除注释、按实际选用的光圈定义归一化后，三轮 Gerber 绘图指令和钻孔数据一致。
+- 每轮 4 件、4 网，板框由 1150×1100 自动扩至 1190×1100 mil。官方 DRC 通过、0 飞线，原理图和 PCB 焊盘网表逐引脚相符。逐份核对路径、大小、SHA-256，解包检查铜层、板框、阻焊、锡膏和钻孔，复核 BOM 三行四件及四个位号坐标。坐标表仅 R1、R2 标为 SMD，装配前核对 J1 和 P1 工艺。未进行实物测试。
+- 回归含新加的冷启动、窗口占用和未登录用例，以及延迟关联和文档缺失用例。定向 38 通过、全量 511 通过，各跳过 1 项 Windows 符号链接权限测试。类型检查退出 2，和 469aa4b 同为 283 条，忽略行列和副本根路径后无新增。
+- 仅验收固定料号参考任务。后续 P2 改为确定性连线，单独验证零模型请求。自由选型及跨 API 表现另验。
+
 ### 2026-12-14 · P1-06/P1-07 离线出口与真实批次入口
 
 - 新增 `src/agents/typec-reference.ts`，CLI 参考模式和三轮脚本现在共用 `runTypecReference`、`runWorkflow`、同一注册表契约和同一转录格式。每轮只执行一次 PROJECT，正常轨迹为 16 步、15 次注册表调用、1 次提案。
@@ -604,7 +613,7 @@ Agent 用 32 步走到 review 通过，只差最后 `eda_fab`（步数用尽）�
 
 ## 二、当前状态（一句话）
 
-A 路径旧版 Type-C 固定料号参考用例已通过三轮，M1 工作流设计已定稿，P0 离线卡已全部通过，下一步按[任务队列](docs/development/ROADMAP.md)执行 P1-01。自由选型、新工作流的真实 EDA 验收和跨模型完整验收仍待实测。
+M2 已通过。新工作流固定料号参考板连续三轮完成真实制造文件验收。下一步为 M3 确定性连线，零模型、自由选型和跨 API 验收尚未完成。
 
 ## 三、最重要的一个事实
 
@@ -783,9 +792,10 @@ node src/cli.ts agent "..." projects/x     # agent 自己会调 eda_snapshot
 
 | 现象 | 原因 | 正确做法 |
 |---|---|---|
+| 新工程能画图但 PCB_SYNC_FAILED | 补建后原理图和 PCB 分属两块 Board | 等待同一块默认 Board 文档齐全，超时停止 |
 | `getReadyState()` 一直 `notLoaded` | 只 `createProject` 没 `openProject` + `waitForReady` | create → open → waitForReady |
 | 所有查询返回 `null` | 工程未就绪 | 同上 |
-| `createProject` 在新 session 返回空 | ONLINE 模式 + 新空白 session 下不稳定 | **复用已 ready 的 session**（`ensureProject(reuse:true)`） |
+| 新窗口用户信息暂空，或在已加载工程的窗口创建成功但 openProject 返回 false | 登录信息可能延迟，旧工程可能仍占用窗口 | fresh 独立开空白窗口，等待登录，再创建、打开、等就绪并核对活动 UUID |
 | `createSchematic` 返回 `undefined` | 返回值不可靠 | **创建后回读 `getAllSchematicsInfo()`** 定位实际文档 |
 | `getAllProjectsUuid()` 返回 `[]` | 它是工作区级 API，不是"当前工程" | 用 `getAllSchematicsInfo` / `getAllBoardsInfo` 查内容 |
 | 文档查 `dmt_Project` 报不存在 | 文档里类名是 `DMT_Project`（大写） | `doc api --class-name DMT_Project` |
