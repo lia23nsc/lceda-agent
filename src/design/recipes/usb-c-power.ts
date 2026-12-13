@@ -81,7 +81,7 @@ function uniqueBy(pins: Array<{ number: string; name: string }>, name: string): 
   return matches.length === 1 ? matches[0]!.number : null;
 }
 
-function expectedNets(state: FlowState): Check<PinNet[]> {
+export function expectedNets(state: FlowState): Check<PinNet[]> {
   const usb = state.placed.usb;
   const cc1 = state.placed.cc1;
   const cc2 = state.placed.cc2;
@@ -93,6 +93,13 @@ function expectedNets(state: FlowState): Check<PinNet[]> {
   const cc1C = cc1!;
   const cc2C = cc2!;
   const outputC = output!;
+  const signalPins = usbC.pins
+    .filter(pin => !(pin.number === '7' && pin.name === 'EH'))
+    .map(pin => pin.number + '=' + pin.name).sort();
+  if (!exact(signalPins, ['A12=GND', 'A5=CC1', 'A9=VBUS', 'B12=GND', 'B5=CC2', 'B9=VBUS']) ||
+      usbC.pins.length > 7 || [cc1C, cc2C, outputC].some(part => part.pins.length !== 2)) {
+    return failure('WORKFLOW_EVIDENCE_MISSING', 'Unexpected reference pin inventory');
+  }
   const vbusPins = usbC.pins.filter((pin) => pin.name === 'VBUS').map((pin) => pin.number);
   const gndPins = usbC.pins.filter((pin) => pin.name === 'GND').map((pin) => pin.number);
   const usbCc1 = uniqueBy(usbC.pins, 'CC1');

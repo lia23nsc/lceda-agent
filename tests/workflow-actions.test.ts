@@ -9,7 +9,7 @@ import {
   type FlowState,
 } from '../src/agent/workflow-state.ts';
 import {
-  checkAction,
+  checkAction, expectedNets,
   nextAction,
   referenceSpec,
 } from '../src/design/recipes/usb-c-power.ts';
@@ -203,4 +203,19 @@ test('终态、阻塞态和待决态没有可用动作', () => {
     assert.equal(result.ok, false);
     assert.equal(result.ok === false && result.error.code, 'WORKFLOW_RECONCILE_REQUIRED');
   }
+});
+
+test('reference rules accept reordered signals and only 7=EH as an extra pin', () => {
+  const state = advanceThrough(7);
+  const pins = state.placed.usb!.pins;
+  pins.reverse();
+  pins.push({ ...pins[0]!, number: '7', name: 'EH' });
+  const generated = expectedNets(state);
+  assert.equal(generated.ok, true);
+  if (generated.ok) assert.deepEqual(generated.value, fixtureNets.map(net => ({ ...net, pins: [...net.pins].sort() })));
+  pins.at(-1)!.name = 'unknown';
+  assert.equal(expectedNets(state).ok, false);
+  pins.pop();
+  pins.splice(pins.findIndex(pin => pin.number === 'A9'), 1);
+  assert.equal(expectedNets(state).ok, false);
 });

@@ -43,6 +43,20 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 一、最近改动（**倒序，最新在上**）
 
+### 2026-12-14 · M3 确定性参考板验收
+
+- P2-01 至 P2-04 完成。规则模式标识 `rules:usb-c-power/v1`，不解析模型配置，不提供模型实例。原模型入口仍可用。两个模式不能混用续验。固定参考器件的六个信号脚必须匹配，允许 7=EH 不接线。独立拓扑评测保持独立。
+- 正式批次 `E:\Codex_project\typec-acceptance\m3-20261214-1797187221407-final\72c9d0e8-7d6`。每轮独立任务、工程、会话，均 DONE，16 步、15 次工具调用。Node 进程以拒绝并计数的 fetch 运行，三轮合计 0 次。官方 DRC 通过、0 飞线，原理图和 PCB 焊盘逐引脚一致。已复核三个制造包的内容、大小及摘要。早期验证批次单独保留。
+- 参考批次只对本次新跑且复核成功的窗口回读 UUID 后执行 session close。续验、身份不符、失败时不自动关闭。单轮交互入口保留窗口供查看。
+- 定向 20 通过。全量 514 通过、1 条符号链接测试跳过。类型检查退出 2，与 d2bf826 相比 283 条诊断无变化。下一步 P3 自由选型。
+
+```powershell
+Set-Location -LiteralPath 'E:\DeepSeek Harness\agent搭建'
+$root = Join-Path 'E:\Codex_project\typec-acceptance' ([guid]::NewGuid().ToString('N'))
+node src/cli.ts agent typec-reference (Join-Path $root 'single') --reference-parts --require-fab --deterministic
+node scripts/e2e-typec-agent.ts (Join-Path $root 'batch') --reference-parts --deterministic
+```
+
 ### 2026-12-14 · P1-07 真实三轮通过，M2 完成
 
 - `ecffe39` 修复新建工程的窗口选择。原先优先选择已加载工程的窗口，出现创建返回 UUID 但打开失败、原工程仍活动。相同 HALF_OFFLINE 模式下，已登录的空白窗口可打开新工程并回读一致的 UUID。现在 `fresh:true` 单独开窗，最多等待约 10 秒加载登录信息，窗口已占用或用户信息持续为空则停止。非 fresh 仍走原选择逻辑。
@@ -613,7 +627,7 @@ Agent 用 32 步走到 review 通过，只差最后 `eda_fab`（步数用尽）�
 
 ## 二、当前状态（一句话）
 
-M2 已通过。新工作流固定料号参考板连续三轮完成真实制造文件验收。下一步为 M3 确定性连线，零模型、自由选型和跨 API 验收尚未完成。
+M3 已通过，固定 Type-C 参考板可在零模型请求下完成三轮真实验收。下一步为 P3 自由选型，跨 API 结论仍待独立验收。
 
 ## 三、最重要的一个事实
 

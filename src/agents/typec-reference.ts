@@ -24,7 +24,7 @@ import {
   type VerifiedFile,
 } from '../agent/workflow-state.ts';
 import { verifyFabFiles, type FabBundle } from '../agent/delivery.ts';
-import { referenceSpec, nextAction } from '../design/recipes/usb-c-power.ts';
+import { referenceSpec, nextAction, expectedNets } from '../design/recipes/usb-c-power.ts';
 import type {
   JsonSchema,
   LlmMessage,
@@ -36,6 +36,7 @@ import type {
   ToolSpec,
 } from '../agent/types.ts';
 
+export const RULE_ID = 'rules:usb-c-power/v1';
 export const TYPEC_REFERENCE_TASK = 'typec-reference/v1';
 
 export type ReferenceRegistry = Pick<ToolRegistry, 'call'>;
@@ -63,7 +64,7 @@ export type ReferenceDependencies = {
 
 export type ReferenceOptions = {
   dir: string;
-  provider: LlmProvider;
+  provider: LlmProvider | null;
   modelId: string;
   maxSteps?: number;
   /** Optional direct injection, useful for offline tests. */
@@ -181,7 +182,7 @@ function setup(code: ReferenceSetupCode, message: string): never {
 
 function normalizeOptions(opts: ReferenceOptions): {
   dir: string;
-  provider: LlmProvider;
+  provider: LlmProvider | null;
   modelId: string;
   maxSteps: number;
   deps: ReferenceDependencies;
@@ -189,7 +190,8 @@ function normalizeOptions(opts: ReferenceOptions): {
   if (!opts || typeof opts !== 'object') setup('INVALID_INPUT', '参考入口必须提供选项对象');
   const dir = typeof opts.dir === 'string' ? resolve(opts.dir) : '';
   if (!dir) setup('INVALID_INPUT', '参考入口必须提供新工程目录');
-  if (!opts.provider || typeof opts.provider.complete !== 'function') {
+  if (opts.provider === null ? opts.modelId !== RULE_ID :
+      !opts.provider || typeof opts.provider.complete !== 'function' || opts.modelId?.trim() === RULE_ID) {
     setup('INVALID_INPUT', '参考入口必须提供模型 provider');
   }
   if (typeof opts.modelId !== 'string' || opts.modelId.trim() === '') {
@@ -550,14 +552,21 @@ export async function verifyReferenceRound(opts: {
 function workflowDependencies(
   session: SessionHandle,
   registry: ReferenceRegistry,
-  provider: LlmProvider,
+  provider: LlmProvider | null,
   transcript: ReferenceTranscript,
   verify: ReferenceVerify,
 ): WorkflowDependencies {
   return {
     session,
     call: (name, input, ctx) => registry.call(name, input, ctx),
-    propose: (placed) => proposeWiring(provider, session, placed),
+    propose: async (placed) => {
+      if (provider) return proposeWiring(provider, session, placed);
+      const flow = readFlow(session.state.design);
+      if (!flow.ok || flow.value?.stage !== 'WIRE') throw new Error('Missing WIRE snapshot');
+      const nets = expectedNets(flow.value);
+      if (!nets.ok) throw new ProposalError(nets.error);
+      return { nets: nets.value };
+    },
     verify,
     record: (step) => recordStep(transcript, step),
   };

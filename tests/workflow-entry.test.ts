@@ -138,7 +138,7 @@ function validReply(): LlmResponse {
   };
 }
 
-async function runFixture(dir: string, provider: LlmProvider) {
+async function runFixture(dir: string, provider: LlmProvider | null) {
   const session = new MemorySession(dir);
   const registry = fixtureRegistry();
   const materialized = materializeFiles(dir);
@@ -150,7 +150,7 @@ async function runFixture(dir: string, provider: LlmProvider) {
   const result = await runTypecReference({
     dir,
     provider,
-    modelId: 'fixture-model@fixture-endpoint',
+    modelId: provider === null ? 'rules:usb-c-power/v1' : 'fixture-model@fixture-endpoint',
     session: session as unknown as SessionHandle,
     registry,
     transcript,
@@ -276,4 +276,25 @@ test('CLI 参考入口缺凭据时在会话和工程写入前退出 2，不请�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('deterministic completes all steps without a provider', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wish-rules-'));
+  try {
+    const run = await runFixture(dir, null);
+    assert.equal(run.registry.calls.length, 15);
+    assert.equal((await verifyReferenceRound({ dir, modelId: 'rules:usb-c-power/v1' })).ok, true);
+    assert.equal((await verifyReferenceRound({ dir, modelId: 'fixture-model@fixture-endpoint' })).ok, false);
+    assert.equal(run.result.ok, true, run.result.summary);
+    assert.equal(run.result.steps.length, 16);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('rule identity cannot be paired with a model or silently substituted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wish-mode-'));
+  try {
+    await assert.rejects(runTypecReference({ dir, modelId: 'rules:usb-c-power/v1', provider: providerWith([]) }), /provider/);
+    await assert.rejects(runTypecReference({ dir, modelId: 'fixture', provider: null }), /provider/);
+    assert.equal(existsSync(join(dir, '.wish')), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,13 +1,14 @@
 /** Repeat the same real-model task against three newly created EDA projects. */
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative, resolve } from 'node:path';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, statSync, readFileSync } from 'node:fs';
+import { invoke, runCli } from '../src/lceda/cli.ts';
 import { Session } from '../src/agent/session.ts';
 import { TranscriptStore } from '../src/agent/transcript.ts';
 import { acceptanceModelId, resolveProvider } from '../src/agents/key-source.ts';
 import { runEdaAgent } from '../src/agents/eda-agent.ts';
 import {
-  runTypecReference,
+  RULE_ID, runTypecReference,
   verifyReferenceRound,
   type ReferenceRoundEvidence,
 } from '../src/agents/typec-reference.ts';
@@ -33,8 +34,21 @@ const root = resumeRoot ? resolve(resumeRoot) : resolve(directoryArg, runId);
 const registry = createRegistry();
 const projects = new Set<string>();
 let signature: string | undefined;
-const model = resolveProvider();
-const modelId = acceptanceModelId(model);
+const deterministic = process.argv.includes('--deterministic');
+if (deterministic && !reference) throw new Error('--deterministic requires --reference-parts');
+const model = deterministic ? null : resolveProvider();
+const modelId = model ? acceptanceModelId(model) : RULE_ID;
+
+// Only close windows created by this batch, never resumed sessions.
+async function closeVerifiedWindow(dir: string, projectId: string) {
+  const snapshot = JSON.parse(readFileSync(resolve(dir, '.wish/session.json'), 'utf8'));
+  const id = snapshot.design.workflow.project.sessionId;
+  const active = await invoke<string>(id,
+    'const p = await eda.dmt_Project.getCurrentProjectInfo(); return p?.uuid || p?.projectUuid;');
+  if (!active.ok || active.value !== projectId) throw new Error('active project changed');
+  const closed = await runCli<{status: string}>(['session', 'close', '--session', id], { retries: 1 });
+  if (!closed.ok || closed.value?.status !== 'closed') throw new Error('session close failed');
+}
 
 async function runReferenceBatch(): Promise<void> {
   const directories = [1, 2, 3].map((n) => resolve(root, String(n)));
@@ -67,7 +81,7 @@ async function runReferenceBatch(): Promise<void> {
     } else {
       const result = await runTypecReference({
         dir: directory,
-        provider: model.provider,
+        provider: model?.provider ?? null,
         modelId,
         taskId: randomUUID(),
       });
@@ -75,6 +89,8 @@ async function runReferenceBatch(): Promise<void> {
       const checked = await verifyReferenceRound({ dir: directory, modelId });
       if (!checked.ok) throw new Error(`第 ${n} 次独立复核失败：${checked.error.message}`);
       evidence = checked.value;
+      await closeVerifiedWindow(directory, evidence.projectId).catch(error =>
+        console.warn('EDA window retained:', error.message));
       console.log(`第 ${n} 次参考工作流通过`, evidence.transcriptPath);
     }
 
@@ -180,7 +196,7 @@ for (let n = 1; n <= 3; n++) {
   transcript.start(goal, modelId, directory);
   const placementEvidence = new Map<string, Placement>();
   const currentDesign = () => sessionDesign(session, placementEvidence);
-  const result = await runEdaAgent(model.provider, session, goal, {
+  const result = await runEdaAgent(model!.provider, session, goal, {
     maxSteps: 55,
     requireVerifiedFab: true,
     useCurrentProject: true,
