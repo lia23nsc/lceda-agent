@@ -7,10 +7,11 @@
  *  · 出错了让它自己换方案，不替它决定。
  */
 
-import type { LlmProvider, RunResult } from '../agent/types.ts';
+import type { LlmProvider, RunResult, Step } from '../agent/types.ts';
 import { AgentLoop } from '../agent/loop.ts';
 import { createRegistry } from '../tools/index.ts';
 import type { Session } from '../agent/session.ts';
+import { currentFab } from '../agent/delivery.ts';
 
 export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立创EDA 专业版编辑器（不是生成文件）。
 
@@ -190,6 +191,18 @@ export type RunAgentOptions = {
   onStepRecorded?: (index: number, tool: string, ok: boolean, ms: number, input: unknown, result: unknown) => void;
 };
 
+/** `--require-fab` 的结束检查：只认当前步骤链中仍有效的制造包元数据。 */
+export function verifiedFabFinish(steps: readonly Step[]): string | undefined {
+  const fab = currentFab(steps.map((step) => ({
+    tool: step.tool,
+    ok: step.result.ok,
+    data: step.result.ok ? step.result.data : undefined,
+  })));
+  return fab
+    ? undefined
+    : '任务未完成。当前版本缺少通过制造闸门的 Gerber、BOM 和贴片坐标。';
+}
+
 export async function runEdaAgent(
   provider: LlmProvider,
   session: Session,
@@ -220,22 +233,7 @@ export async function runEdaAgent(
       if (pcbMutation || name === 'eda_fab') return opts.validateDesign?.() ?? true;
       return true;
     },
-    finishCheck: opts.requireVerifiedFab ? steps => {
-      for (const step of [...steps].reverse()) {
-        if (step.tool === 'eda_fab' && step.result.ok) {
-          const bundle = step.result.data as {
-            unverified?: boolean; gate?: { ok?: boolean }; files?: Array<{ kind: string; bytes: number }>;
-          };
-          const kinds = new Set(bundle.files?.filter(file => file.bytes > 0).map(file => file.kind));
-          if (!bundle.unverified && bundle.gate?.ok && ['gerber', 'bom', 'pickplace'].every(kind => kinds.has(kind))) return;
-          break;
-        }
-        // Failed mutations can leave partial edits. They also invalidate older exports.
-        if (!['eda_inspect', 'eda_review', 'eda_check', 'eda_snapshot', 'eda_search', 'eda_find_substitute',
-          'eda_pcb_status', 'eda_check_footprint'].includes(step.tool)) break;
-      }
-      return '任务未完成。当前版本缺少通过制造闸门的 Gerber、BOM 和贴片坐标。';
-    } : undefined,
+    finishCheck: opts.requireVerifiedFab ? verifiedFabFinish : undefined,
   });
   return loop.run(goal);
 }

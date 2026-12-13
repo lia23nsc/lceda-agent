@@ -12,6 +12,7 @@
  */
 
 import { routingState } from './workflow-checks.ts';
+import { currentFab } from './delivery.ts';
 
 export type ProgressStep = {
   tool: string;
@@ -126,11 +127,12 @@ export function summarizeProgress(steps: ProgressStep[]): ProgressReport {
   }
 
   // ---- 制造文件 ----
-  const fabbed = last('eda_fab');
-  if (fabbed) {
-    done.push('制造文件已导出（Gerber/BOM/贴片坐标）');
+  const fab = currentFab(steps);
+  const hadFabAttempt = steps.some((step) => step.tool === 'eda_fab');
+  if (fab) {
+    done.push('当前版本有通过制造闸门的文件元数据（Gerber/BOM/贴片坐标）');
   } else if (has('eda_pcb_sync')) {
-    remaining.push('eda_fab 导出制造文件');
+    remaining.push('修复当前问题后重新 eda_fab，取得当前版本制造包');
   }
 
   // 还没开始的 PCB 阶段
@@ -148,8 +150,10 @@ export function summarizeProgress(steps: ProgressStep[]): ProgressReport {
 
   // ---- 生成 headline 与 nextAction ----
   let headline: string;
-  if (fabbed) {
-    headline = '已到导出阶段';
+  if (fab) {
+    headline = '当前制造包待文件复核';
+  } else if (hadFabAttempt) {
+    headline = '当前制造包已失效';
   } else if (has('eda_pcb_sync')) {
     headline = routingIncomplete ? 'PCB 布到一半' : 'PCB 进行中';
   } else if (wired) {
@@ -163,20 +167,17 @@ export function summarizeProgress(steps: ProgressStep[]): ProgressReport {
   }
 
   let nextAction: string;
-  if (fabbed) {
-    // 已导出的优先级最高：说明主线走完了。remaining 里可能只是没做的可选步骤
-    // （比如没铺铜、没加丝印），不能因此把「再去做那些」当成下一步主线。
+  if (fab) {
     nextAction =
-      remaining.length > 0
-        ? `主线已完成（制造文件已导出）。还剩这些可完善：${remaining.slice(0, 3).join('、')}；` +
-          '要交付的话先用 eda_review({scope:"pcb"}) 确认没有 DRC 错误'
-        : '流程已走完，用 eda_review({scope:"pcb"}) 确认没有 DRC 错误后即可交付';
+      '当前制造包只通过元数据检查。交付前还要逐一复核本轮目录中的文件存在、字节数和 SHA-256，并人工核对内容';
   } else if (routingIncomplete) {
     const remainingText = num(field(routeStep?.data, 'ratlinesAfter'));
     nextAction = remainingText === undefined
       ? '先调用 eda_pcb_status 复核飞线数量；读数未知时暂停，不要继续制造流程'
       : `先排查剩余 ${remainingText} 条飞线：检查布局、冲突和官方布线回执；` +
         '连续重试没有改善或需要人工补线时停止并报告。只有 eda_pcb_status 核实为 0 飞线后，才能进入制造流程';
+  } else if (hadFabAttempt) {
+    nextAction = '最近一次制造包已失效或导出失败。先修复最新的设计或检查问题，再重新 eda_fab 生成当前版本制造包';
   } else if (remaining.length > 0) {
     nextAction = `下一步：${remaining[0]}`;
   } else {

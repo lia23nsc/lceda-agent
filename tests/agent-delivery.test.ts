@@ -3,9 +3,54 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runEdaAgent } from '../src/agents/eda-agent.ts';
+import { runEdaAgent, verifiedFabFinish } from '../src/agents/eda-agent.ts';
 import { Session } from '../src/agent/session.ts';
-import type { LlmProvider } from '../src/agent/types.ts';
+import type { LlmProvider, Step, ToolResult } from '../src/agent/types.ts';
+
+const fabResult: ToolResult = {
+  ok: true,
+  data: {
+    gate: { ok: true },
+    files: [
+      { kind: 'gerber', path: '/tmp/board.zip', bytes: 100 },
+      { kind: 'bom', path: '/tmp/bom.xlsx', bytes: 80 },
+      { kind: 'pickplace', path: '/tmp/pick-and-place.csv', bytes: 60 },
+    ],
+  },
+};
+
+const step = (index: number, tool: string, result: ToolResult): Step => ({
+  index,
+  tool,
+  input: {},
+  result,
+  ms: 1,
+  at: '2026-12-14T00:00:00.000Z',
+});
+
+test('结束检查复用当前制造包判据', () => {
+  assert.equal(verifiedFabFinish([step(0, 'eda_fab', fabResult)]), undefined);
+  assert.match(
+    verifiedFabFinish([
+      step(0, 'eda_fab', fabResult),
+      step(1, 'eda_pcb_layout', {
+        ok: false,
+        error: { code: 'PCB_LAYOUT_FAILED', message: '布局失败可能留下部分修改' },
+      }),
+    ]) ?? '',
+    /当前版本缺少/,
+  );
+  assert.match(
+    verifiedFabFinish([
+      step(0, 'eda_fab', fabResult),
+      step(1, 'eda_review', {
+        ok: true,
+        data: { verdict: 'fail', mustFix: ['断线'], blocked: [] },
+      }),
+    ]) ?? '',
+    /当前版本缺少/,
+  );
+});
 
 test('模型提前结束或尝试强制导出都无法通过制造验收', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wish-delivery-'));

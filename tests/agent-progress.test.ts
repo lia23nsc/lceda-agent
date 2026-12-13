@@ -11,6 +11,14 @@ import { summarizeProgress, renderProgress, type ProgressStep } from '../src/age
  */
 
 const s = (tool: string, ok = true, data?: unknown): ProgressStep => ({ tool, ok, data });
+const fabData = {
+  gate: { ok: true },
+  files: [
+    { kind: 'gerber', path: '/tmp/board.zip', bytes: 100 },
+    { kind: 'bom', path: '/tmp/bom.xlsx', bytes: 80 },
+    { kind: 'pickplace', path: '/tmp/pick-and-place.csv', bytes: 60 },
+  ],
+};
 
 test('什么都没做：提示建工程', () => {
   const r = summarizeProgress([]);
@@ -187,11 +195,41 @@ test('导出后：指出流程走完 + 提醒复核 DRC', () => {
     s('eda_wiring', true, { wires: 5 }),
     s('eda_pcb_sync'),
     s('eda_pcb_route', true, { ratlinesAfter: 0, complete: true }),
-    s('eda_fab'),
+    s('eda_fab', true, fabData),
   ]);
-  assert.equal(r.headline, '已到导出阶段');
+  assert.equal(r.headline, '当前制造包待文件复核');
   assert.ok(r.done.some((d) => d.includes('Gerber')));
-  assert.match(r.nextAction, /eda_review/);
+  assert.match(r.nextAction, /文件|SHA-256|复核/);
+});
+
+test('导出成功后再布局失败：旧包不能继续算交付', () => {
+  const r = summarizeProgress([
+    s('eda_project'),
+    s('eda_place'),
+    s('eda_wiring', true, { wires: 5 }),
+    s('eda_pcb_sync'),
+    s('eda_pcb_route', true, { ratlinesAfter: 0, complete: true }),
+    s('eda_fab', true, fabData),
+    s('eda_pcb_layout', false),
+  ]);
+  assert.equal(r.headline, '当前制造包已失效');
+  assert.ok(!r.done.some((d) => d.includes('文件元数据')));
+  assert.match(r.nextAction, /失效|重新 eda_fab/);
+});
+
+test('最新导出失败不能沿用更早的成功包', () => {
+  const r = summarizeProgress([
+    s('eda_project'),
+    s('eda_place'),
+    s('eda_wiring', true, { wires: 5 }),
+    s('eda_pcb_sync'),
+    s('eda_pcb_route', true, { ratlinesAfter: 0, complete: true }),
+    s('eda_fab', true, fabData),
+    s('eda_fab', false),
+  ]);
+  assert.equal(r.headline, '当前制造包已失效');
+  assert.ok(!r.done.some((d) => d.includes('文件元数据')));
+  assert.match(r.nextAction, /失效|导出失败|重新 eda_fab/);
 });
 
 test('失败的步骤不算完成（只看 ok:true）', () => {
