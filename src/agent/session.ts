@@ -153,26 +153,62 @@ export class Session {
 // ---------------------------------------------------------------------------
 
 export function validateInput(schema: JsonSchema, input: unknown): string[] {
+  return validateAt(schema, input, '');
+}
+
+function pathLabel(path: string): string {
+  return path || '入参';
+}
+
+function childPath(path: string, key: string): string {
+  return path ? `${path}.${key}` : key;
+}
+
+function indexPath(path: string, index: number): string {
+  return `${path}[${index}]`;
+}
+
+function validateAt(schema: JsonSchema, input: unknown, path: string): string[] {
   const errs: string[] = [];
   if (schema.type === 'object') {
     if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-      return [`入参必须是对象，实际是 ${input === null ? 'null' : typeof input}`];
+      return [`${pathLabel(path)} 必须是对象，实际是 ${input === null ? 'null' : Array.isArray(input) ? 'array' : typeof input}`];
     }
     const obj = input as Record<string, unknown>;
     for (const key of schema.required ?? []) {
-      if (!(key in obj)) errs.push(`缺少必填参数 ${key}`);
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+        errs.push(`缺少必填参数 ${childPath(path, key)}`);
+      }
     }
     for (const [key, sub] of Object.entries(schema.properties ?? {})) {
-      if (key in obj) {
-        errs.push(...validateInput(sub, obj[key]).map((e) => `${key}.${e}`));
+      if (Object.prototype.hasOwnProperty.call(obj, key)) {
+        errs.push(...validateAt(sub, obj[key], childPath(path, key)));
+      }
+    }
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(obj)) {
+        if (!Object.prototype.hasOwnProperty.call(schema.properties ?? {}, key)) {
+          errs.push(`不允许额外字段 ${childPath(path, key)}`);
+        }
+      }
+    }
+  } else if (schema.type === 'array') {
+    if (!Array.isArray(input)) {
+      errs.push(`${pathLabel(path)} 类型应为 array，实际 ${input === null ? 'null' : typeof input}`);
+    } else if (schema.items) {
+      for (let index = 0; index < input.length; index++) {
+        errs.push(...validateAt(schema.items, input[index], indexPath(path, index)));
       }
     }
   } else if (schema.type) {
     const actual = input === null ? 'null' : Array.isArray(input) ? 'array' : typeof input;
-    if (actual !== schema.type) errs.push(`类型应为 ${schema.type}，实际 ${actual}`);
-    if (schema.enum && !schema.enum.includes(input)) {
-      errs.push(`取值必须是 ${schema.enum.map(String).join(' | ')}`);
+    if (actual !== schema.type) errs.push(`${pathLabel(path)} 类型应为 ${schema.type}，实际 ${actual}`);
+    if (schema.type === 'number' && typeof input === 'number' && !Number.isFinite(input)) {
+      errs.push(`${pathLabel(path)} 必须是有限数字`);
     }
+  }
+  if (schema.enum && !schema.enum.some((candidate) => Object.is(candidate, input))) {
+    errs.push(`${pathLabel(path)} 取值必须是 ${schema.enum.map(String).join(' | ')}`);
   }
   return errs;
 }

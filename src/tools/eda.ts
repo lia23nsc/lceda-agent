@@ -9,6 +9,7 @@ import { comparePinNets, readSchematicNetlist } from '../lceda/schematic-netlist
  */
 
 import type { ToolResult, ToolContext } from '../agent/types.ts';
+import { validateInput } from '../agent/session.ts';
 import { listSessions, invoke, locateCli } from '../lceda/cli.ts';
 import { auditCanvas } from '../lceda/canvas-health.ts';
 import { refdesPrefix, nextDesignator } from '../lib/partlib/refdes.ts';
@@ -810,6 +811,28 @@ export async function edaWiring(
           code: 'INVALID_INPUT',
           message: 'nets 解析失败，需要形如 [{"name":"GND","pins":["U1.1","U2.2"]}]',
           fixHint: '用 eda_place 返回的真实位号与引脚号；不要加转义',
+        },
+      };
+    }
+    const netErrors = validateInput({
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          pins: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['name', 'pins'],
+        additionalProperties: false,
+      },
+    }, nets);
+    if (netErrors.length > 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_INPUT',
+          message: netErrors.join('; '),
+          fixHint: 'nets 必须是 [{name:string,pins:string[]}]；引脚使用 "位号.引脚号"，不要传数字或额外字段',
         },
       };
     }

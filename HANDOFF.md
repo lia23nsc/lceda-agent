@@ -43,6 +43,12 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 一、最近改动（**倒序，最新在上**）
 
+### 2026-12-14 · P0-03 工具输入递归校验
+
+- `validateInput` 现在递归检查对象、数组、`items`、必填字段、类型、枚举和有限数字；只有声明 `additionalProperties:false` 时才拒绝额外字段。
+- `eda_wiring` 在 `nets`、`netList`、`__raw` 和兼容数组归一化后再次校验规范网络项，非法引脚或字段会在任何编辑器调用前返回 `INVALID_INPUT`。
+- 错误路径精确到 `formats[1]`、`nets[0].pins[1]`。定向测试 45 项通过，注册表替身确认非法输入时 handler 调用为 0。
+
 ### 2026-12-14 · P0-02 布线完成判据与未知读数
 
 - 新增纯函数 `routingState`：只有 `ratlinesAfter=0` 且 `complete=true` 才是完成；正数、0 加 false、缺失、null、负数、小数和字符串都不会冒充布通。
