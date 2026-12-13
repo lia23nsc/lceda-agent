@@ -10,7 +10,7 @@ import { comparePinNets, readSchematicNetlist } from '../lceda/schematic-netlist
 
 import type { ToolResult, ToolContext } from '../agent/types.ts';
 import { validateInput } from '../agent/session.ts';
-import { listSessions, invoke, locateCli } from '../lceda/cli.ts';
+import { listSessions, invoke, locateCli, openProject } from '../lceda/cli.ts';
 import { auditCanvas } from '../lceda/canvas-health.ts';
 import { refdesPrefix, nextDesignator } from '../lib/partlib/refdes.ts';
 import { loadPool } from '../lib/partlib/part-pool.ts';
@@ -88,6 +88,28 @@ function cliPath(): string {
   return found.path;
 }
 
+// An occupied editor can reject openProject even after successful creation.
+export const freshSessionProbe = `
+  for (let attempt = 0; attempt < 21; attempt++) {
+    if (await eda.dmt_Project.getReadyState() !== 'notLoaded') return 'occupied';
+    let user;
+    try { user = await eda.sys_Environment.getUserInfo(); } catch {}
+    if (user && Object.keys(user).length) return 'ready';
+    if (attempt < 20) await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  return 'notLoggedIn';
+`;
+
+async function openFreshSession(cliPath: string): Promise<string> {
+  const opened = await openProject('', { cliPath, retries: 1 });
+  if (!opened.ok || !opened.sessionId) throw new Error('EDA blank session failed: ' + JSON.stringify(opened.raw.error));
+  const probe = await invoke<string>(opened.sessionId, freshSessionProbe, { cliPath, timeoutMs: 25000 });
+  if (!probe.ok || probe.value !== 'ready') {
+    throw new Error('EDA fresh session unavailable: ' + (probe.value ?? JSON.stringify(probe.error)));
+  }
+  return opened.sessionId;
+}
+
 /** 优先复用已打开且登录的窗口，空白窗口也能创建独立工程。 */
 async function pickSession(): Promise<string> {
   const cli = cliPath();
@@ -112,7 +134,6 @@ async function pickSession(): Promise<string> {
     if (facts.state === 'ready') ready ??= session.sessionId;
   }
   if (signedIn || ready) return (signedIn ?? ready)!;
-  const { openProject } = await import('../lceda/cli.ts');
   const opened = await openProject('', { cliPath: cli });
   if (!opened.sessionId) throw new Error('无法创建编辑器 session');
   return opened.sessionId;
@@ -469,7 +490,9 @@ export async function edaProject(
 ): Promise<ToolResult> {
   try {
     const cli = cliPath();
-    const sessionId = await resolveSessionId(edaState(ctx).sessionId);
+    const sessionId = input.fresh
+      ? await openFreshSession(cli)
+      : await resolveSessionId(edaState(ctx).sessionId);
 
     // fresh=true 时用唯一板名，避免和之前测试的图面混在一起
     // （实测：复用同名板会把历史元件全部叠加，导出的 PNG 一片混乱）
