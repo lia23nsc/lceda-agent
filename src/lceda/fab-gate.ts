@@ -1,3 +1,5 @@
+import { comparePinNets, type PinNet } from './schematic-netlist.ts';
+
 /**
  * 制造闸门（manufacturing gate）。
  *
@@ -21,7 +23,7 @@
  */
 
 export type GateIssue = {
-  code: 'DRC_FAILED' | 'DRC_UNAVAILABLE' | 'RATLINES' | 'NO_PCB' | 'NETLIST_INCOMPLETE';
+  code: 'DRC_FAILED' | 'DRC_UNAVAILABLE' | 'RATLINES' | 'NO_PCB' | 'NETLIST_INCOMPLETE' | 'NETLIST_UNAVAILABLE' | 'RATLINES_UNAVAILABLE' | 'PCB_NETLIST_UNAVAILABLE' | 'PCB_NETLIST_MISMATCH';
   message: string;
   fixHint: string;
   /** 违规分类计数，仅 DRC_FAILED 有 */
@@ -42,10 +44,9 @@ export type GateRaw = {
   violations: Array<{ errorType?: string; obj1Type?: string; obj2Type?: string }>;
   ratlines: number | null;
   ratlineNets?: string[];
-  /** 原理图官方网表里的网络名；null 表示没能读取 */
-  schematicNets?: string[] | null;
-  /** 调用方声明的网络名 */
-  declaredNets?: string[];
+  schematicNets: PinNet[] | null;
+  pcbNets: PinNet[] | null;
+  declaredNets: PinNet[];
 };
 
 /** 评分函数拆出来是为了能单测：不碰编辑器，只看原始结果 */
@@ -84,7 +85,13 @@ export function judgeGate(raw: GateRaw): GateResult {
     });
   }
 
-  if (raw.ratlines !== null && raw.ratlines > 0) {
+  if (raw.ratlines === null || !Number.isInteger(raw.ratlines) || raw.ratlines < 0) {
+    issues.push({
+      code: 'RATLINES_UNAVAILABLE',
+      message: '无法确认 PCB 飞线数量',
+      fixHint: '检查目标 PCB 是否已激活，重新读取飞线后再导出',
+    });
+  } else if (raw.ratlines > 0) {
     issues.push({
       code: 'RATLINES',
       message: `板上还有 ${raw.ratlines} 条飞线未布通${raw.ratlineNets?.length ? `（${raw.ratlineNets.slice(0, 5).join('/')}）` : ''}`,
@@ -92,36 +99,40 @@ export function judgeGate(raw: GateRaw): GateResult {
     });
   }
 
-  // ---- 原理图网表必须覆盖声明的全部网络 ----
-  //
-  // DRC 通过 + 飞线为 0，并不能说明电路连对了：网络被并成一个时，
-  // 每个「网络」都只有一个点，官方不会报任何问题。
-  // 所以这里对照调用方声明的网络，看原理图网表里是不是都有。
-  const declared = (raw.declaredNets ?? []).map((n) => String(n).trim()).filter(Boolean);
-  const sch = raw.schematicNets;
-  if (declared.length > 0 && Array.isArray(sch)) {
-    const schSet = new Set(sch.map((n) => String(n).trim()));
-    const missing = [...new Set(declared)].filter((n) => !schSet.has(n));
-    if (missing.length > 0) {
+  if (!raw.schematicNets || raw.declaredNets.length === 0) {
+    issues.push({
+      code: 'NETLIST_UNAVAILABLE',
+      message: '缺少声明网表或无法读取原理图官方网表',
+      fixHint: '确认目标图页与完整设计声明，再回读官方网表',
+    });
+  } else {
+    const differences = comparePinNets(raw.declaredNets, raw.schematicNets);
+    if (differences.length) {
       issues.push({
         code: 'NETLIST_INCOMPLETE',
-        message:
-          `原理图网表里没有这些网络：${missing.join('、')}` +
-          `（声明了 ${new Set(declared).size} 个，网表里只有 ${sch.length} 个：${sch.join('、') || '无'}）`,
-        fixHint:
-          '连线没有达到声明的效果，很可能是多个网络被并成了一个。' +
-          '用 eda_wiring 重新连线，并检查 eda_wiring 返回的 wiringVerified；' +
-          '确认无误后 eda_pcb_sync 重新同步，再导出',
+        message: differences.slice(0, 8).join('、'),
+        fixHint: '用 eda_wiring 修复连接，核对官方网表后再同步 PCB',
       });
     }
   }
-
+  if (!raw.pcbNets) {
+    issues.push({
+      code: 'PCB_NETLIST_UNAVAILABLE',
+      message: '无法读取 PCB 焊盘网络',
+      fixHint: '确认目标 PCB 已就绪并完成同步，再读取器件与焊盘网络',
+    });
+  } else {
+    const differences = comparePinNets(raw.declaredNets, raw.pcbNets);
+    if (differences.length) {
+      issues.push({
+        code: 'PCB_NETLIST_MISMATCH',
+        message: differences.slice(0, 8).join('、'),
+        fixHint: '将已验证的原理图重新同步到当前 PCB，核查焊盘归属后再布线',
+      });
+    }
+  }
   if (issues.length === 0) {
-    // **飞线数读不到时不能说「0 飞线」**——那是把「不知道」说成「没问题」。
-    // 单测抓到过：ratlines 为 null 时摘要仍写「0 飞线」。
-    const ratText = raw.ratlines === null ? '飞线数未能读取' : '0 飞线';
-    const netText = Array.isArray(sch) && declared.length > 0 ? `、原理图网表覆盖全部 ${new Set(declared).size} 个网络` : '';
-    return { ok: true, issues: [], summary: `制造前检查通过：官方 DRC 0 违规、${ratText}${netText}` };
+    return { ok: true, issues, summary: '制造前检查通过：官方 DRC 通过、0 飞线、原理图和 PCB 焊盘网表逐引脚一致' };
   }
   const parts = issues.map((i) => i.message);
   return { ok: false, issues, summary: `制造前检查未通过：${parts.join('；')}` };
@@ -132,12 +143,8 @@ export function judgeGate(raw: GateRaw): GateResult {
  * 返回原始事实，判断全部放在 Node 侧的 judgeGate 里。
  */
 export const GATE_COLLECT_JS = `
-const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
-const board = (boards || []).find(b => b && b.pcb && b.schematic);
-if (!board) return { pcbFound: false };
-
-await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
-const ready = await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
+await eda.dmt_EditorControl.openDocument(pcbUuid);
+const ready = await eda.dmt_EditorControl.waitForDocumentReady(pcbUuid, 20000);
 if (!ready) return { pcbFound: true, drcAvailable: false, drcPassed: null, violations: [], ratlines: null };
 
 try { await eda.pcb_Document.save(); } catch (e) {}
@@ -160,50 +167,31 @@ let ratlines = null;
 let ratlineNets = [];
 try {
   const rl = await eda.pcb_Document.getRatlines();
-  const items = (rl && rl.items) ? rl.items : [];
+  if (!Array.isArray(rl?.items)) throw new Error('飞线数据不可用');
+  const items = rl.items;
   ratlines = items.length;
   ratlineNets = [...new Set(items.map(it => String(it.net || '')).filter(Boolean))];
 } catch (e) {}
 
-return { pcbFound: true, drcAvailable, drcPassed, violations, ratlines, ratlineNets };
-`;
-
-/**
- * 采集第二段：原理图官方网表里的网络名。
- *
- * 必须激活原理图页才能导网表，所以和 PCB 采集分开执行——
- * 同一段脚本里来回切换文档，每次都要等就绪，实测会拖到超时。
- */
-export const GATE_NETLIST_JS = `
-const p = await eda.dmt_Project.getCurrentProjectInfo();
-const d = (p && p.data || [])[0];
-const s = d && d.schematic;
-const page = s && (s.page || [])[0];
-if (!page) return { nets: null };
-
-await eda.dmt_EditorControl.openDocument(page.uuid);
-await eda.dmt_EditorControl.waitForDocumentReady(page.uuid, 20000);
-try { await eda.sch_Document.waitForAllDocsConsistent(); } catch (e) {}
-try { await eda.sch_Document.save(); } catch (e) {}
-
+let pcbNets = null;
 try {
-  const f = await eda.sch_ManufactureData.getNetlistFile('fabgate', 'Protel2');
-  const txt = await f.text();
-  const nets = [];
-  const open = String.fromCharCode(40);
-  for (const block of String(txt).split(open)) {
-    const lines = block.split(/\\r?\\n/).map(function (x) { return x.trim(); }).filter(Boolean);
-    if (lines.length < 2) continue;
-    const name = lines[0].replace(/\\)$/, '').trim();
-    if (!name || name.indexOf('PROTEL') === 0 || name.indexOf('DESIGNATOR') === 0 || name.indexOf('[') === 0) continue;
-    let hasPin = false;
-    for (const ln of lines.slice(1)) {
-      if (/^([A-Za-z0-9_]+)-(\\S+)/.test(ln)) { hasPin = true; break; }
-    }
-    if (hasPin) nets.push(name);
+  const comps = await eda.pcb_PrimitiveComponent.getAll();
+  const pads = await eda.pcb_PrimitivePad.getAll();
+  if (!Array.isArray(comps) || !Array.isArray(pads)) throw new Error('焊盘数据不可用');
+  const owners = comps.filter(c => c?.primitiveId && c?.designator)
+    .sort((a, b) => String(b.primitiveId).length - String(a.primitiveId).length);
+  const byNet = new Map();
+  for (const pad of pads) {
+    const owner = owners.find(c => String(pad.primitiveId || '').startsWith(String(c.primitiveId)));
+    const number = String(pad.padNumber ?? '').trim();
+    if (!owner || !number) continue;
+    const net = String(pad.net ?? '');
+    const pins = byNet.get(net) || [];
+    pins.push(String(owner.designator) + '.' + number);
+    byNet.set(net, pins);
   }
-  return { nets: nets };
-} catch (e) {
-  return { nets: null };
-}
+  pcbNets = [...byNet].map(([name, pins]) => ({ name, pins }));
+} catch (e) {}
+
+return { pcbFound: true, drcAvailable, drcPassed, violations, ratlines, ratlineNets, pcbNets };
 `;

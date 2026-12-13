@@ -7,8 +7,8 @@
  *  · 出错了让它自己换方案，不替它决定。
  */
 
-import type { LlmProvider, ToolContext } from '../agent/types.ts';
-import { AgentLoop, type RunResult } from '../agent/loop.ts';
+import type { LlmProvider, RunResult } from '../agent/types.ts';
+import { AgentLoop } from '../agent/loop.ts';
 import { createRegistry } from '../tools/index.ts';
 import type { Session } from '../agent/session.ts';
 
@@ -109,14 +109,9 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 4. **只有 eda_replace 自动重连失败时才手动 eda_wiring** —— 必须把这些网络的**全部成员**都列进去，
    不能只连新器件的引脚。只声明一个引脚会得到单引脚网络（等于没连）。
    ⚠️ 手动 eda_wiring 会**重画该网络在本页的所有线**，可能挤动别处；能用 eda_replace 就别手动。
-   ⚠️ eda_wiring 的 wiringVerified 是**三态**，别混着看：
-      · true  = 读回一致，正常继续
-      · null  = 图上读不回网络名（A 路径已知限制）。**这不代表画错，绝对不要重复 eda_wiring**
-                ——重复调用会重画该网络、可能覆盖刚画好的结果。要确认效果用 eda_snapshot 看画面
-      · false = 读回少了网络，很可能短路，这时才需要处理（看 issues 里的具体缺失）
-5. **eda_wiring 的返回里已含 self-check**：看 singlePinNets（单引脚网络，等于没连）和
-   wiringVerified（true=图面核对一致 / null=读不回网络名属已知限制，别重画）。
-   要更完整的检查就直接 eda_review({scope:"sch"})，**不要额外再调 eda_check**
+   新连线必须 wiringVerified: true，对应官方网表逐引脚一致。
+   WIRING_NETLIST_MISMATCH 时按引脚差异修复，WIRING_NETLIST_UNAVAILABLE 时先恢复会话与图页。
+5. 检查 singlePinNets 及有意悬空的引脚。用 eda_review({scope:"sch"}) 进一步检查电气规则。
 6. **eda_review({scope:"all"})** —— 必须跑。改版最容易出的事就是"以为保留了原有连接、其实断了"，
    ERC 会把这类问题全部列出来。mustFix 不为空就改到为空
 7. **诚实报告** —— 改了几个、没动哪些、还剩什么问题。**不要声称"保留了原有连接"除非你在 eda_inspect 里确认过那些连接还在**。
@@ -183,6 +178,12 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
 
 export type RunAgentOptions = {
   maxSteps?: number;
+  requireVerifiedFab?: boolean;
+  useCurrentProject?: boolean;
+  validateDesign?: () => string | undefined;
+  workflowPrompt?: string;
+  toolsForStage?: (name: string) => boolean;
+  validateAction?: (name: string, input: unknown) => string | undefined;
   onStep?: (index: number, tool: string, ok: boolean, ms: number, input?: unknown) => void;
   onStepRecorded?: (index: number, tool: string, ok: boolean, ms: number, input: unknown, result: unknown) => void;
 };
@@ -198,10 +199,41 @@ export async function runEdaAgent(
   const loop = new AgentLoop(registry, provider, session, {
     maxSteps: opts.maxSteps ?? 30,
     maxConsecutiveFailures: 3,
-    systemPrompt: EDA_SYSTEM_PROMPT,
+    checkpoint: true,
+    toolFilter: name => name.startsWith('eda_') && (!opts.useCurrentProject || name !== 'eda_project') &&
+      (opts.toolsForStage?.(name) ?? true),
+    systemPrompt: opts.workflowPrompt ?? (opts.useCurrentProject
+      ? EDA_SYSTEM_PROMPT.split('\n').filter(line => !line.includes('eda_project')).join('\n') +
+        '\n当前工程已就绪。根据 eda_inspect 和工具回执继续现有工程。'
+      : EDA_SYSTEM_PROMPT),
+    onStep: opts.onStep,
+    onStepRecorded: opts.onStepRecorded,
+    allowToolCall: (name, input) => {
+      if (!name.startsWith('eda_') || (opts.useCurrentProject && name === 'eda_project')) return false;
+      if (name === 'eda_fab' && (input as { force?: unknown } | null)?.force) return false;
+      const denied = opts.validateAction?.(name, input);
+      if (denied) return denied;
+      if (opts.toolsForStage?.(name) === false) return '该工具在当前阶段不可用，请继续使用本轮已开放的工具。';
+      const pcbMutation = name.startsWith('eda_pcb_') && name !== 'eda_pcb_status';
+      if (pcbMutation || name === 'eda_fab') return opts.validateDesign?.() ?? true;
+      return true;
+    },
+    finishCheck: opts.requireVerifiedFab ? steps => {
+      for (const step of [...steps].reverse()) {
+        if (step.tool === 'eda_fab' && step.result.ok) {
+          const bundle = step.result.data as {
+            unverified?: boolean; gate?: { ok?: boolean }; files?: Array<{ kind: string; bytes: number }>;
+          };
+          const kinds = new Set(bundle.files?.filter(file => file.bytes > 0).map(file => file.kind));
+          if (!bundle.unverified && bundle.gate?.ok && ['gerber', 'bom', 'pickplace'].every(kind => kinds.has(kind))) return;
+          break;
+        }
+        // Failed mutations can leave partial edits. They also invalidate older exports.
+        if (!['eda_inspect', 'eda_review', 'eda_check', 'eda_snapshot', 'eda_search', 'eda_find_substitute',
+          'eda_pcb_status', 'eda_check_footprint'].includes(step.tool)) break;
+      }
+      return '任务未完成。当前版本缺少通过制造闸门的 Gerber、BOM 和贴片坐标。';
+    } : undefined,
   });
-  // 把 onStep 透传给 AgentLoop
-  (loop as unknown as { opts: { onStep?: unknown; onStepRecorded?: unknown } }).opts.onStep = opts.onStep;
-  (loop as unknown as { opts: { onStepRecorded?: unknown } }).opts.onStepRecorded = opts.onStepRecorded;
   return loop.run(goal);
 }

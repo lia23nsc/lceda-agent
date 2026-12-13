@@ -142,10 +142,16 @@ export async function ensureProject(
       return { projectId: '', reused: false, state: 'createFailed:' + err };
     }
 
-    await eda.dmt_Project.openProject(uuid);
-    try { await eda.dmt_Project.waitForReady(uuid); } catch (e) {}
-    const state = await eda.dmt_Project.getReadyState();
-    return { projectId: uuid, reused: false, state };
+    const opened = await eda.dmt_Project.openProject(uuid);
+    if (opened !== true) return { projectId: '', reused: false, state: 'openFailed' };
+    const ready = await eda.dmt_Project.waitForReady(uuid, 20000);
+    if (ready !== true) return { projectId: '', reused: false, state: 'projectNotReady' };
+    for (let i = 0; i < 8; i++) {
+      const active = await info0();
+      if (active?.uuid === uuid) return { projectId: uuid, reused: false, state: 'ready' };
+      await new Promise(resolve => setTimeout(resolve, 350));
+    }
+    return { projectId: '', reused: false, state: 'projectIdentityMismatch' };
   `;
   const r = await run<{ projectId: string; reused: boolean; state: string }>({ sessionId, ...opts }, code);
   if (!r.projectId) {
@@ -154,6 +160,9 @@ export async function ensureProject(
         '编辑器未登录（登录态已过期）。请在嘉立创EDA窗口里重新登录，然后重试。' +
           '这不是代码问题，重试 eda_project 不会成功',
       );
+    }
+    if (['openFailed', 'projectNotReady', 'projectIdentityMismatch'].includes(r.state)) {
+      throw new Error('新建工程未成为已就绪的活动工程（' + r.state + '），已停止后续写入。');
     }
     throw new Error(`既无法创建、也没有可复用的就绪工程（${r.state}）`);
   }
@@ -618,7 +627,7 @@ export async function drawWire(
   ctx: LcedaContext,
   points: Array<[number, number]>,
   net?: string,
-): Promise<{ wireId: string; net?: string }> {
+): Promise<{ wireId: string; net?: string; err?: string }> {
   const code = `
     const r = await eda.sch_SourcePrimitiveWire.add({
       projectId: ${JSON.stringify(ctx.projectId)},

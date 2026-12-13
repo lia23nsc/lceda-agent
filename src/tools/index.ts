@@ -19,6 +19,7 @@ import { writeEpro2 } from '../lib/eprj3/epro2.ts';
 import { precheckForImport } from '../lib/eprj3/precheck.ts';
 import { edaProject, edaPlace, edaWiring, edaInspect, edaSnapshot, edaSearch, edaCheck } from './eda.ts';
 import { edaFab } from './eda-fab.ts';
+import { guardEdaProject } from '../lceda/project-guard.ts';
 import { edaPcbSync, edaPcbLayout, edaPcbStatus } from './eda-pcb.ts';
 import { edaPcbFixPads } from './eda-pad-fix.ts';
 import { edaCheckFootprint } from './eda-check-footprint.ts';
@@ -781,7 +782,7 @@ async function applyChangeTool(input: { planId: string }, ctx: ToolContext): Pro
 const empty: Record<string, never> = {};
 
 export function createRegistry(): ToolRegistry {
-  const reg = new ToolRegistry();
+  const reg = new ToolRegistry(guardEdaProject);
 
   // ----- A 路径：直接驱动嘉立创EDA 编辑器（模型可自主编排这几步） -----
   reg.register({

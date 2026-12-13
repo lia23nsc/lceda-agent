@@ -21,8 +21,9 @@ import { tmpdir } from 'node:os';
 import { mkdirSync, existsSync, statSync } from 'node:fs';
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
-import { activatePage } from '../lceda/workflow.ts';
-import type { LcedaContext } from '../lceda/workflow.ts';
+import { readSchematicNetlist, type PinNet } from '../lceda/schematic-netlist.ts';
+import { BOARD_LIST_JS, type BoardInfo } from '../lceda/pcb-resolve.ts';
+import { judgeGate, GATE_COLLECT_JS, type GateRaw } from '../lceda/fab-gate.ts';
 
 type EdaState = {
   sessionId?: string;
@@ -31,6 +32,8 @@ type EdaState = {
   pageName?: string;
   pageUuid?: string;
   boardName?: string;
+  schematicUuid?: string;
+  intent?: { nets: PinNet[] };
 };
 
 function edaState(ctx: ToolContext): EdaState {
@@ -87,42 +90,35 @@ export async function edaFab(
     const cli = cliPath();
     const sessionId = st.sessionId;
 
-    // ======================= 制造闸门 =======================
-    //
-    // **导出制造文件前，官方 DRC 必须通过、飞线必须为 0。**
-    //
-    // 在此之前 eda_fab 没有任何检查：一块「9 个未连接 + 网表不一致」的板子
-    // 可以直接导出 Gerber 交付。项目原则是「宁可如实失败」，但它只到 review 为止，
-    // 没有延伸到交付。闸门放在代码里，不靠提示词——
-    // 项目自己的记录证明过：playbook 写了「别原样重试」，模型照样重试。
-    //
-    // 判据全部用官方 API。官方 DRC 不可用时**拒绝**而不是放行：
-    // 「检查不了」不等于「没问题」。
-    const { judgeGate, GATE_COLLECT_JS, GATE_NETLIST_JS } = await import('../lceda/fab-gate.ts');
-    const collected = await invoke<Record<string, unknown>>(sessionId, GATE_COLLECT_JS, {
-      cliPath: cli,
-      timeoutMs: 120_000,
-    }).catch(() => null);
-    // 原理图网表单独采一次：导网表要先激活原理图页，和 PCB 采集放在同一段脚本里
-    // 会来回切换文档，每次都要等就绪，实测拖到超时。
-    const netlist = await invoke<{ nets: string[] | null }>(sessionId, GATE_NETLIST_JS, {
-      cliPath: cli,
-      timeoutMs: 120_000,
-    }).catch(() => null);
-    // 对照的是调用方在 eda_wiring 里声明的网络。
-    const declaredNets = (
-      ((ctx.session.state.design as { eda?: { intent?: { nets?: Array<{ name?: string }> } } } | null)?.eda?.intent?.nets ?? [])
-        .map((n) => String(n?.name ?? ''))
-        .filter(Boolean)
+    const list = await invoke<BoardInfo[]>(sessionId, BOARD_LIST_JS, { cliPath: cli });
+    const boards: BoardInfo[] = list.ok && Array.isArray(list.value) ? list.value : [];
+    const matches = boards.filter(board =>
+      board.pcb?.uuid && (st.schematicUuid
+        ? board.schematic?.uuid === st.schematicUuid
+        : Boolean(st.pageUuid && board.schematic?.page?.some(page => page.uuid === st.pageUuid))),
     );
-    const gate = judgeGate({      pcbFound: Boolean(collected?.value?.pcbFound),
-      drcAvailable: Boolean(collected?.value?.drcAvailable),
-      drcPassed: (collected?.value?.drcPassed as boolean | null | undefined) ?? null,
-      violations: (collected?.value?.violations as Array<{ errorType?: string; obj1Type?: string; obj2Type?: string }>) ?? [],
-      ratlines: (collected?.value?.ratlines as number | null | undefined) ?? null,
-      ratlineNets: (collected?.value?.ratlineNets as string[] | undefined) ?? [],
-      schematicNets: netlist?.value?.nets ?? null,
-      declaredNets,
+    const board = matches.length === 1 ? matches[0] : undefined;
+    const pcbUuid = board?.pcb?.uuid;
+    if (!pcbUuid) {
+      return { ok: false, error: { code: 'FAB_GATE_BLOCKED', message: '无法唯一确定当前原理图关联的 PCB' } };
+    }
+    const pcbName = board?.pcb?.name ?? 'PCB';
+    const schematicNets = await readSchematicNetlist(sessionId, cli, st.pageUuid);
+    const collected = await invoke<GateRaw>(sessionId,
+      'const pcbUuid = ' + q(pcbUuid) + ';\n' + GATE_COLLECT_JS,
+      { cliPath: cli, timeoutMs: 120_000 },
+    ).catch(() => null);
+    const facts = collected?.ok ? collected.value : undefined;
+    const gate = judgeGate({
+      pcbFound: Boolean(facts?.pcbFound),
+      drcAvailable: Boolean(facts?.drcAvailable),
+      drcPassed: facts?.drcPassed ?? null,
+      violations: facts?.violations ?? [],
+      ratlines: facts?.ratlines ?? null,
+      ratlineNets: facts?.ratlineNets,
+      schematicNets,
+      pcbNets: facts?.pcbNets ?? null,
+      declaredNets: st.intent?.nets ?? [],
     });
 
     if (!gate.ok) {
@@ -150,67 +146,15 @@ export async function edaFab(
     // 编辑器用 URI 风格路径，统一成 / 分隔
     const dirUri = absDir.replace(/\\/g, '/');
 
-    // 1) 找 PCB 并激活
-    const prep = await invoke<{
-      pcbName?: string;
-      pcbUuid?: string;
-      components?: number;
-      hasOutline?: boolean;
-      error?: string;
-    }>(sessionId, `
-      const pcbs = await eda.dmt_Pcb.getAllPcbsInfo().catch(() => []);
-      if (!pcbs || pcbs.length === 0) return { error: '工程里没有 PCB 文档' };
-
-      // 选 PCB 不能取"最后一个"：实测工程里会有多个 PCB1，后建的往往是空的，
-      // 导出就得到"PCB 上没有元件"的空板。改为优先选"与 Board 关联且元件最多"的那个。
-      const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
-      const linked = new Set((boards || []).filter(b => b.schematic && b.pcb).map(b => String(b.pcb.uuid)));
-
-      let pcb = null;
-      let bestScore = -1;
-      for (let i = 0; i < pcbs.length; i++) {
-        const p = pcbs[i];
-        try {
-          await eda.dmt_EditorControl.openDocument(p.uuid);
-          await eda.dmt_EditorControl.waitForDocumentReady(p.uuid, 15000);
-          const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
-          const score = cs.length + (linked.has(String(p.uuid)) ? 1000 : 0);
-          if (score > bestScore) { bestScore = score; pcb = p; }
-        } catch (e) {}
-      }
-      if (!pcb) pcb = pcbs.find(p => linked.has(String(p.uuid))) || pcbs[pcbs.length - 1];
-
-      try { await eda.dmt_EditorControl.openDocument(pcb.uuid); } catch (e) {}
-      await eda.dmt_EditorControl.waitForDocumentReady(pcb.uuid, 15000);
-
-      // 读 PCB 内容摘要（导出成功但空板 = 假成功）
-      let components = 0;
-      try { const cs = await eda.pcb_PrimitiveComponent.getAll(); components = (cs || []).length; } catch (e) {}
-      let hasOutline = false;
-      try {
-        const pl = await eda.pcb_PrimitivePolyline.getAll().catch(() => []);
-        hasOutline = (pl || []).some(x => Number(x.layer) === 11);
-      } catch (e) {}
-      return { pcbName: pcb.name, pcbUuid: pcb.uuid, components, hasOutline };
-    `, { cliPath: cli, timeoutMs: 100_000 });
-
-    if (!prep.ok || !prep.value?.pcbUuid) {
-      return {
-        ok: false,
-        error: {
-          code: 'NO_PCB',
-          message: prep.value?.error ?? '没有可导出的 PCB 文档',
-          fixHint: '先用 dmt_Board.createBoard(schematicUuid) 建板（PCB 会随板自动创建）',
-        },
-      };
+    const prep = await invoke<{ components: number; hasOutline: boolean }>(sessionId, `
+      const comps = await eda.pcb_PrimitiveComponent.getAll();
+      const outline = await eda.pcb_PrimitivePolyline.getAll();
+      return { components: comps.length, hasOutline: outline.some(x => Number(x.layer) === 11) };
+    `, { cliPath: cli });
+    if (!prep.ok || !prep.value || (!input.force && (!prep.value.components || !prep.value.hasOutline))) {
+      return { ok: false, error: { code: 'FAB_GATE_BLOCKED', message: '目标 PCB 的元件或板框缺失，或无法读取' } };
     }
-
-    const pcbUuid = prep.value.pcbUuid;
-    const pcbName = prep.value.pcbName ?? 'PCB';
-    const pcbContent = {
-      components: prep.value.components ?? 0,
-      hasOutline: prep.value.hasOutline ?? false,
-    };
+    const pcbContent = prep.value;
 
     const warnings: string[] = [];
     if (pcbContent.components === 0) {
@@ -230,6 +174,11 @@ export async function edaFab(
         const dir = ${q(dirUri)};
         const out = { ok: false, err: '', apiName: '', savedPath: '' };
         try {
+          await eda.dmt_EditorControl.openDocument(${q(pcbUuid)});
+          if (!await eda.dmt_EditorControl.waitForDocumentReady(${q(pcbUuid)}, 20000)) {
+            out.err = '目标 PCB 未就绪';
+            return out;
+          }
           let f = null;
           if (${q(kind)} === 'gerber') {
             f = await eda.pcb_ManufactureData.getGerberFile('gerber', false, 'mm');
@@ -294,6 +243,7 @@ export async function edaFab(
       } catch {
         /* 统计失败不影响结果 */
       }
+      if (bytes <= 0) { warnings.push(kind + ' 文件为空或无法读取'); return; }
       const note =
         kind === 'pickplace'
           ? 'UTF-16LE + TAB 分隔（嘉立创要求），不是普通 UTF-8 CSV'
@@ -313,12 +263,12 @@ export async function edaFab(
       await exportOne(kind);
     }
 
-    if (files.length === 0) {
+    if (files.length !== new Set(formats).size) {
       return {
         ok: false,
         error: {
           code: 'FAB_EXPORT_FAILED',
-          message: '所有格式都导出失败',
+          message: '制造文件不齐全',
           ...(warnings.length ? { details: { warnings } } : {}),
         },
       };
@@ -334,7 +284,7 @@ export async function edaFab(
 
     // 闸门结论随结果一起返回。强行导出（force）的文件带 unverified 标记，
     // Agent 和用户都能看出「这批文件没有通过制造检查」。
-    const unverified = !gate.ok;
+    const unverified = !gate.ok || !pcbContent.components || !pcbContent.hasOutline;
     return {
       ok: true,
       data: {
@@ -352,7 +302,3 @@ export async function edaFab(
     return { ok: false, error: { code: 'FAB_FAILED', message: (err as Error).message } };
   }
 }
-
-/** 让 TypeScript 知道 activatePage/LcedaContext 被引用（避免误删 import） */
-export type { LcedaContext };
-void activatePage;

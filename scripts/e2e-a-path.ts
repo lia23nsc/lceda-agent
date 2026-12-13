@@ -46,7 +46,8 @@ if (!proj.ok) {
   process.exit(1);
 }
 check('工程就绪', true, `${proj.data.schematicName}/${proj.data.pageName}`);
-check('画布已清空', true, `清掉 ${proj.data.cleared?.components ?? 0} 元件 / ${proj.data.cleared?.wires ?? 0} 导线`);
+const projectIdentity = proj.data as { isolated?: boolean; reused?: boolean; projectId?: string };
+check('独立工程已核对', projectIdentity.isolated === true && projectIdentity.reused === false, projectIdentity.projectId ?? '');
 
 // ---------- 2. 放置器件 ----------
 console.log('\n[2] 放置器件');

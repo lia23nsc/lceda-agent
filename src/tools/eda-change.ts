@@ -26,6 +26,7 @@ type EdaState = {
   boardName?: string;
   intent?: { nets: Array<{ name: string; pins: string[] }> };
   placed?: Record<string, { designator: string; componentId: string }>;
+  positions?: Array<{ designator: string; x: number; y: number }>;
 };
 
 function edaState(ctx: ToolContext): EdaState {
@@ -194,7 +195,8 @@ export async function edaRemove(
     for (const [lcsc, info] of Object.entries(placed)) {
       if (removedSet.has(info.designator)) delete placed[lcsc];
     }
-    saveEdaState(ctx, { placed });
+    const positions = st.positions?.filter(position => !removedSet.has(position.designator));
+    saveEdaState(ctx, { placed, ...(positions ? { positions } : {}) });
 
     const warnings: string[] = [];
     if ((v.notFound ?? []).length > 0) warnings.push(`未找到：${(v.notFound ?? []).join(', ')}`);
@@ -540,6 +542,7 @@ export async function edaReplace(
         newLcsc,
         oldRemoved: true,
         newPlaced: (add.data as { designator?: string; pins?: unknown[] })?.designator,
+        placementEvidence: add.data,
         pinCount: ((add.data as { pins?: unknown[] })?.pins ?? []).length,
         position: { x: pos.value.x, y: pos.value.y },
         /** 自动接回的网络（增量修改的关键证据） */

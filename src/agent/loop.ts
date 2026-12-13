@@ -36,6 +36,9 @@ export type AgentLoopOptions = {
   /** 是否注入「上次运行的进度」（同工程重复运行时有用）。默认 true */
   resume?: boolean;
   systemPrompt?: string;
+  finishCheck?: (steps: Step[]) => string | undefined;
+  checkpoint?: boolean;
+  allowToolCall?: (name: string, input: unknown) => boolean | string;
   /**
    * **工具白名单**：只有名字匹配的工具会暴露给模型。
    *
@@ -117,8 +120,7 @@ export class AgentLoop {
     const filter = this.opts.toolFilter ?? ((n: string) => n.startsWith('eda_'));
     const all = this.registry.list() as Array<{ name: string }>;
     const kept = all.filter((t) => filter(t.name));
-    // 兜底：白名单把工具全过滤掉了也要能跑（否则模型手上一个工具都没有）
-    return kept.length > 0 ? kept : all;
+    return this.opts.toolFilter || kept.length ? kept : all;
   }
 
   /**
@@ -271,6 +273,12 @@ export class AgentLoop {
       }
 
       if (response.toolCalls.length === 0) {
+        const incomplete = this.opts.finishCheck?.(steps);
+        if (incomplete) {
+          this.persistRun(goal, steps, 'failed');
+          return { ok: false, steps, failedAt: 'verification', summary: incomplete };
+        }
+        this.persistRun(goal, steps, 'done');
         return {
           ok: true,
           steps,
@@ -346,7 +354,15 @@ export class AgentLoop {
           continue;
         }
 
-        const result = await this.registry.call(call.name, safeInput, this.session.context());
+        const decision = this.opts.allowToolCall?.(call.name, safeInput);
+        const result: ToolResult = typeof decision === 'string'
+          ? { ok: false, error: { code: 'DESIGN_REQUIREMENT_UNMET', message: decision } }
+          : decision === false
+          ? { ok: false, error: { code: 'TOOL_CALL_NOT_ALLOWED', message: '当前 Agent 不允许调用此工具或参数' } }
+          : await this.registry.call(call.name, safeInput, this.session.context());
+        // An EDA call can already have changed the editor, including a partial failure.
+        // Save the matching project state before reporting the result to the model.
+        if (this.opts.checkpoint && decision !== false && typeof decision !== 'string') this.session.save();
         const step: Step = {
           index: steps.length,
           tool: call.name,
@@ -380,7 +396,7 @@ export class AgentLoop {
 
         // 记下失败签名，供后续拦截原样重试
         if (!result.ok) {
-          if (!failedSignatures.has(sig)) failedSignatures.set(sig, step.index);
+          if (result.error.code !== 'DESIGN_REQUIREMENT_UNMET' && !failedSignatures.has(sig)) failedSignatures.set(sig, step.index);
         } else {
           failedSignatures.delete(sig); // 成功过就解除封锁（状态已变，允许再试）
         }

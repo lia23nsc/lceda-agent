@@ -242,14 +242,16 @@ export async function edaPcbRoute(
       }
       const v = run.value!;
       // 读结果
-      const cnt = await invoke<{ lines: number; vias: number; ratlines: number }>(
+      const cnt = await invoke<{ lines: number; vias: number; ratlines: number | null }>(
         st.sessionId,
-        `return { lines: ((await eda.pcb_PrimitiveLine.getAll().catch(()=>[]))||[]).length,
+        `const ratlines = await eda.pcb_Document.getRatlines().catch(() => null);
+         return { lines: ((await eda.pcb_PrimitiveLine.getAll().catch(()=>[]))||[]).length,
                    vias: ((await eda.pcb_PrimitiveVia.getAll().catch(()=>[]))||[]).length,
-                   ratlines: (await eda.pcb_Document.getRatlines()).length };`,
+                   ratlines: Array.isArray(ratlines?.items) ? ratlines.items.length : null };`,
         { cliPath: cli, timeoutMs: 60_000 },
       ).catch(() => null);
-      const c = cnt?.value ?? { lines: 0, vias: 0, ratlines: -1 };
+      const c = cnt?.value ?? { lines: 0, vias: 0, ratlines: null };
+      const remaining = c.ratlines === null ? '飞线数未能读取' : '剩 ' + c.ratlines + ' 条飞线';
       return {
         ok: v.state === 'completed',
         data: {
@@ -260,12 +262,13 @@ export async function edaPcbRoute(
           traces: c.lines,
           vias: c.vias,
           ratlinesAfter: c.ratlines,
+          complete: v.state === 'completed' && c.ratlines === 0,
           routeWidthMil: Number(v.widthMil.toFixed(1)),
           ...(applied ? { rulesApplied: applied } : {}),
           skipNets: v.skipped,
           hint:
             v.state === 'completed'
-              ? `官方引擎 ${ms}s 布完：${c.lines} 段 / ${c.vias} 孔 / 剩 ${c.ratlines} 飞线。下一步 eda_review({scope:"pcb"}) 复核。`
+              ? `官方引擎 ${ms}s 布完：${c.lines} 段 / ${c.vias} 孔 / ${remaining}。下一步 eda_review({scope:"pcb"}) 复核。`
               : `官方引擎未完成（${v.state}）${JSON.stringify(v.error ?? '').slice(0, 160)}。几何未提交，可用 engine:"astar" 兜底。`,
         },
       };

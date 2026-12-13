@@ -4,8 +4,8 @@
  * 会话是磁盘上的真实目录，随时可关闭重开——这是"改版/审计/回滚"能成立的前提。
  */
 
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { SnapshotStore, type DiffResult, type SnapshotMeta } from './snapshot.ts';
 import type { JsonSchema, Lock, SessionState, ToolContext, ToolResult, ToolSpec } from './types.ts';
@@ -63,7 +63,13 @@ export class Session {
   save(): void {
     const file = join(this.state.projectDir, SESSION_FILE);
     mkdirSync(join(this.state.projectDir, '.wish'), { recursive: true });
-    writeFileSync(file, JSON.stringify(this.state, null, 2), 'utf-8');
+    const temp = file + '.' + randomUUID() + '.tmp';
+    try {
+      writeFileSync(temp, JSON.stringify(this.state, null, 2), 'utf-8');
+      renameSync(temp, file);
+    } finally {
+      if (existsSync(temp)) unlinkSync(temp);
+    }
   }
 
   log(message: string): void {
@@ -177,6 +183,11 @@ export function validateInput(schema: JsonSchema, input: unknown): string[] {
 
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolSpec>();
+  private readonly beforeCall?: (name: string, ctx: ToolContext) => Promise<ToolResult | undefined>;
+
+  constructor(beforeCall?: (name: string, ctx: ToolContext) => Promise<ToolResult | undefined>) {
+    this.beforeCall = beforeCall;
+  }
 
   register<I, O>(spec: ToolSpec<I, O>): this {
     if (this.tools.has(spec.name)) throw new Error(`工具名重复：${spec.name}`);
@@ -229,6 +240,8 @@ export class ToolRegistry {
       };
     }
     try {
+      const refused = await this.beforeCall?.(name, ctx);
+      if (refused) return refused;
       return await spec.handler(input, ctx);
     } catch (err) {
       return {

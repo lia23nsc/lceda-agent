@@ -164,6 +164,18 @@ export async function edaPcbOutline(
          minX = Math.min(minX, p.x - pw / 2); maxX = Math.max(maxX, p.x + pw / 2);
          minY = Math.min(minY, p.y - ph / 2); maxY = Math.max(maxY, p.y + ph / 2);
        }
+       const cover = (x, y, radius) => {
+         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+         minX = Math.min(minX, x - radius); maxX = Math.max(maxX, x + radius);
+         minY = Math.min(minY, y - radius); maxY = Math.max(maxY, y + radius);
+       };
+       const lines = await eda.pcb_PrimitiveLine.getAll();
+       for (const trace of lines || []) {
+         if (Number(trace.layer) !== 1 && Number(trace.layer) !== 2) continue;
+         const half = (Number(trace.lineWidth ?? trace.width) || 0) / 2;
+         cover(Number(trace.startX), Number(trace.startY), half);
+         cover(Number(trace.endX), Number(trace.endY), half);
+       }
        return { ok: true, minX, maxX, minY, maxY };`,
       { cliPath: cli0, timeoutMs: 60_000 },
     ).catch(() => null);

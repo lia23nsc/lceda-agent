@@ -243,6 +243,12 @@ wish build "做一个USB-C供电的桌面氛围灯，触摸调光，40×30mm，B
 2. **带错误码重试**：Spec / 选型 / 连线三处都带上一轮的具体错误重试（最多 3 次）
 3. **确定性兜底**：配套件由规则补，不交给模型；引脚类型从名称推断（官方库多为 UNDEFINED）
 
+### 模型接口与工具调用模式
+
+- `WISH_PROVIDER=deepseek` 使用 DeepSeek。`WISH_PROVIDER=compatible` 使用配置的兼容端点。`WISH_PROVIDER=qwen` 使用已配置的通义千问凭据。
+- `WISH_TOOL_MODE=native` 使用端点的原生工具调用，也是默认模式。只提供文本聊天的兼容端点可设为 `text`。
+- 从新工程完成并验收制造文件时，可用 `node src/cli.ts agent "<需求>" "<工程目录>" --require-fab`。
+
 ### 凭据解析优先级
 
 | 顺序 | 来源 |

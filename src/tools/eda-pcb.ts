@@ -36,42 +36,8 @@ function edaState(ctx: ToolContext): EdaState {
   return d.eda ?? {};
 }
 
-/**
- * 解析 Protel2 格式网表，得到「网络名 → [位号.引脚]」。
- *
- * 格式（官方 sch_ManufactureData.getNetlistFile 的输出）：
- *   PROTEL NETLIST 2.0
- *   [
- *   DESIGNATOR
- *   K1
- *   ...器件属性...
- *   ]
- *   (
- *   VIN
- *   K1-1 KTM1301SB-ST3-1 Input
- *   C1-1 CC0603KRX7R9BB104-1 Passive
- *   )
- *
- * 每行取「位号-引脚号」，位号是编辑器认的（不是模型猜的 U1/K1 之别）。
- */
-export function parseProtelNetlist(text: string): Array<{ name: string; pins: string[] }> {
-  const nets: Array<{ name: string; pins: string[] }> = [];
-  // 按 "( " 开头切块
-  const blocks = text.split(/\(\s*\r?\n/);
-  for (const block of blocks) {
-    const lines = block.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-    if (lines.length < 2) continue;
-    const name = lines[0].replace(/\)$/, "").trim();
-    if (!name || /^PROTEL|^DESIGNATOR|^\[/.test(name)) continue;
-    const pins: string[] = [];
-    for (const ln of lines.slice(1)) {
-      const m = ln.match(/^([A-Za-z0-9_]+)-(\S+)/);
-      if (m) pins.push(m[1] + '.' + m[2]);
-    }
-    if (pins.length > 0) nets.push({ name, pins });
-  }
-  return nets;
-}
+export { parseProtelNetlist } from '../lceda/schematic-netlist.ts';
+import { parseProtelNetlist } from '../lceda/schematic-netlist.ts';
 
 function cliPath(): string {
   const found = locateCli();

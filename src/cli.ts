@@ -60,7 +60,7 @@ function usage(): void {
   wish lceda doctor            探测嘉立创EDA CLI（A 路径前置条件）
   wish lceda open <工程>       打开工程并返回 session
   wish lceda api <关键词>      查官方 API 签名
-  wish agent "<目标>" [dir] [--max-steps 40] [--resume]  让 agent 自主画图（A 路径）
+  wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
   wish transcripts <dir>       查看 agent 运行历史
   wish report <dir> [--data-only] [--fab-dir <路径>]     生成静态审阅台报告
   wish capabilities            输出工具清单 + schema + 环境状态（自描述）
@@ -885,6 +885,7 @@ async function agentCmd(goal: string, dir: string, rest: string[]): Promise<void
   const maxSteps = Number(flagVal('max-steps') ?? 40);
   const result = await runEdaAgent(resolved.provider, session, effectiveGoal, {
     maxSteps,
+    requireVerifiedFab: rest.includes('--require-fab'),
     onStep: (i, tool, ok, ms, input) => {
       const icon = ok ? '✔' : '✘';
       const arg = input === undefined ? '' : ` ${JSON.stringify(input).slice(0, 160)}`;

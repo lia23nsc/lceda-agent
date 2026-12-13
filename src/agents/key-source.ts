@@ -14,6 +14,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DeepSeekProvider } from './deepseek.ts';
+import { withTextTools } from './text-tool-provider.ts';
 import type { LlmProvider } from '../agent/types.ts';
 
 export type ProviderResolution = {
@@ -56,32 +57,43 @@ function fingerprint(key: string): string {
   return `${key.slice(0, 5)}…${key.slice(-4)}`;
 }
 
-function makeProvider(apiKey: string, baseUrl: string, model: string): LlmProvider {
-  return new DeepSeekProvider({ apiKey, baseUrl, model });
-}
-
 /**
  * 解析一个可用的 provider。
  * 找不到就抛出**可操作**的错误（告诉用户三种配置方式），不静默降级。
  */
-export function resolveProvider(): ProviderResolution {
+export function resolveProvider(
+  env: NodeJS.ProcessEnv = process.env,
+  getLocalRefs: () => Record<string, string> = loadLocalRefs,
+): ProviderResolution {
+  const toolMode = env.WISH_TOOL_MODE?.trim().toLowerCase() || 'native';
+  if (toolMode !== 'native' && toolMode !== 'text') throw new Error('WISH_TOOL_MODE 只接受 native 或 text');
+  const makeProvider = (apiKey: string, baseUrl: string, model: string): LlmProvider => {
+    const provider = new DeepSeekProvider({ apiKey, baseUrl, model });
+    return toolMode === 'text' ? withTextTools(provider) : provider;
+  };
+  const selected = env.WISH_PROVIDER?.trim().toLowerCase() || 'auto';
+  if (!['auto', 'deepseek', 'compatible', 'qwen'].includes(selected)) {
+    throw new Error('WISH_PROVIDER 只接受 auto、deepseek、compatible 或 qwen');
+  }
   // 1. 显式 DeepSeek
-  const dk = process.env.DEEPSEEK_API_KEY;
-  if (dk && dk.trim()) {
+  const dk = env.DEEPSEEK_API_KEY;
+  if ((selected === 'deepseek' || selected === 'auto') && dk?.trim()) {
     const p = PRESETS.deepseek!;
     return {
-      provider: makeProvider(dk.trim(), p.baseUrl, process.env.DEEPSEEK_MODEL ?? p.model),
+      provider: makeProvider(dk.trim(), p.baseUrl, env.DEEPSEEK_MODEL ?? p.model),
       source: `env DEEPSEEK_API_KEY (${fingerprint(dk.trim())})`,
-      model: process.env.DEEPSEEK_MODEL ?? p.model,
+      model: env.DEEPSEEK_MODEL ?? p.model,
       baseUrl: p.baseUrl,
     };
   }
 
+  if (selected === 'deepseek') throw new Error('WISH_PROVIDER=deepseek 需要 DEEPSEEK_API_KEY');
+
   // 2. 任意 OpenAI 兼容端点
-  const gk = process.env.WISH_OPENAI_KEY;
-  const gb = process.env.WISH_OPENAI_BASE_URL;
-  if (gk && gb) {
-    const model = process.env.WISH_MODEL ?? 'qwen-plus';
+  const gk = env.WISH_OPENAI_KEY;
+  const gb = env.WISH_OPENAI_BASE_URL;
+  if ((selected === 'compatible' || selected === 'auto') && gk?.trim() && gb?.trim()) {
+    const model = env.WISH_MODEL ?? 'qwen-plus';
     return {
       provider: makeProvider(gk.trim(), gb.replace(/\/$/, ''), model),
       source: `env WISH_OPENAI_KEY (${fingerprint(gk.trim())})`,
@@ -90,18 +102,23 @@ export function resolveProvider(): ProviderResolution {
     };
   }
 
-  // 3. 本机凭据库
-  const refs = loadLocalRefs();
-  const qwen = refs.QWEN_TOKEN_PLAN_CN_API_KEY;
+  if (selected === 'compatible') {
+    throw new Error('WISH_PROVIDER=compatible 需要 WISH_OPENAI_KEY 和 WISH_OPENAI_BASE_URL');
+  }
+
+  // 3. 通义千问的环境变量或本机凭据
+  const qwen = env.QWEN_TOKEN_PLAN_CN_API_KEY?.trim() || getLocalRefs().QWEN_TOKEN_PLAN_CN_API_KEY;
   if (qwen) {
     const p = PRESETS.qwen!;
     return {
-      provider: makeProvider(qwen, p.baseUrl, process.env.WISH_MODEL ?? p.model),
+      provider: makeProvider(qwen, p.baseUrl, env.WISH_MODEL ?? p.model),
       source: `本机凭据 QWEN_TOKEN_PLAN_CN_API_KEY (${fingerprint(qwen)})`,
-      model: process.env.WISH_MODEL ?? p.model,
+      model: env.WISH_MODEL ?? p.model,
       baseUrl: p.baseUrl,
     };
   }
+
+  if (selected === 'qwen') throw new Error('WISH_PROVIDER=qwen 需要 QWEN_TOKEN_PLAN_CN_API_KEY');
 
   throw new Error(
     '找不到可用的模型凭据。三种方式任选：\n' +

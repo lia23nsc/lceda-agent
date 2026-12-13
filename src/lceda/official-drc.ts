@@ -54,7 +54,7 @@ export function mapViolationCode(v: OfficialViolation): string {
   const pair = [t1, t2].sort().join('~');
 
   if (/Netlist/i.test(et)) return 'DRC_NETLIST_MISMATCH';
-  if (/No Connection/i.test(et)) return 'DRC_NO_CONNECTION';
+  if (/No Connection/i.test(et)) return /Copper Region/i.test(pair) ? 'DRC_COPPER_ISLAND' : 'DRC_NO_CONNECTION';
   if (/Silkscreen/i.test(et)) return 'DRC_SILKSCREEN';
   if (/Solder Mask/i.test(et)) return 'DRC_SOLDER_MASK';
   if (/Drill/i.test(et)) return 'DRC_DRILL';
@@ -62,6 +62,7 @@ export function mapViolationCode(v: OfficialViolation): string {
   // 间距类：看两个对象是什么
   if (/Spacing|Clearance/i.test(et)) {
     if (/Board Outline/.test(pair)) return 'DRC_BOARD_EDGE';
+    if (/Slot Region/i.test(pair)) return 'DRC_SLOT_CLEARANCE';
     if (/Hole/.test(pair)) return 'DRC_HOLE_CLEARANCE';
     if (/Track~Track/.test(pair)) return 'DRC_TRACE_SPACING';
     if (/SMD Pad|TH Pad|Test Point/.test(pair) && /Track/.test(pair)) return 'DRC_PAD_TRACE';
@@ -110,7 +111,7 @@ export function describeViolation(v: OfficialViolation): string {
     return `${a}${at} 未连接`;
   }
   if (got !== null && need !== null) {
-    return `${a} 与 ${b}${at} 间距 ${(got / 1000).toFixed(3)}mm，要求 ${(need / 1000).toFixed(3)}mm`;
+    return `${a} 与 ${b}${at} 间距 ${(got * 0.0254).toFixed(3)}mm，要求 ${(need * 0.0254).toFixed(3)}mm`;
   }
   return `${a} 与 ${b}${at} 违规（${v.ruleName ?? kind}）`;
 }
@@ -122,6 +123,10 @@ export function fixHintForCode(code: string): string {
       return '重新 eda_pcb_sync({resetTraces:false}) 把原理图网络同步到 PCB；若仍有差异，检查 eda_wiring 是否漏声明了连接器的某个脚（看 eda_wiring 返回的 floatingPins）';
     case 'DRC_NO_CONNECTION':
       return '这些引脚还没连上：用 eda_pcb_route({engine:"official"}) 重布，或在原理图里补上对应网络后重新 sync';
+    case 'DRC_COPPER_ISLAND':
+      return '定位未连接的铺铜孤岛。移除或重画相关铜区，并核查地线仍然布通。';
+    case 'DRC_SLOT_CLEARANCE':
+      return '核查连接器槽孔、焊盘和走线位置。若走线绕不开槽孔，给槽孔留布线禁区或换用更容易布线的封装；同封装焊盘重叠修复不处理槽孔。';
     case 'DRC_PAD_TRACE':
     case 'DRC_TRACE_SPACING':
       return '走线离焊盘/走线太近。密引脚板先 eda_pcb_rules({action:"set",preset:"fine"}) 再重布（引擎和 DRC 要用同一组数值）';
