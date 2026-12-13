@@ -786,8 +786,11 @@ export async function edaPcbStatus(_input: unknown, ctx: ToolContext): Promise<T
         const pl = (await eda.pcb_PrimitivePolyline.getAll()) || [];
         outline = pl.filter(x => Number(x.layer) === 11).length;
       } catch (e) {}
-      let ratlines = 0;
-      try { ratlines = ((await eda.pcb_Document.getRatlines()) || []).length; } catch (e) {}
+      let ratlines = null;
+      try {
+        const result = await eda.pcb_Document.getRatlines();
+        if (Array.isArray(result && result.items)) ratlines = result.items.length;
+      } catch (e) {}
 
       return {
         pcbName: board.pcb.name, ready,
@@ -804,6 +807,9 @@ export async function edaPcbStatus(_input: unknown, ctx: ToolContext): Promise<T
     const warnings: string[] = [];
     if (Number(v.outlineCount ?? 0) === 0) warnings.push('没有板框');
     if (Number(v.components ?? 0) === 0) warnings.push('PCB 上没有元件');
+    if (v.ratlines === null || !Number.isSafeInteger(v.ratlines) || Number(v.ratlines) < 0) {
+      warnings.push('飞线数量未核实');
+    }
 
     return { ok: true, data: { ...v, warnings } };
   } catch (err) {

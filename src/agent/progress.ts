@@ -11,6 +11,8 @@
  * 这里按工具调用历史还原里程碑，产出人能直接看的进度。
  */
 
+import { routingState } from './workflow-checks.ts';
+
 export type ProgressStep = {
   tool: string;
   ok: boolean;
@@ -92,7 +94,6 @@ export function summarizeProgress(steps: ProgressStep[]): ProgressReport {
     ['eda_pcb_sync', 'PCB 网络已同步'],
     ['eda_pcb_outline', '板框已画'],
     ['eda_pcb_layout', '器件已布局'],
-    ['eda_pcb_route', '已布线'],
     ['eda_pcb_pour', 'GND 已铺铜'],
     ['eda_pcb_silkscreen', '丝印已加'],
   ];
@@ -100,21 +101,28 @@ export function summarizeProgress(steps: ProgressStep[]): ProgressReport {
   for (const [tool, label] of pcbStages) {
     if (has(tool)) {
       done.push(label);
-      lastPcbIdx = pcbStages.findIndex(([t]) => t === tool);
+      const order = ['eda_pcb_sync', 'eda_pcb_outline', 'eda_pcb_layout', 'eda_pcb_route',
+        'eda_pcb_pour', 'eda_pcb_silkscreen'];
+      lastPcbIdx = Math.max(lastPcbIdx, order.indexOf(tool));
     }
   }
 
-  // 布线是否真的布通（route 返回 complete:false 说明还有飞线）
-  const routeStep = last('eda_pcb_route');
+  // 只接受最近一次布线尝试。较早的成功不能覆盖较新的失败或未知读数。
+  const routeStep = [...steps].reverse().find((step) => step.tool === 'eda_pcb_route');
+  const route = routeStep?.ok ? routingState(routeStep.data) : routeStep ? 'unknown' : undefined;
   let routingIncomplete = false;
   if (routeStep) {
     const after = num(field(routeStep.data, 'ratlinesAfter'));
-    const complete = field(routeStep.data, 'complete');
-    if (complete === false || (after !== undefined && after > 0)) {
+    if (route === 'complete') {
+      done.push('已布线');
+    } else if (route === 'incomplete') {
       routingIncomplete = true;
-      done.pop(); // 把「已布线」换成更准确的说法
-      done.push(`布线未完成（还剩 ${after ?? '若干'} 条飞线）`);
+      done.push(`布线未完成（还剩 ${after ?? '未知数量'} 条飞线）`);
+    } else {
+      routingIncomplete = true;
+      done.push(routeStep.ok ? '布线结果未核实（飞线读数缺失或矛盾）' : '最近一次布线失败');
     }
+    lastPcbIdx = Math.max(lastPcbIdx, 3);
   }
 
   // ---- 制造文件 ----
@@ -126,8 +134,16 @@ export function summarizeProgress(steps: ProgressStep[]): ProgressReport {
   }
 
   // 还没开始的 PCB 阶段
-  for (let i = lastPcbIdx + 1; i < pcbStages.length; i++) {
-    remaining.push(`${pcbStages[i]![0]} ${pcbStages[i]![1]}`);
+  const remainingPcb = [
+    ['eda_pcb_sync', 'PCB 网络已同步'],
+    ['eda_pcb_outline', '板框已画'],
+    ['eda_pcb_layout', '器件已布局'],
+    ['eda_pcb_route', '布线'],
+    ['eda_pcb_pour', 'GND 已铺铜'],
+    ['eda_pcb_silkscreen', '丝印已加'],
+  ] as const;
+  for (let i = lastPcbIdx + 1; i < remainingPcb.length; i++) {
+    remaining.push(`${remainingPcb[i]![0]} ${remainingPcb[i]![1]}`);
   }
 
   // ---- 生成 headline 与 nextAction ----

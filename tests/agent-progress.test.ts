@@ -138,6 +138,48 @@ test('布线全部布通：才能记「已布线」', () => {
   assert.ok(!r.done.some((d) => d.includes('未完成')));
 });
 
+test('布线未完成后的丝印记录不能被丢掉', () => {
+  const r = summarizeProgress([
+    s('eda_project'),
+    s('eda_place'),
+    s('eda_wiring', true, { wires: 5 }),
+    s('eda_pcb_sync'),
+    s('eda_pcb_outline'),
+    s('eda_pcb_layout'),
+    s('eda_pcb_route', true, { ratlinesAfter: 3, complete: false }),
+    s('eda_pcb_silkscreen'),
+  ]);
+  assert.ok(r.done.some((d) => d.includes('还剩 3 条')));
+  assert.ok(r.done.includes('丝印已加'), `实际：${r.done.join(' / ')}`);
+  assert.equal(r.headline, 'PCB 布到一半');
+});
+
+test('先成功后失败：最近一次失败不能沿用旧“已布线”', () => {
+  const r = summarizeProgress([
+    s('eda_project'),
+    s('eda_place'),
+    s('eda_wiring', true, { wires: 5 }),
+    s('eda_pcb_sync'),
+    s('eda_pcb_route', true, { ratlinesAfter: 0, complete: true }),
+    s('eda_pcb_route', false),
+  ]);
+  assert.ok(!r.done.includes('已布线'));
+  assert.ok(r.done.includes('最近一次布线失败'));
+  assert.match(r.nextAction, /复核|排查|暂停/);
+});
+
+test('0 飞线但完成标记 false：仍按未完成处理', () => {
+  const r = summarizeProgress([
+    s('eda_project'),
+    s('eda_place'),
+    s('eda_wiring', true, { wires: 5 }),
+    s('eda_pcb_sync'),
+    s('eda_pcb_route', true, { ratlinesAfter: 0, complete: false }),
+  ]);
+  assert.ok(!r.done.includes('已布线'));
+  assert.ok(r.done.some((d) => d.includes('布线未完成')));
+});
+
 test('导出后：指出流程走完 + 提醒复核 DRC', () => {
   const r = summarizeProgress([
     s('eda_project'),
