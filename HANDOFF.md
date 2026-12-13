@@ -43,6 +43,13 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 一、最近改动（**倒序，最新在上**）
 
+### 2026-12-14 · P1-03 真实回执推进状态
+
+- 新增 `settle`，严格核对运行状态、待决阶段、序号、版本和工具成败，再按每阶段字段证据推进；失败不修改传入状态。
+- 固定 Type-C 样本包含 16 个动作与独立回执，四件组件 ID/位号互异，电气端点使用 E3 集合。完整轨迹到达 `DONE`，版本 10、`nextSeq` 16。
+- PROJECT、SEARCH、FOOTPRINT、PLACE、WIRE、两轮审查、SYNC、OUTLINE、LAYOUT、ROUTE、FAB、VERIFY 均逐字段验真。非官方网表、未知飞线、缺失 DRC 和文件摘要不符均停在原阶段。
+- 新增共享测试样本 `tests/fixtures/typec-workflow.ts`，未调用生产配方生成期望，也未调用 EDA 或模型。定向测试 40 项通过。
+
 ### 2026-12-14 · P1-02 动作登记与失效
 
 - 新增唯一 `TOOL_BY_STAGE` 映射和纯 `begin` 状态变换。只有 `running`、无待决动作、预算未耗尽且阶段与前序证据齐全时才登记。

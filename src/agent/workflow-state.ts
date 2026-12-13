@@ -1,6 +1,8 @@
 import type { ToolResult } from './types.ts';
 import type { PinNet } from '../lceda/schematic-netlist.ts';
 import type { FabBundle, FabFileRef } from './delivery.ts';
+import { currentFab } from './delivery.ts';
+import { routingState } from './workflow-checks.ts';
 
 export const ROLES = ['usb', 'cc1', 'cc2', 'output'] as const;
 export type Role = typeof ROLES[number];
@@ -586,4 +588,252 @@ export function block(state: FlowState, error: Fault): FlowState {
   next.status = 'blocked';
   next.fault = { code: error.code, message: error.message };
   return next;
+}
+
+function evidenceMissing(message: string): Check<never> {
+  return fault('WORKFLOW_EVIDENCE_MISSING', message);
+}
+
+function emptyArray(value: unknown): value is unknown[] {
+  return Array.isArray(value) && value.length === 0;
+}
+
+function emptyOrMissingArray(value: unknown): boolean {
+  return value === undefined || emptyArray(value);
+}
+
+function requiredNets(value: unknown): PinNet[] | null {
+  if (!Array.isArray(value)) return null;
+  const nets = value.map((raw) => {
+    const net = record(raw);
+    if (!net || !nonEmpty(net.name) || !Array.isArray(net.pins) ||
+      net.pins.length === 0 || !net.pins.every(nonEmpty)) return null;
+    return { name: net.name, pins: [...net.pins] as string[] };
+  });
+  return nets.every((net): net is PinNet => net !== null) ? nets : null;
+}
+
+function reviewedSuccessfully(data: Record<string, unknown>, scope: 'sch' | 'pcb'): boolean {
+  if (data.scope !== scope ||
+    (data.verdict !== 'pass' && data.verdict !== 'warn') ||
+    !emptyArray(data.mustFix) ||
+    !emptyArray(data.blocked)) return false;
+  if (scope === 'sch') {
+    const schematic = record(data.schematic);
+    const erc = record(schematic?.erc);
+    return schematic?.components === 4 &&
+      erc?.errors === 0 &&
+      emptyArray(schematic?.singlePinNets);
+  }
+  const pcb = record(data.pcb);
+  const drc = record(pcb?.drc);
+  return pcb?.hasOutline === true &&
+    drc?.source === 'official' &&
+    drc?.errors === 0;
+}
+
+function finish(
+  state: FlowState,
+  pending: Pending,
+  nextStage: Stage,
+  stampStage: ActiveStage | null = pending.action.stage,
+  patch: Partial<FlowState> = {},
+): Check<FlowState> {
+  const next = {
+    ...structuredClone(state),
+    ...structuredClone(patch),
+  } as FlowState;
+  next.pending = undefined;
+  next.stage = nextStage;
+  if (stampStage) next.evidence[stampStage] = { seq: pending.seq, version: pending.version };
+  return validateFlow(next);
+}
+
+/**
+ * 校验真实回执并推进状态。失败时不修改传入状态，由调用方决定是否 block。
+ */
+export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
+  const checked = validateFlow(state);
+  if (!checked.ok) return checked;
+  const current = checked.value;
+  if (current.status !== 'running') return fault('WORKFLOW_ACTION_DENIED', '只有 running 状态可以结算回执');
+  const pending = current.pending;
+  if (!pending) return fault('WORKFLOW_RECEIPT_MISMATCH', '当前没有待结算动作');
+  if (pending.action.stage !== current.stage ||
+    pending.action.tool !== TOOL_BY_STAGE[current.stage]) {
+    return fault('WORKFLOW_RECEIPT_MISMATCH', '待决动作与当前阶段不一致');
+  }
+  if (receipt.seq !== pending.seq || receipt.version !== pending.version) {
+    return fault('WORKFLOW_RECEIPT_MISMATCH', '回执序号或版本与登记不符');
+  }
+  if (!receipt.result.ok) {
+    const error = receipt.result.error;
+    return {
+      ok: false,
+      error: { code: error.code || 'WORKFLOW_EVIDENCE_MISSING', message: error.message || '工具调用失败' },
+    };
+  }
+
+  const data = record(receipt.result.data);
+  if (!data) return evidenceMissing('成功回执缺少 data 对象');
+
+  switch (current.stage) {
+    case 'PROJECT': {
+      if (data.isolated !== true || data.reused !== false || !receipt.project) {
+        return evidenceMissing('PROJECT 必须是 isolated=true、reused=false 并返回完整工程身份');
+      }
+      if (!validateProject(receipt.project) ||
+        data.projectId !== receipt.project.projectId ||
+        data.sessionId !== receipt.project.sessionId) {
+        return evidenceMissing('PROJECT 回执与保存的工程身份不一致');
+      }
+      return finish(current, pending, 'SEARCH', 'PROJECT', { project: structuredClone(receipt.project) });
+    }
+    case 'SEARCH': {
+      const expected = [...new Set(ROLES.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
+      if (expected.length !== 3 || !Array.isArray(data.devices)) {
+        return evidenceMissing('SEARCH 未返回官方 devices 数组');
+      }
+      const found = new Set(data.devices.map((device) => record(device)?.lcsc).filter(nonEmpty));
+      if (!expected.every((part) => found.has(part))) {
+        return evidenceMissing(`SEARCH 未覆盖指定料号：${expected.filter((part) => !found.has(part)).join(', ')}`);
+      }
+      return finish(current, pending, 'FOOTPRINT');
+    }
+    case 'FOOTPRINT': {
+      const expected = [...new Set(ROLES.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
+      if (data.checked !== 3 || !Array.isArray(data.usable) ||
+        !emptyArray(data.blocked) || !emptyArray(data.errors)) {
+        return evidenceMissing('FOOTPRINT 必须检查 3 个料号且 blocked/errors 为空');
+      }
+      const usable = [...new Set(data.usable.filter(nonEmpty))];
+      if (usable.length !== expected.length || !expected.every((part) => usable.includes(part))) {
+        return evidenceMissing('FOOTPRINT usable 集合与指定料号不一致');
+      }
+      return finish(current, pending, 'PLACE');
+    }
+    case 'PLACE': {
+      const role = pending.action.role;
+      if (!role || !validatePlacement({ ...data, role }, role)) {
+        return evidenceMissing(`PLACE ${role ?? '?'} 缺少真实实例、位号或引脚`);
+      }
+      if (data.lcsc !== current.spec.lockedParts[role]) {
+        return evidenceMissing(`PLACE ${role} 的料号与锁定需求不一致`);
+      }
+      const pinNumbers = data.pins.map((pin) => record(pin)?.number);
+      if (new Set(pinNumbers).size !== pinNumbers.length || !pinNumbers.every(nonEmpty)) {
+        return evidenceMissing(`PLACE ${role} 的引脚号必须非空且不重复`);
+      }
+      const other = ROLES.filter((candidate) => candidate !== role)
+        .map((candidate) => current.placed[candidate])
+        .filter((placement): placement is Placement => Boolean(placement));
+      if (other.some((placement) =>
+        placement.componentId === data.componentId ||
+        placement.designator === data.designator)) {
+        return evidenceMissing('PLACE 的组件 ID 和位号必须在四个角色中唯一');
+      }
+      const placed = {
+        ...structuredClone(current.placed),
+        [role]: {
+          role,
+          lcsc: data.lcsc,
+          deviceName: data.deviceName,
+          componentId: data.componentId,
+          designator: data.designator,
+          pins: structuredClone(data.pins),
+        } as Placement,
+      };
+      const allPlaced = ROLES.every((candidate) => placed[candidate]);
+      return finish(current, pending, allPlaced ? 'WIRE' : 'PLACE', allPlaced ? 'PLACE' : null, {
+        placed,
+      });
+    }
+    case 'WIRE': {
+      const inputNets = requiredNets(pending.action.input.nets);
+      if (!inputNets ||
+        data.wiringVerified !== true ||
+        !emptyArray(data.issues) ||
+        !emptyOrMissingArray(data.unresolved) ||
+        !emptyOrMissingArray(data.singlePinNets)) {
+        return evidenceMissing('WIRE 必须逐引脚验证通过，且 issues/unresolved/singlePinNets 为空');
+      }
+      return finish(current, pending, 'SCH_REVIEW', 'WIRE', { nets: inputNets });
+    }
+    case 'SCH_REVIEW': {
+      if (pending.action.input.scope !== 'sch' || !reviewedSuccessfully(data, 'sch')) {
+        return evidenceMissing('SCH_REVIEW 未通过官方原理图审查条件');
+      }
+      return finish(current, pending, 'SYNC');
+    }
+    case 'SYNC': {
+      const expected = new Set(Object.values(current.placed).map((placement) => placement!.designator));
+      const actual = Array.isArray(data.designators)
+        ? new Set(data.designators.filter(nonEmpty))
+        : new Set<string>();
+      if (data.netSource !== 'official' || !nonEmpty(data.pcbUuid) || data.after !== 4 ||
+        actual.size !== expected.size || [...expected].some((designator) => !actual.has(designator))) {
+        return evidenceMissing('SYNC 必须来自官方网表、绑定 PCB UUID 并包含四个实际位号');
+      }
+      return finish(current, pending, 'OUTLINE', 'SYNC', { pcbUuid: data.pcbUuid });
+    }
+    case 'OUTLINE': {
+      if (!positiveSafe(data.layer11Count) ||
+        typeof data.width !== 'number' || !Number.isFinite(data.width) || data.width <= 0 ||
+        typeof data.height !== 'number' || !Number.isFinite(data.height) || data.height <= 0) {
+        return evidenceMissing('OUTLINE 缺少正数板框尺寸或 layer11Count');
+      }
+      return finish(current, pending, 'LAYOUT');
+    }
+    case 'LAYOUT': {
+      const expected = new Set(Object.values(current.placed).map((placement) => placement!.designator));
+      const placed = Array.isArray(data.placed) ? data.placed : null;
+      const actual = new Set(placed?.map((item) => record(item)?.des).filter(nonEmpty) ?? []);
+      const coordinatesValid = placed?.every((item) => {
+        const row = record(item);
+        return typeof row?.x === 'number' && Number.isFinite(row.x) &&
+          typeof row.y === 'number' && Number.isFinite(row.y);
+      }) ?? false;
+      if (data.engine !== 'cluster' || data.components !== 4 ||
+        actual.size !== expected.size || [...expected].some((designator) => !actual.has(designator)) ||
+        !coordinatesValid) {
+        return evidenceMissing('LAYOUT 必须由 cluster 引擎返回四个实际位号及有限坐标');
+      }
+      return finish(current, pending, 'ROUTE');
+    }
+    case 'ROUTE': {
+      if (data.engine !== 'official' || data.jobState !== 'completed' || routingState(data) !== 'complete') {
+        return evidenceMissing('ROUTE 必须由官方引擎完成且明确读到 0 飞线');
+      }
+      return finish(current, pending, 'PCB_REVIEW');
+    }
+    case 'PCB_REVIEW': {
+      if (pending.action.input.scope !== 'pcb' || !reviewedSuccessfully(data, 'pcb')) {
+        return evidenceMissing('PCB_REVIEW 未通过官方 DRC 与板框条件');
+      }
+      return finish(current, pending, 'FAB');
+    }
+    case 'FAB': {
+      const bundle = currentFab([{ tool: 'eda_fab', ok: true, data }]);
+      const content = record(data.pcbContent);
+      if (!bundle || content?.components !== 4 || content.hasOutline !== true) {
+        return evidenceMissing('FAB 缺少当前三类文件元数据或 PCB 内容事实');
+      }
+      return finish(current, pending, 'VERIFY', 'FAB', { bundle });
+    }
+    case 'VERIFY': {
+      if (!current.bundle || !validateVerifiedFiles(data.files, current.bundle)) {
+        return evidenceMissing('VERIFY 文件与当前制造包不一致');
+      }
+      const next = structuredClone(current);
+      next.pending = undefined;
+      next.bundle = structuredClone(current.bundle);
+      next.files = structuredClone(data.files) as VerifiedFile[];
+      next.evidence.FAB = { ...current.evidence.FAB! };
+      next.evidence.VERIFY = { seq: pending.seq, version: pending.version };
+      next.version = current.version;
+      next.stage = 'DONE';
+      next.status = 'done';
+      return validateFlow(next);
+    }
+  }
 }
