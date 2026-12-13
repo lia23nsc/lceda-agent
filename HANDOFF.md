@@ -43,6 +43,14 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 一、最近改动（**倒序，最新在上**）
 
+### 2026-12-14 · P1-01 v1 工作流状态
+
+- 新增 `SpecV1`、角色、阶段、动作、待决登记、回执、检查结果和 `FlowState` 类型，`STAGES` 顺序成为唯一阶段表。
+- `createFlow` 校验任务、模型、预算和需求事实，生成零版本、零步骤、零证据的 `running / PROJECT` 初态并复制可变输入。
+- `readFlow` 拒绝未知 schema、非法阶段、负数计数、畸形证据和自相矛盾终态；`DONE` 必须同时满足完整阶段证据、当前版本 FAB/VERIFY 标记、三份匹配文件和合法 SHA-256。
+- `attachFlow` 返回新对象，保留 `design.eda.lastRun` 及未知同级字段。旧 `saveSnapshot` 与 workflow 快照往返重开测试通过。
+- 定向测试 19 项通过；本卡未启用生产流程，未调用 EDA 或模型。
+
 ### 2026-12-14 · P0-05 P0 批次回归冻结
 
 - 指定 10 个测试文件定向运行 81 项通过，0 失败。

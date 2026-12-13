@@ -1,0 +1,431 @@
+import type { ToolResult } from './types.ts';
+import type { PinNet } from '../lceda/schematic-netlist.ts';
+import type { FabBundle, FabFileRef } from './delivery.ts';
+
+export const ROLES = ['usb', 'cc1', 'cc2', 'output'] as const;
+export type Role = typeof ROLES[number];
+
+export const STAGES = [
+  'PROJECT',
+  'SEARCH',
+  'FOOTPRINT',
+  'PLACE',
+  'WIRE',
+  'SCH_REVIEW',
+  'SYNC',
+  'OUTLINE',
+  'LAYOUT',
+  'ROUTE',
+  'PCB_REVIEW',
+  'FAB',
+  'VERIFY',
+  'DONE',
+] as const;
+export type Stage = typeof STAGES[number];
+export type ActiveStage = Exclude<Stage, 'DONE'>;
+
+export type Source = 'user' | 'rule' | 'assumption' | 'unknown';
+export type Fact<T> =
+  | { value: T; source: Exclude<Source, 'unknown'> }
+  | { value: null; source: 'unknown' };
+
+export type SpecV1 = {
+  version: 1;
+  task: 'usb_c_power_sink';
+  voltageMv: Fact<number>;
+  currentMa: Fact<number>;
+  dataTransfer: Fact<boolean>;
+  powerDelivery: Fact<boolean>;
+  output: Fact<'header_2p'>;
+  lockedParts: Partial<Record<Role, string>>;
+  preferences: Array<'compact' | 'hand_soldering'>;
+};
+
+export type Placement = {
+  role: Role;
+  lcsc: string;
+  deviceName: string;
+  componentId: string;
+  designator: string;
+  pins: Array<{ number: string; name: string }>;
+};
+
+export type Project = {
+  projectId: string;
+  sessionId: string;
+  schematicUuid: string;
+  pageUuid: string;
+};
+
+export type VerifiedFile = FabFileRef & { sha256: string };
+
+export type Stamp = { seq: number; version: number };
+export type Action = {
+  stage: ActiveStage;
+  tool: string;
+  input: Record<string, unknown>;
+  role?: Role;
+};
+export type Pending = Stamp & { action: Action };
+export type Fault = { code: string; message: string };
+
+export type FlowState = {
+  schema: 1;
+  taskId: string;
+  modelId: string;
+  spec: SpecV1;
+  status: 'running' | 'blocked' | 'done';
+  stage: Stage;
+  version: number;
+  nextSeq: number;
+  maxSteps: number;
+  project?: Project;
+  pcbUuid?: string;
+  placed: Partial<Record<Role, Placement>>;
+  nets: PinNet[];
+  evidence: Partial<Record<ActiveStage, Stamp>>;
+  pending?: Pending;
+  fault?: Fault;
+  bundle?: FabBundle;
+  files?: VerifiedFile[];
+};
+
+export type Receipt = Stamp & { result: ToolResult; project?: Project };
+export type Check<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: Fault };
+export type Start = {
+  taskId: string;
+  modelId: string;
+  spec: SpecV1;
+  maxSteps: number;
+};
+
+export const ACTIVE_STAGES = STAGES.filter((stage): stage is ActiveStage => stage !== 'DONE');
+const REQUIRED_FAB_KINDS = ['gerber', 'bom', 'pickplace'] as const;
+const PREFERENCES = new Set(['compact', 'hand_soldering']);
+const SOURCES = new Set(['user', 'rule', 'assumption', 'unknown']);
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function nonEmpty(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function nonNegativeSafe(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function positiveSafe(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function validRole(value: unknown): value is Role {
+  return typeof value === 'string' && (ROLES as readonly string[]).includes(value);
+}
+
+function validActiveStage(value: unknown): value is ActiveStage {
+  return typeof value === 'string' && (ACTIVE_STAGES as readonly string[]).includes(value);
+}
+
+function validStage(value: unknown): value is Stage {
+  return typeof value === 'string' && (STAGES as readonly string[]).includes(value);
+}
+
+function fault(code: string, message: string): Check<never> {
+  return { ok: false, error: { code, message } };
+}
+
+function validateFact(
+  value: unknown,
+  expected: 'number' | 'boolean' | 'header_2p',
+  path: string,
+): string | null {
+  const fact = record(value);
+  if (!fact) return `${path} 必须是事实对象`;
+  if (!SOURCES.has(String(fact.source))) return `${path}.source 非法`;
+  if (fact.source === 'unknown') {
+    return fact.value === null ? null : `${path}.value 在 source=unknown 时必须为 null`;
+  }
+  if (fact.value === null) return `${path}.value 不能为 null`;
+  if (expected === 'number' && !positiveSafe(fact.value)) return `${path}.value 必须是正安全整数`;
+  if (expected === 'boolean' && typeof fact.value !== 'boolean') return `${path}.value 必须是布尔值`;
+  if (expected === 'header_2p' && fact.value !== 'header_2p') return `${path}.value 必须是 header_2p`;
+  return null;
+}
+
+export function validateSpec(value: unknown): Check<SpecV1> {
+  const spec = record(value);
+  if (!spec) return fault('INVALID_INPUT', 'spec 必须是对象');
+  if (spec.version !== 1) return fault('INVALID_INPUT', 'spec.version 必须是 1');
+  if (spec.task !== 'usb_c_power_sink') return fault('INVALID_INPUT', 'spec.task 非法');
+
+  for (const [key, expected] of [
+    ['voltageMv', 'number'],
+    ['currentMa', 'number'],
+    ['dataTransfer', 'boolean'],
+    ['powerDelivery', 'boolean'],
+    ['output', 'header_2p'],
+  ] as const) {
+    const issue = validateFact(spec[key], expected, `spec.${key}`);
+    if (issue) return fault('INVALID_INPUT', issue);
+  }
+
+  const locked = record(spec.lockedParts);
+  if (!locked) return fault('INVALID_INPUT', 'spec.lockedParts 必须是对象');
+  for (const [role, part] of Object.entries(locked)) {
+    if (!validRole(role)) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
+    if (part !== undefined && (typeof part !== 'string' || !/^C\d+$/.test(part))) {
+      return fault('INVALID_INPUT', `spec.lockedParts.${role} 必须是精确大写 C 码`);
+    }
+  }
+
+  if (!Array.isArray(spec.preferences)) {
+    return fault('INVALID_INPUT', 'spec.preferences 必须是数组');
+  }
+  for (let index = 0; index < spec.preferences.length; index++) {
+    if (typeof spec.preferences[index] !== 'string' || !PREFERENCES.has(spec.preferences[index] as string)) {
+      return fault('INVALID_INPUT', `spec.preferences[${index}] 非法`);
+    }
+  }
+  return { ok: true, value: structuredClone(spec) as SpecV1 };
+}
+
+function validateProject(value: unknown): boolean {
+  const project = record(value);
+  return Boolean(project &&
+    nonEmpty(project.projectId) &&
+    nonEmpty(project.sessionId) &&
+    nonEmpty(project.schematicUuid) &&
+    nonEmpty(project.pageUuid));
+}
+
+function validatePlacement(value: unknown, role: Role): boolean {
+  const placement = record(value);
+  if (!placement ||
+    placement.role !== role ||
+    !nonEmpty(placement.lcsc) ||
+    !/^C\d+$/.test(placement.lcsc) ||
+    !nonEmpty(placement.deviceName) ||
+    !nonEmpty(placement.componentId) ||
+    !nonEmpty(placement.designator) ||
+    !Array.isArray(placement.pins) ||
+    placement.pins.length === 0) return false;
+  return placement.pins.every((pin) => {
+    const item = record(pin);
+    return Boolean(item && nonEmpty(item.number) && typeof item.name === 'string');
+  });
+}
+
+function validatePinNets(value: unknown): boolean {
+  return Array.isArray(value) && value.every((net) => {
+    const item = record(net);
+    return Boolean(item &&
+      nonEmpty(item.name) &&
+      Array.isArray(item.pins) &&
+      item.pins.length > 0 &&
+      item.pins.every(nonEmpty));
+  });
+}
+
+function validStamp(value: unknown): value is Stamp {
+  const stamp = record(value);
+  return Boolean(stamp && nonNegativeSafe(stamp.seq) && nonNegativeSafe(stamp.version));
+}
+
+function validateBundle(value: unknown): boolean {
+  const bundle = record(value);
+  const gate = record(bundle?.gate);
+  if (!bundle || gate?.ok !== true || !Array.isArray(bundle.files)) return false;
+  const kinds = new Set<string>();
+  const paths = new Set<string>();
+  for (const raw of bundle.files) {
+    const file = record(raw);
+    if (!file ||
+      !['gerber', 'bom', 'pickplace'].includes(String(file.kind)) ||
+      !nonEmpty(file.path) ||
+      !positiveSafe(file.bytes) ||
+      kinds.has(String(file.kind)) ||
+      paths.has(file.path)) return false;
+    kinds.add(String(file.kind));
+    paths.add(file.path);
+  }
+  return REQUIRED_FAB_KINDS.every((kind) => kinds.has(kind));
+}
+
+function validateVerifiedFiles(value: unknown, bundle: unknown): boolean {
+  if (!Array.isArray(value) || value.length !== REQUIRED_FAB_KINDS.length) return false;
+  const refs = record(bundle)?.files;
+  if (!Array.isArray(refs)) return false;
+  const kinds = new Set<string>();
+  for (const raw of value) {
+    const file = record(raw);
+    if (!file ||
+      !['gerber', 'bom', 'pickplace'].includes(String(file.kind)) ||
+      !nonEmpty(file.path) ||
+      !positiveSafe(file.bytes) ||
+      typeof file.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(file.sha256) ||
+      kinds.has(String(file.kind))) return false;
+    const reference = refs.find((candidate) => {
+      const item = record(candidate);
+      return item?.kind === file.kind;
+    });
+    const expected = record(reference);
+    if (!expected || expected.path !== file.path || expected.bytes !== file.bytes) return false;
+    kinds.add(String(file.kind));
+  }
+  return REQUIRED_FAB_KINDS.every((kind) => kinds.has(kind));
+}
+
+export function validateFlow(value: unknown): Check<FlowState> {
+  const state = record(value);
+  if (!state) return fault('WORKFLOW_STATE_INVALID', 'workflow 必须是对象');
+  if (state.schema !== 1) {
+    return fault('WORKFLOW_STATE_INVALID', `未知 workflow schema：${String(state.schema)}`);
+  }
+  if (!nonEmpty(state.taskId) || !nonEmpty(state.modelId)) {
+    return fault('WORKFLOW_STATE_INVALID', 'workflow 缺少 taskId 或 modelId');
+  }
+  const spec = validateSpec(state.spec);
+  if (!spec.ok) return fault('WORKFLOW_STATE_INVALID', spec.error.message);
+  if (!['running', 'blocked', 'done'].includes(String(state.status))) {
+    return fault('WORKFLOW_STATE_INVALID', 'workflow.status 非法');
+  }
+  if (!validStage(state.stage)) return fault('WORKFLOW_STATE_INVALID', 'workflow.stage 非法');
+  for (const [key, positive] of [['version', false], ['nextSeq', false], ['maxSteps', true]] as const) {
+    const candidate = state[key];
+    const valid = positive ? positiveSafe(candidate) : nonNegativeSafe(candidate);
+    if (!valid) return fault('WORKFLOW_STATE_INVALID', `workflow.${key} 非法`);
+  }
+
+  if (state.project !== undefined && !validateProject(state.project)) {
+    return fault('WORKFLOW_STATE_INVALID', 'workflow.project 非法');
+  }
+  if (state.pcbUuid !== undefined && !nonEmpty(state.pcbUuid)) {
+    return fault('WORKFLOW_STATE_INVALID', 'workflow.pcbUuid 非法');
+  }
+
+  const placed = record(state.placed);
+  if (!placed) return fault('WORKFLOW_STATE_INVALID', 'workflow.placed 必须是对象');
+  for (const [role, placement] of Object.entries(placed)) {
+    if (placement !== undefined && (!validRole(role) || !validatePlacement(placement, role))) {
+      return fault('WORKFLOW_STATE_INVALID', `workflow.placed.${role} 非法`);
+    }
+  }
+  if (!validatePinNets(state.nets)) return fault('WORKFLOW_STATE_INVALID', 'workflow.nets 非法');
+
+  const evidence = record(state.evidence);
+  if (!evidence) return fault('WORKFLOW_STATE_INVALID', 'workflow.evidence 必须是对象');
+  for (const [stage, stamp] of Object.entries(evidence)) {
+    if (!validActiveStage(stage) || !validStamp(stamp) ||
+      stamp.seq >= state.nextSeq || stamp.version > state.version) {
+      return fault('WORKFLOW_STATE_INVALID', `workflow.evidence.${stage} 非法`);
+    }
+  }
+
+  if (state.pending !== undefined) {
+    const pending = record(state.pending);
+    const action = record(pending?.action);
+    if (!pending || !validStamp(pending) ||
+      pending.seq >= state.nextSeq ||
+      pending.version > state.version ||
+      !action ||
+      !validActiveStage(action.stage) ||
+      !nonEmpty(action.tool) ||
+      !record(action.input) ||
+      (action.role !== undefined && !validRole(action.role))) {
+      return fault('WORKFLOW_STATE_INVALID', 'workflow.pending 非法');
+    }
+  }
+  if (state.fault !== undefined) {
+    const issue = record(state.fault);
+    if (!issue || !nonEmpty(issue.code) || !nonEmpty(issue.message)) {
+      return fault('WORKFLOW_STATE_INVALID', 'workflow.fault 非法');
+    }
+  }
+  if (state.bundle !== undefined && !validateBundle(state.bundle)) {
+    return fault('WORKFLOW_STATE_INVALID', 'workflow.bundle 非法');
+  }
+  if (state.files !== undefined && !validateVerifiedFiles(state.files, state.bundle)) {
+    return fault('WORKFLOW_STATE_INVALID', 'workflow.files 非法');
+  }
+
+  const done = state.status === 'done';
+  if (done !== (state.stage === 'DONE')) {
+    return fault('WORKFLOW_STATE_INVALID', 'status=done 与 stage=DONE 必须同时出现');
+  }
+  if (state.status === 'blocked' && !state.fault) {
+    return fault('WORKFLOW_STATE_INVALID', 'blocked 状态缺少 fault');
+  }
+  if (state.status === 'running' && state.fault) {
+    return fault('WORKFLOW_STATE_INVALID', 'running 状态不应携带 fault');
+  }
+  if (done) {
+    if (state.pending || state.fault) {
+      return fault('WORKFLOW_STATE_INVALID', 'DONE 状态不能有 pending 或 fault');
+    }
+    if (!ACTIVE_STAGES.every((stage) => validStamp(evidence[stage]))) {
+      return fault('WORKFLOW_STATE_INVALID', 'DONE 状态缺少完整阶段证据');
+    }
+    const fab = evidence.FAB!;
+    const verify = evidence.VERIFY!;
+    if (fab.version !== state.version || verify.version !== state.version) {
+      return fault('WORKFLOW_STATE_INVALID', 'FAB 与 VERIFY 证据必须属于当前版本');
+    }
+    if (!state.bundle || !state.files || state.files.length !== REQUIRED_FAB_KINDS.length) {
+      return fault('WORKFLOW_STATE_INVALID', 'DONE 状态缺少当前制造包或文件核验');
+    }
+  }
+
+  return { ok: true, value: structuredClone(state) as FlowState };
+}
+
+export function createFlow(start: Start): Check<FlowState> {
+  if (!record(start)) return fault('INVALID_INPUT', 'start 必须是对象');
+  if (!nonEmpty(start.taskId) || !nonEmpty(start.modelId)) {
+    return fault('INVALID_INPUT', 'taskId 和 modelId 必须是非空字符串');
+  }
+  if (!positiveSafe(start.maxSteps)) return fault('INVALID_INPUT', 'maxSteps 必须是正安全整数');
+  const spec = validateSpec(start.spec);
+  if (!spec.ok) return { ok: false, error: { code: 'INVALID_INPUT', message: spec.error.message } };
+  return {
+    ok: true,
+    value: {
+      schema: 1,
+      taskId: start.taskId,
+      modelId: start.modelId,
+      spec: spec.value,
+      status: 'running',
+      stage: 'PROJECT',
+      version: 0,
+      nextSeq: 0,
+      maxSteps: start.maxSteps,
+      placed: {},
+      nets: [],
+      evidence: {},
+    },
+  };
+}
+
+export function readFlow(design: unknown): Check<FlowState | null> {
+  if (design === null || design === undefined) return { ok: true, value: null };
+  const value = record(design);
+  if (!value) return fault('WORKFLOW_STATE_INVALID', 'design 必须是对象');
+  if (!Object.prototype.hasOwnProperty.call(value, 'workflow')) return { ok: true, value: null };
+  return validateFlow(value.workflow);
+}
+
+export function attachFlow(design: unknown, state: FlowState): Record<string, unknown> {
+  const checked = validateFlow(state);
+  if (!checked.ok) throw new Error(`${checked.error.code}: ${checked.error.message}`);
+  const base = design === null || design === undefined
+    ? {}
+    : record(design);
+  if (!base) throw new Error('WORKFLOW_STATE_INVALID: design 必须是对象');
+  return { ...structuredClone(base), workflow: structuredClone(checked.value) };
+}
