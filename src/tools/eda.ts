@@ -88,6 +88,24 @@ function cliPath(): string {
   return found.path;
 }
 
+// New projects can report ready before their default Board is visible.
+// Never create a second Board or page while the default tree is loading.
+export const freshBoardProbe = `
+  for (let attempt = 0; attempt < 41; attempt++) {
+    let boards;
+    try { boards = await eda.dmt_Board.getAllBoardsInfo(); } catch {}
+    const b = boards?.length === 1 ? boards[0] : null;
+    const sch = b?.schematic;
+    const page = sch?.page?.[0];
+    if (b?.pcb?.uuid && sch?.uuid && page?.uuid) {
+      return { schematicUuid: sch.uuid, pageUuid: page.uuid, schematicName: sch.name,
+        pageName: page.name, boardName: b.name, created: false };
+    }
+    if (attempt < 40) await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  return null;
+`;
+
 // An occupied editor can reject openProject even after successful creation.
 export const freshSessionProbe = `
   for (let attempt = 0; attempt < 21; attempt++) {
@@ -513,7 +531,15 @@ export async function edaProject(
     // 找不到关联、导入 0 个元件。而复用有关联的原理图首页 + 随后清空，
     // 既保证画布干净，又保证 PCB 能同步。
     let board: Awaited<ReturnType<typeof ensureBoard>> | null = null;
-    {
+    if (input.fresh) {
+      const linked = await invoke<Awaited<ReturnType<typeof ensureBoard>> | null>(
+        sessionId, freshBoardProbe, { cliPath: cli, timeoutMs: 35000 },
+      );
+      if (!linked.ok || !linked.value) {
+        throw new Error('EDA default Board unavailable: ' + JSON.stringify(linked.error ?? 'missing schematic, page or PCB'));
+      }
+      board = linked.value;
+    } else {
       const existing = await invoke<{
         ok: boolean;
         schematicUuid?: string;
@@ -564,9 +590,7 @@ export async function edaProject(
     }
 
     if (!board) {
-      board = await ensureBoard({ sessionId, projectId: proj.projectId, cliPath: cli }, boardName, {
-        fresh: input.fresh === true,
-      });
+      board = await ensureBoard({ sessionId, projectId: proj.projectId, cliPath: cli }, boardName);
     }
     await activatePage({ sessionId, cliPath: cli }, board.pageUuid);
 
