@@ -27,5 +27,5 @@ test('位号变化保持同一电气拓扑，交换了输出脚时产生不同�
   assert.equal(first, typecGraph(two.nets, two.placements));
   two.nets[0]!.pins[1] = 'P1.2';
   two.nets[1]!.pins[1] = 'P1.1';
-  assert.notEqual(first, typecGraph(two.nets, two.placements));
+  assert.throws(() => typecGraph(two.nets, two.placements), /1 脚 VBUS/);
 });

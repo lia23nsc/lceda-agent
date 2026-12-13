@@ -1,4 +1,4 @@
-import type { Action, Project, Role } from '../../../src/agent/workflow-state.ts';
+import type { Action, Project, Role } from '../../src/agent/workflow-state.ts';
 
 export const projectFixture: Project = {
   projectId: 'fixture-project',

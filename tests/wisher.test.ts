@@ -189,13 +189,15 @@ test('DeepSeek：HTTP 错误带状态码与响应片段', async () => {
   await assert.rejects(() => provider.complete([{ role: 'user', content: 'x' }], []), /401.*invalid api key/);
 });
 
-test('parseToolArguments：三种畸形输入都能还原', async () => {
+test('parseToolArguments：常见畸形输入和代码围栏都能还原', async () => {
   const { parseToolArguments } = await import('../src/agents/deepseek.ts');
   const good = JSON.stringify({ nets: [{ name: 'GND', pins: ['U1.1'] }] });
   const shapes: Array<[string, string]> = [
     ['正常', good],
     ['双重编码', JSON.stringify(good)],
     ['转义无外层引号', good.replace(/"/g, '\\"')],
+    ['代码围栏和尾部说明', '```json\n' + good + '\n```\n请执行'],
+    ['缺少最外层右花括号', good.slice(0, -1)],
   ];
   for (const [label, raw] of shapes) {
     const parsed = parseToolArguments(raw) as { nets?: unknown };

@@ -6,8 +6,12 @@ import { Session } from '../src/agent/session.ts';
 import { TranscriptStore } from '../src/agent/transcript.ts';
 import { acceptanceModelId, resolveProvider } from '../src/agents/key-source.ts';
 import { runEdaAgent } from '../src/agents/eda-agent.ts';
+import {
+  runTypecReference,
+  verifyReferenceRound,
+  type ReferenceRoundEvidence,
+} from '../src/agents/typec-reference.ts';
 import { createRegistry } from '../src/tools/index.ts';
-import { coerceNets } from '../src/tools/eda.ts';
 import type { PinNet } from '../src/lceda/schematic-netlist.ts';
 import { typecGraph as checkTypeCTopology, type Placement } from './typec-topology.ts';
 
@@ -31,6 +35,74 @@ const projects = new Set<string>();
 let signature: string | undefined;
 const model = resolveProvider();
 const modelId = acceptanceModelId(model);
+
+async function runReferenceBatch(): Promise<void> {
+  const directories = [1, 2, 3].map((n) => resolve(root, String(n)));
+  if (resumeRoot) {
+    let gap = false;
+    for (const directory of directories) {
+      if (!existsSync(directory)) {
+        gap = true;
+      } else if (gap) {
+        throw new Error('续验批次出现空洞：已有较后的轮次，但前面轮次目录缺失');
+      }
+    }
+  } else if (directories.some((directory) => existsSync(directory))) {
+    throw new Error('批次目录已存在；续验必须显式提供 --resume-root=<批次绝对路径>');
+  }
+
+  const taskIds = new Set<string>();
+  const projectIds = new Set<string>();
+  let graph: string | undefined;
+  let roleParts: string | undefined;
+
+  for (let n = 1; n <= 3; n++) {
+    const directory = directories[n - 1]!;
+    let evidence: ReferenceRoundEvidence;
+    if (existsSync(directory)) {
+      const checked = await verifyReferenceRound({ dir: directory, modelId });
+      if (!checked.ok) throw new Error(`第 ${n} 次续验失败：${checked.error.message}`);
+      evidence = checked.value;
+      console.log(`第 ${n} 次已复核通过`, evidence.transcriptPath);
+    } else {
+      const result = await runTypecReference({
+        dir: directory,
+        provider: model.provider,
+        modelId,
+        taskId: randomUUID(),
+      });
+      if (!result.ok) throw new Error(`第 ${n} 次参考工作流失败：${result.summary}`);
+      const checked = await verifyReferenceRound({ dir: directory, modelId });
+      if (!checked.ok) throw new Error(`第 ${n} 次独立复核失败：${checked.error.message}`);
+      evidence = checked.value;
+      console.log(`第 ${n} 次参考工作流通过`, evidence.transcriptPath);
+    }
+
+    if (taskIds.has(evidence.taskId)) throw new Error(`第 ${n} 次任务 ID 重复`);
+    if (projectIds.has(evidence.projectId)) throw new Error(`第 ${n} 次工程 UUID 重复`);
+    taskIds.add(evidence.taskId);
+    projectIds.add(evidence.projectId);
+
+    const currentGraph = checkTypeCTopology(evidence.nets, evidence.placements);
+    const currentParts = evidence.placements
+      .map((part) => `${part.role}:${part.lcsc}`)
+      .sort()
+      .join('|');
+    if (graph !== undefined && graph !== currentGraph) {
+      throw new Error(`第 ${n} 次电气拓扑与首轮不同`);
+    }
+    if (roleParts !== undefined && roleParts !== currentParts) {
+      throw new Error(`第 ${n} 次参考器件角色或料号与首轮不同`);
+    }
+    graph = currentGraph;
+    roleParts = currentParts;
+  }
+  console.log('三轮参考批次通过：独立工程、目标、拓扑和文件摘要均一致');
+}
+
+if (reference) {
+  await runReferenceBatch();
+} else {
 
 function sessionDesign(session: Session, evidence: ReadonlyMap<string, Placement>) {
   const design = session.state.design as { eda?: {
@@ -108,52 +180,7 @@ for (let n = 1; n <= 3; n++) {
   transcript.start(goal, modelId, directory);
   const placementEvidence = new Map<string, Placement>();
   const currentDesign = () => sessionDesign(session, placementEvidence);
-  const quantities = new Map([['C456012', 1], ['C269716', 2], ['C124375', 1]]);
-  const completed = new Set<string>();
-  const available = () => {
-    const { nets, placements } = currentDesign();
-    if (placements.length < 4) return ['eda_search', 'eda_check_footprint', 'eda_place', 'eda_inspect'];
-    if (nets.length < 4) return ['eda_wiring', 'eda_inspect'];
-    if (!completed.has('eda_pcb_sync')) return ['eda_pcb_sync', 'eda_wiring', 'eda_inspect', 'eda_review'];
-    if (!completed.has('eda_pcb_outline')) return ['eda_pcb_outline', 'eda_pcb_status'];
-    if (!completed.has('eda_pcb_layout')) return ['eda_pcb_layout', 'eda_pcb_status'];
-    if (!completed.has('eda_pcb_route')) return ['eda_pcb_route', 'eda_pcb_status', 'eda_pcb_outline'];
-    return ['eda_review', 'eda_fab', 'eda_pcb_route', 'eda_pcb_outline', 'eda_pcb_status', 'eda_pcb_layout'];
-  };
   const result = await runEdaAgent(model.provider, session, goal, {
-    ...(reference ? {
-      workflowPrompt: [
-        '这是 USB-C 参考器件验收。独立工程已创建，依据工具回执继续。',
-        '使用精确 C 码搜索。只放 C456012 一只、C269716 两只和 C124375 一只。一次成功的放置会留在当前图纸。',
-        '用实际位号编写完整四网。VBUS_5V 包含 USB VBUS 管脚与 2P 输出 1 脚，GND 包含 USB 地脚、输出 2 脚和两只下拉电阻的 2 脚。',
-        'CC1 和 CC2 分别仅连接 USB 的 CC1/CC2 管脚和对应电阻的 1 脚。核对 wiringVerified。',
-        '核对电路之后，PCB 同步、画板框、cluster 布局、官方布线、官方 PCB 审查、常规导出。',
-        '此参考板可用 1150×1100 mil 板框，cluster gap 120。官方布线传 rulesPreset=fine、skipNets=[]。',
-        'DRC 通过且 0 飞线时导出三类制造文件即可结束。如果某步失败，使用返回的差异修正。',
-      ].join('\n'),
-      toolsForStage: (name: string) => available().includes(name),
-      validateAction: (name: string, input: unknown) => {
-        if (name === 'eda_wiring') {
-          const { placements } = currentDesign();
-          try {
-            checkTypeCTopology(coerceNets(input), placements);
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            return message + '。完整四网应分别连接 USB 与 2P 的电源、USB 与 2P 及两只电阻的地、各 CC 与对应下拉电阻。' +
-              ' 实际引脚为 ' + placements.map(part => part.designator + ' ' +
-                part.pins.map(pin => pin.number + '=' + pin.name).join(',')).join(' / ');
-          }
-        }
-        if (name !== 'eda_place') return;
-        const lcsc = String((input as { lcsc?: unknown } | null)?.lcsc ?? '').trim().toUpperCase();
-        const allowed = quantities.get(lcsc);
-        if (!allowed) return '只能放置 USB-C C456012、5.1kΩ 电阻 C269716 和 2P 排针 C124375。按精确 C 码查找。';
-        const { placements } = currentDesign();
-        if (placements.filter(part => part.lcsc === lcsc).length >= allowed) {
-          return lcsc + ' 已放足，按已放器件的位号和引脚继续。';
-        }
-      },
-    } : {}),
     maxSteps: 55,
     requireVerifiedFab: true,
     useCurrentProject: true,
@@ -161,7 +188,6 @@ for (let n = 1; n <= 3; n++) {
     onStepRecorded: (i, tool, ok, ms, input, data) => {
       transcript.step(i, tool, input, ok, ms, data);
       if (!ok) return;
-      completed.add(tool);
       const part = placementFrom(tool, data);
       if (part) placementEvidence.set(part.componentId, part);
     },
@@ -180,4 +206,5 @@ for (let n = 1; n <= 3; n++) {
   const { nets, placements } = currentDesign();
   remember(identity.projectId, checkTypeCTopology(nets, placements), n);
   console.log('第 ' + n + ' 次制造验收通过', transcript.path);
+}
 }

@@ -20,7 +20,8 @@ import { createRegistry } from './tools/index.ts';
 import { McpServer } from './mcp/server.ts';
 import { Scheduler, formatInterval, parseInterval, type TaskKind } from './agent/scheduler.ts';
 import { wishToSpec } from './agents/wisher.ts';
-import { resolveProvider } from './agents/key-source.ts';
+import { acceptanceModelId, resolveProvider } from './agents/key-source.ts';
+import { runTypecReference, ReferenceSetupError } from './agents/typec-reference.ts';
 import { planParts } from './agents/architect.ts';
 import { planWiring, type PlacedPart } from './agents/wirer.ts';
 import { tryTopology } from './agents/topologies.ts';
@@ -61,6 +62,8 @@ function usage(): void {
   wish lceda open <工程>       打开工程并返回 session
   wish lceda api <关键词>      查官方 API 签名
   wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
+  wish agent typec-reference <新目录> --reference-parts --require-fab [--max-steps 24]
+                                                                        固定 USB-C 参考流程
   wish transcripts <dir>       查看 agent 运行历史
   wish report <dir> [--data-only] [--fab-dir <路径>]     生成静态审阅台报告
   wish capabilities            输出工具清单 + schema + 环境状态（自描述）
@@ -841,6 +844,11 @@ async function agentCmd(goal: string, dir: string, rest: string[]): Promise<void
     process.exitCode = 2;
     return;
   }
+
+  if (goal === 'typec-reference') {
+    await typecReferenceCmd(dir, rest);
+    return;
+  }
   const flagVal = (name: string): string | undefined => {
     const i = rest.indexOf(`--${name}`);
     return i >= 0 ? rest[i + 1] : undefined;
@@ -910,6 +918,83 @@ async function agentCmd(goal: string, dir: string, rest: string[]): Promise<void
   }
   session.save();
   if (!result.ok) process.exitCode = 1;
+}
+
+/** 固定 USB-C 参考入口只接受明确列出的参数，不允许自由目标混入。 */
+async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
+  const allowed = new Set(['--reference-parts', '--require-fab', '--max-steps']);
+  for (let index = 0; index < flags.length; index++) {
+    const flag = flags[index]!;
+    if (!flag.startsWith('--')) {
+      console.error(`参考入口不接受位置参数：${flag}`);
+      process.exitCode = 2;
+      return;
+    }
+    if (!allowed.has(flag)) {
+      console.error(`参考入口不接受参数：${flag}`);
+      process.exitCode = 2;
+      return;
+    }
+    if (flag === '--max-steps') {
+      const raw = flags[index + 1];
+      if (!raw || raw.startsWith('--')) {
+        console.error('--max-steps 需要一个正整数');
+        process.exitCode = 2;
+        return;
+      }
+      index++;
+    }
+  }
+  if (!flags.includes('--reference-parts') || !flags.includes('--require-fab')) {
+    console.error('参考入口必须同时提供 --reference-parts 和 --require-fab');
+    process.exitCode = 2;
+    return;
+  }
+
+  const maxIndex = flags.indexOf('--max-steps');
+  const maxSteps = maxIndex >= 0 ? Number(flags[maxIndex + 1]) : 24;
+  if (!Number.isSafeInteger(maxSteps) || maxSteps <= 0) {
+    console.error('--max-steps 必须是正安全整数');
+    process.exitCode = 2;
+    return;
+  }
+
+  let resolved;
+  try {
+    resolved = resolveProvider();
+  } catch (error) {
+    console.error(`✘ ${(error as Error).message}`);
+    process.exitCode = 2;
+    return;
+  }
+
+  try {
+    const result = await runTypecReference({
+      dir,
+      provider: resolved.provider,
+      modelId: acceptanceModelId(resolved),
+      maxSteps,
+    });
+    console.log(`\n${result.ok ? '✔' : '✘'} ${result.summary}`);
+    for (const step of result.steps.slice(-5)) {
+      const payload = step.result.ok
+        ? JSON.stringify(step.result.data).slice(0, 240)
+        : JSON.stringify(step.result.error).slice(0, 240);
+      console.log(`  · [${step.index}] ${step.tool}: ${payload}`);
+    }
+    if (!result.ok) {
+      if (result.failedAt) console.log(`  失败于: ${result.failedAt}`);
+      process.exitCode = 1;
+    }
+  } catch (error) {
+    if (error instanceof ReferenceSetupError) {
+      console.error(`✘ [${error.code}] ${error.message}`);
+      process.exitCode = error.exitCode;
+    } else {
+      console.error(`✘ ${(error as Error).message}`);
+      process.exitCode = 1;
+    }
+  }
 }
 
 /** 查看运行历史 */
@@ -1032,6 +1117,11 @@ async function main(): Promise<void> {
       break;
     }
     case 'agent': {
+      if (rest[0] === 'typec-reference' && !rest[1]) {
+        console.error('用法: wish agent typec-reference <新目录> --reference-parts --require-fab');
+        process.exitCode = 2;
+        break;
+      }
       await agentCmd(rest[0] ?? '', resolve(rest[1] ?? 'projects/agent-eda'), rest.slice(2));
       break;
     }

@@ -1,0 +1,658 @@
+/**
+ * USB-C Type-C reference entry.
+ *
+ * This module owns the composition boundary for the fixed reference workflow:
+ * it creates the session, binds the registry/transcript, asks the model for the
+ * one local WIRE proposal, and delegates every state transition to
+ * `runWorkflow`. It never exposes arbitrary EDA tools to the model.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { createRegistry } from '../tools/index.ts';
+import { Session, type ToolRegistry } from '../agent/session.ts';
+import { TranscriptStore } from '../agent/transcript.ts';
+import { runWorkflow, type WorkflowDependencies } from '../agent/workflow.ts';
+import {
+  ROLES,
+  createFlow,
+  readFlow,
+  type Check,
+  type FlowState,
+  type Placement,
+  type VerifiedFile,
+} from '../agent/workflow-state.ts';
+import { verifyFabFiles, type FabBundle } from '../agent/delivery.ts';
+import { referenceSpec, nextAction } from '../design/recipes/usb-c-power.ts';
+import type {
+  JsonSchema,
+  LlmMessage,
+  LlmProvider,
+  LlmResponse,
+  RunResult,
+  SessionHandle,
+  ToolResult,
+  ToolSpec,
+} from '../agent/types.ts';
+
+export const TYPEC_REFERENCE_TASK = 'typec-reference/v1';
+
+export type ReferenceRegistry = Pick<ToolRegistry, 'call'>;
+
+export type ReferenceTranscript = {
+  readonly path?: string;
+  start(goal: string, model: string, dir: string): void;
+  step(i: number, tool: string, input: unknown, ok: boolean, ms: number, result: unknown): void;
+  end(ok: boolean, summary: string, failedAt?: string): void;
+};
+
+export type ReferenceVerify = (dir: string, bundle: FabBundle) => Promise<Check<VerifiedFile[]>>;
+
+/**
+ * Optional injection points. Production uses the concrete defaults; tests can
+ * replace each boundary without importing the CLI or touching a real editor.
+ */
+export type ReferenceDependencies = {
+  session?: SessionHandle;
+  registry?: ReferenceRegistry;
+  transcript?: ReferenceTranscript;
+  verify?: ReferenceVerify;
+  taskId?: string;
+};
+
+export type ReferenceOptions = {
+  dir: string;
+  provider: LlmProvider;
+  modelId: string;
+  maxSteps?: number;
+  /** Optional direct injection, useful for offline tests. */
+  session?: SessionHandle;
+  registry?: ReferenceRegistry;
+  transcript?: ReferenceTranscript;
+  verify?: ReferenceVerify;
+  taskId?: string;
+  /** Grouped form of the same optional injection points. */
+  dependencies?: ReferenceDependencies;
+};
+
+export type ReferenceRoundEvidence = {
+  taskId: string;
+  projectId: string;
+  modelId: string;
+  version: number;
+  transcriptPath: string;
+  placements: Placement[];
+  nets: FlowState['nets'];
+  files: VerifiedFile[];
+};
+
+export type ReferenceSetupCode =
+  | 'INVALID_INPUT'
+  | 'REFERENCE_VERIFY_UNAVAILABLE'
+  | 'WORKFLOW_STATE_INVALID'
+  | 'WORKFLOW_IO_FAILED';
+
+export class ReferenceSetupError extends Error {
+  readonly code: ReferenceSetupCode;
+  readonly exitCode = 2;
+
+  constructor(code: ReferenceSetupCode, message: string) {
+    super(message);
+    this.name = 'ReferenceSetupError';
+    this.code = code;
+  }
+}
+
+type ProposalIssue = {
+  code: string;
+  message: string;
+};
+
+class ProposalError extends Error {
+  readonly code: string;
+
+  constructor(issue: ProposalIssue) {
+    super(issue.message);
+    this.name = 'ProposalError';
+    this.code = issue.code;
+  }
+}
+
+const pinSchema: JsonSchema = {
+  type: 'object',
+  properties: {
+    name: { type: 'string' },
+    pins: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+  },
+  required: ['name', 'pins'],
+  additionalProperties: false,
+};
+
+const wiringSchema: JsonSchema = {
+  type: 'object',
+  properties: {
+    nets: {
+      type: 'array',
+      items: pinSchema,
+    },
+  },
+  required: ['nets'],
+  additionalProperties: false,
+};
+
+/**
+ * The model gets only this one local capability. The host supplies the
+ * `powerSymbols` option and all execution order.
+ */
+const wiringTool: ToolSpec = {
+  name: 'eda_wiring',
+  title: '提交 USB-C 四网提案',
+  description: '只提交 nets 数组。宿主验证实际位号和引脚后执行。',
+  inputSchema: wiringSchema,
+  idempotent: false,
+  implemented: true,
+  handler: async () => ({
+    ok: false,
+    error: {
+      code: 'WORKFLOW_ACTION_DENIED',
+      message: '提案工具只供模型描述，不能由执行器直接调用',
+    },
+  }),
+};
+
+function optionsDependencies(opts: ReferenceOptions): ReferenceDependencies {
+  return {
+    ...opts.dependencies,
+    ...(opts.session ? { session: opts.session } : {}),
+    ...(opts.registry ? { registry: opts.registry } : {}),
+    ...(opts.transcript ? { transcript: opts.transcript } : {}),
+    ...(opts.verify ? { verify: opts.verify } : {}),
+    ...(opts.taskId ? { taskId: opts.taskId } : {}),
+  };
+}
+
+function setup(code: ReferenceSetupCode, message: string): never {
+  throw new ReferenceSetupError(code, message);
+}
+
+function normalizeOptions(opts: ReferenceOptions): {
+  dir: string;
+  provider: LlmProvider;
+  modelId: string;
+  maxSteps: number;
+  deps: ReferenceDependencies;
+} {
+  if (!opts || typeof opts !== 'object') setup('INVALID_INPUT', '参考入口必须提供选项对象');
+  const dir = typeof opts.dir === 'string' ? resolve(opts.dir) : '';
+  if (!dir) setup('INVALID_INPUT', '参考入口必须提供新工程目录');
+  if (!opts.provider || typeof opts.provider.complete !== 'function') {
+    setup('INVALID_INPUT', '参考入口必须提供模型 provider');
+  }
+  if (typeof opts.modelId !== 'string' || opts.modelId.trim() === '') {
+    setup('INVALID_INPUT', '参考入口必须提供非空 modelId');
+  }
+  const maxSteps = opts.maxSteps ?? 24;
+  if (!Number.isSafeInteger(maxSteps) || maxSteps <= 0) {
+    setup('INVALID_INPUT', 'maxSteps 必须是正安全整数');
+  }
+  return {
+    dir,
+    provider: opts.provider,
+    modelId: opts.modelId.trim(),
+    maxSteps,
+    deps: optionsDependencies(opts),
+  };
+}
+
+function proposalInput(response: LlmResponse): Check<Record<string, unknown>> {
+  if (response.toolCalls.length === 0) {
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: '模型直接结束，没有提交唯一一个 eda_wiring 调用',
+      },
+    };
+  }
+  if (response.toolCalls.length !== 1) {
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: `模型提交了 ${response.toolCalls.length} 个调用，每轮只允许一个 eda_wiring`,
+      },
+    };
+  }
+  const call = response.toolCalls[0]!;
+  if (typeof call.id !== 'string' || call.id.trim() === '') {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: '模型调用缺少非空调用 ID' } };
+  }
+  if (call.name !== 'eda_wiring') {
+    return {
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: `模型调用了不允许的工具：${call.name}` },
+    };
+  }
+  const input = call.input;
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, error: { code: 'INVALID_INPUT', message: 'eda_wiring.input 必须是对象' } };
+  }
+  const value = input as Record<string, unknown>;
+  const keys = Object.keys(value);
+  if (keys.length !== 1 || keys[0] !== 'nets') {
+    const actual = keys.length > 0 ? keys.join(', ') : '空对象';
+    const rawHead = typeof value.__rawHead === 'string' ? `，原文开头 ${value.__rawHead}` : '';
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: `eda_wiring.input 只能包含 nets，实际字段为 ${actual}${rawHead}，不能包含 force 等字段`,
+      },
+    };
+  }
+  return { ok: true, value };
+}
+
+function placementText(placed: Placement[]): string {
+  return placed.map((part) =>
+    `${part.role}: ${part.designator} ${part.lcsc} ${part.deviceName}；引脚 ` +
+    part.pins.map((pin) => `${pin.number}=${pin.name}`).join(', '),
+  ).join('\n');
+}
+
+function proposalPrompt(placed: Placement[]): LlmMessage[] {
+  return [
+    {
+      role: 'system',
+      content: [
+        '这是固定 USB-C 参考工作流的局部提案任务。',
+        '只提交一个 eda_wiring 调用，input 只能有 nets。',
+        '不要提交其他工具、force、结束结果或自然语言执行计划。',
+        '四网必须使用下方实际位号和引脚。VBUS_5V 连 USB VBUS 与 2P 的 1 脚；',
+        'GND 连 USB GND、2P 的 2 脚和两只 5.1k 电阻的 2 脚；',
+        'CC1、CC2 各连 USB 对应 CC 脚与对应电阻的 1 脚。',
+        '合法输入形状：{"nets":[{"name":"网络名","pins":["位号.引脚号"]}]}',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: `实际器件：\n${placementText(placed)}\n请返回完整的四网提案。`,
+    },
+  ];
+}
+
+function proposalError(response: LlmResponse): ProposalIssue | null {
+  const parsed = proposalInput(response);
+  return parsed.ok ? null : parsed.error;
+}
+
+function responseForCorrection(response: LlmResponse, issue: ProposalIssue): LlmMessage[] {
+  const assistant: LlmMessage = {
+    role: 'assistant',
+    content: response.content ||
+      (response.toolCalls.length ? `上次调用：${JSON.stringify(response.toolCalls)}` : ''),
+  };
+  return [
+    assistant,
+    {
+      role: 'user',
+      content: `上次提案不合法：${issue.code}: ${issue.message}。` +
+        '请重新返回且只返回一个 eda_wiring 调用。' +
+        '必须使用 input={"nets":[...]}，不要包含 powerSymbols、force 或其他字段。',
+    },
+  ];
+}
+
+function topologyIssue(session: SessionHandle, input: Record<string, unknown>): ProposalIssue | null {
+  const current = readFlow(session.state.design);
+  if (!current.ok) return current.error;
+  if (!current.value) return { code: 'WORKFLOW_STATE_INVALID', message: '连线阶段没有可读工作流状态' };
+  const checked = nextAction(current.value, { nets: input.nets });
+  return checked.ok ? null : checked.error;
+}
+
+/**
+ * Ask for one local proposal and allow one correction round. The provider may
+ * itself perform the existing text-format correction, but the outer reference
+ * boundary still caps decisions at two calls.
+ */
+export async function proposeWiring(
+  provider: LlmProvider,
+  session: SessionHandle,
+  placed: Placement[],
+): Promise<{ nets: unknown }> {
+  const messages = proposalPrompt(placed);
+  let response = await provider.complete(messages, [wiringTool]);
+  let issue = proposalError(response);
+
+  if (!issue) {
+    const parsed = proposalInput(response);
+    if (parsed.ok) issue = topologyIssue(session, parsed.value);
+  }
+
+  if (issue) {
+    const correction = responseForCorrection(response, issue);
+    response = await provider.complete([...messages, ...correction], [wiringTool]);
+    issue = proposalError(response);
+    if (!issue) {
+      const parsed = proposalInput(response);
+      if (parsed.ok) issue = topologyIssue(session, parsed.value);
+    }
+  }
+
+  if (issue) throw new ProposalError(issue);
+  const parsed = proposalInput(response);
+  if (!parsed.ok) throw new ProposalError(parsed.error);
+  return { nets: parsed.value.nets };
+}
+
+function recordStep(
+  transcript: ReferenceTranscript,
+  step: { index: number; tool: string; input: unknown; result: ToolResult; ms: number },
+): void {
+  transcript.step(
+    step.index,
+    step.tool,
+    step.input,
+    step.result.ok,
+    step.ms,
+    step.result.ok ? step.result.data : step.result.error,
+  );
+}
+
+function roundFault(code: string, message: string): Check<never> {
+  return { ok: false, error: { code, message } };
+}
+
+function canonicalNets(value: unknown): string {
+  if (!Array.isArray(value)) return JSON.stringify(value);
+  const nets = value.map((raw) => {
+    const net = raw as { name?: unknown; pins?: unknown };
+    return {
+      name: net?.name,
+      pins: Array.isArray(net?.pins) ? [...net.pins].sort() : net?.pins,
+    };
+  });
+  return JSON.stringify(nets.sort((left, right) => String(left.name).localeCompare(String(right.name))));
+}
+
+const EXPECTED_STEPS = [
+  'eda_project',
+  'eda_search',
+  'eda_check_footprint',
+  'eda_place',
+  'eda_place',
+  'eda_place',
+  'eda_place',
+  'eda_wiring',
+  'eda_review',
+  'eda_pcb_sync',
+  'eda_pcb_outline',
+  'eda_pcb_layout',
+  'eda_pcb_route',
+  'eda_review',
+  'eda_fab',
+  'local_verify',
+] as const;
+
+/**
+ * Re-open one completed round from durable state. Transcript text is used only
+ * for start/end and step-order assertions; placements, nets and file hashes
+ * come from the full session snapshot.
+ */
+export async function verifyReferenceRound(opts: {
+  dir: string;
+  modelId: string;
+  verify?: ReferenceVerify;
+}): Promise<Check<ReferenceRoundEvidence>> {
+  const dir = resolve(opts.dir);
+  if (!opts.modelId?.trim()) return roundFault('INVALID_INPUT', '核验轮次需要 modelId');
+
+  let session: Session;
+  try {
+    session = Session.open(dir);
+  } catch (error) {
+    return roundFault('WORKFLOW_STATE_INVALID', `无法打开会话：${(error as Error).message}`);
+  }
+  const read = readFlow(session.state.design);
+  if (!read.ok) return read;
+  const flow = read.value;
+  if (!flow) return roundFault('WORKFLOW_STATE_INVALID', '会话没有参考工作流快照');
+  if (flow.status !== 'done' || flow.stage !== 'DONE') {
+    return roundFault('WORKFLOW_STATE_INVALID', '参考工作流尚未完成');
+  }
+  if (flow.modelId !== opts.modelId) {
+    return roundFault(
+      'WORKFLOW_STATE_INVALID',
+      `模型配置变化：会话 ${flow.modelId}，当前 ${opts.modelId}`,
+    );
+  }
+  if (flow.version !== 10 || flow.nextSeq !== 16) {
+    return roundFault(
+      'WORKFLOW_STATE_INVALID',
+      `终态版本异常：version=${flow.version} nextSeq=${flow.nextSeq}`,
+    );
+  }
+  if (JSON.stringify(flow.spec) !== JSON.stringify(referenceSpec())) {
+    return roundFault('WORKFLOW_STATE_INVALID', '参考规格与 typec-reference/v1 不一致');
+  }
+  if (!flow.project) return roundFault('WORKFLOW_STATE_INVALID', 'DONE 快照缺少工程身份');
+
+  const design = session.state.design as {
+    eda?: {
+      sessionId?: unknown;
+      projectId?: unknown;
+      schematicUuid?: unknown;
+      pageUuid?: unknown;
+      intent?: { nets?: unknown };
+      placed?: Record<string, { designator?: unknown; componentId?: unknown }>;
+    };
+  } | null;
+  const eda = design?.eda;
+  if (eda?.projectId !== flow.project.projectId ||
+    eda.sessionId !== flow.project.sessionId ||
+    eda.schematicUuid !== flow.project.schematicUuid ||
+    eda.pageUuid !== flow.project.pageUuid) {
+    return roundFault('EDA_PROJECT_MISMATCH', '会话工程身份与工作流快照不一致');
+  }
+  const intentNets = eda.intent?.nets;
+  if (!Array.isArray(intentNets) || canonicalNets(intentNets) !== canonicalNets(flow.nets)) {
+    return roundFault('WORKFLOW_STATE_INVALID', '会话 intent.nets 与工作流快照不一致');
+  }
+
+  const placements = ROLES.map((role) => flow.placed[role]).filter(
+    (placement): placement is Placement => Boolean(placement),
+  );
+  if (placements.length !== ROLES.length) {
+    return roundFault('WORKFLOW_STATE_INVALID', 'DONE 快照缺少四件放置证据');
+  }
+  for (const placement of placements) {
+    const saved = eda.placed?.[placement.componentId];
+    if (saved?.componentId !== placement.componentId || saved.designator !== placement.designator) {
+      return roundFault('WORKFLOW_STATE_INVALID', `会话缺少 ${placement.designator} 的放置回执`);
+    }
+  }
+
+  const transcripts = TranscriptStore.list(dir);
+  if (transcripts.length !== 1) {
+    return roundFault(
+      'WORKFLOW_STATE_INVALID',
+      `一轮工程必须恰好有一份运行记录，实际 ${transcripts.length} 份`,
+    );
+  }
+  const transcriptPath = transcripts[0]!.file;
+  const loaded = TranscriptStore.load(transcriptPath);
+  if (loaded.badLines > 0) {
+    return roundFault('WORKFLOW_STATE_INVALID', `运行记录含 ${loaded.badLines} 条损坏行`);
+  }
+  const starts = loaded.events.filter((event) => event.ev === 'run.start');
+  const ends = loaded.events.filter((event) => event.ev === 'run.end');
+  if (starts.length !== 1 || ends.length !== 1) {
+    return roundFault('WORKFLOW_STATE_INVALID', '运行记录必须恰好有一次开始和一次结束');
+  }
+  const start = starts[0]!;
+  const end = ends[0]!;
+  if (start.goal !== TYPEC_REFERENCE_TASK || start.model !== opts.modelId) {
+    return roundFault('WORKFLOW_STATE_INVALID', '运行记录的目标或模型标识不一致');
+  }
+  if (resolve(start.dir) !== dir) {
+    return roundFault('WORKFLOW_STATE_INVALID', '运行记录目录与核验目录不一致');
+  }
+  if (!end.ok || end.steps !== EXPECTED_STEPS.length) {
+    return roundFault('WORKFLOW_STATE_INVALID', '运行记录不是成功的 16 步终态');
+  }
+
+  const steps = loaded.events.filter((event) => event.ev === 'step');
+  if (steps.length !== EXPECTED_STEPS.length ||
+    steps.some((step, index) => step.tool !== EXPECTED_STEPS[index] || !step.ok || step.i !== index)) {
+    return roundFault('WORKFLOW_STATE_INVALID', '运行记录的动作顺序、序号或结果不符合参考流程');
+  }
+
+  if (!flow.bundle || !flow.files?.length) {
+    return roundFault('WORKFLOW_STATE_INVALID', 'DONE 快照缺少制造包或文件摘要');
+  }
+  const verifier = opts.verify ?? verifyFabFiles;
+  let verified: Check<VerifiedFile[]>;
+  try {
+    verified = await verifier(dir, flow.bundle);
+  } catch (error) {
+    return roundFault('FAB_FILES_INVALID', `制造文件复核异常：${(error as Error).message}`);
+  }
+  if (!verified.ok) return verified;
+  const normalize = (files: VerifiedFile[]): string => JSON.stringify(
+    [...files]
+      .map(({ kind, path, bytes, sha256 }) => ({ kind, path, bytes, sha256 }))
+      .sort((left, right) => left.kind.localeCompare(right.kind)),
+  );
+  if (normalize(verified.value) !== normalize(flow.files)) {
+    return roundFault('FAB_FILES_INVALID', '当前磁盘文件的路径、字节数或 SHA-256 与快照不一致');
+  }
+
+  return {
+    ok: true,
+    value: {
+      taskId: flow.taskId,
+      projectId: flow.project.projectId,
+      modelId: flow.modelId,
+      version: flow.version,
+      transcriptPath,
+      placements,
+      nets: structuredClone(flow.nets),
+      files: structuredClone(flow.files),
+    },
+  };
+}
+
+function workflowDependencies(
+  session: SessionHandle,
+  registry: ReferenceRegistry,
+  provider: LlmProvider,
+  transcript: ReferenceTranscript,
+  verify: ReferenceVerify,
+): WorkflowDependencies {
+  return {
+    session,
+    call: (name, input, ctx) => registry.call(name, input, ctx),
+    propose: (placed) => proposeWiring(provider, session, placed),
+    verify,
+    record: (step) => recordStep(transcript, step),
+  };
+}
+
+/**
+ * Run one newly-created fixed Type-C reference workflow.
+ *
+ * Production binds the real file verifier by default. Tests may inject a fake
+ * verifier without creating an EDA session or touching the editor.
+ */
+export async function runTypecReference(opts: ReferenceOptions): Promise<RunResult> {
+  const normalized = normalizeOptions(opts);
+  const deps = normalized.deps;
+  const verify = deps.verify ?? verifyFabFiles;
+
+  let session: SessionHandle;
+  if (deps.session) {
+    session = deps.session;
+  } else {
+    if (!existsSync(normalized.dir) || !existsSync(join(normalized.dir, '.wish', 'session.json'))) {
+      try {
+        session = Session.create(normalized.dir);
+      } catch (error) {
+        setup('WORKFLOW_IO_FAILED', `无法创建参考会话：${(error as Error).message}`);
+      }
+    } else {
+      setup(
+        'INVALID_INPUT',
+        `参考入口要求新的工程目录；已有会话：${normalized.dir}。请使用新的目录，不要混入旧批次`,
+      );
+    }
+  }
+
+  const existing = readFlow(session.state.design);
+  if (!existing.ok) setup('WORKFLOW_STATE_INVALID', existing.error.message);
+  if (existing.ok && existing.value) {
+    setup(
+      'INVALID_INPUT',
+      `参考入口要求新的工作流；目录已有任务 ${existing.value.taskId}。请使用新的目录`,
+    );
+  }
+
+  const initial = createFlow({
+    taskId: deps.taskId ?? randomUUID(),
+    modelId: normalized.modelId,
+    spec: referenceSpec(),
+    maxSteps: normalized.maxSteps,
+  });
+  if (!initial.ok) setup('INVALID_INPUT', initial.error.message);
+
+  const registry = deps.registry ?? createRegistry();
+  const transcript = deps.transcript ?? new TranscriptStore(normalized.dir);
+  try {
+    transcript.start(TYPEC_REFERENCE_TASK, normalized.modelId, normalized.dir);
+  } catch (error) {
+    setup('WORKFLOW_IO_FAILED', `无法创建运行记录：${(error as Error).message}`);
+  }
+
+  let result: RunResult;
+  try {
+    result = await runWorkflow(
+      initial.value,
+      workflowDependencies(session, registry, normalized.provider, transcript, verify),
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    result = {
+      ok: false,
+      steps: [],
+      summary: `WORKFLOW_IO_FAILED: ${message}`,
+      failedAt: 'entry',
+    };
+  }
+
+  try {
+    session.save();
+  } catch (error) {
+    result = {
+      ...result,
+      ok: false,
+      summary: `WORKFLOW_IO_FAILED: 最终会话保存失败：${(error as Error).message}`,
+      ...(result.failedAt ? {} : { failedAt: 'save' }),
+    };
+  }
+
+  try {
+    transcript.end(result.ok, result.summary, result.failedAt);
+  } catch (error) {
+    return {
+      ...result,
+      ok: false,
+      summary: `WORKFLOW_IO_FAILED: 运行记录结束失败：${(error as Error).message}`,
+      failedAt: result.failedAt ?? 'record',
+    };
+  }
+  return result;
+}

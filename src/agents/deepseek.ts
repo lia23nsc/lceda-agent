@@ -82,7 +82,17 @@ export function parseToolArguments(raw: string | undefined | null): unknown {
       /* 继续尝试 */
     }
 
-    // ③ 补外层引号，当成字符串字面量解一次
+    // ③ 有些兼容端点会把 JSON 包在代码围栏或说明文字里。
+    const embedded = extractObject(text);
+    if (embedded) {
+      try {
+        return JSON.parse(embedded);
+      } catch {
+        /* 继续尝试 */
+      }
+    }
+
+    // ④ 补外层引号，当成字符串字面量解一次
     try {
       const asString = JSON.parse(`"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
       if (typeof asString === 'string' && asString !== text) {
@@ -100,6 +110,44 @@ export function parseToolArguments(raw: string | undefined | null): unknown {
     __rawHead: raw.slice(0, 60),
     __rawTail: raw.slice(-60),
   };
+}
+
+/** Find the first complete JSON object without trusting surrounding prose. */
+function extractObject(text: string): string | undefined {
+  const start = text.indexOf('{');
+  if (start < 0) return undefined;
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index++) {
+    const char = text[index]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+    } else if (char === '{') {
+      stack.push('}');
+    } else if (char === '[') {
+      stack.push(']');
+    } else if (char === '}' || char === ']') {
+      if (stack.pop() !== char) return undefined;
+      if (stack.length === 0) return text.slice(start, index + 1);
+    }
+  }
+  // Some OpenAI-compatible endpoints omit only the final closing brace.
+  // Complete the delimiter stack and let the caller's parser validate the
+  // resulting value. If anything else follows the truncated JSON, parsing
+  // still fails and the raw input remains untouched.
+  if (inString || stack.length === 0) return undefined;
+  return text.slice(start) + stack.reverse().join('');
 }
 
 /** 我们的 ToolSpec → OpenAI function 定义 */function toOpenAiTools(tools: ToolSpec[]): OpenAiTool[] {

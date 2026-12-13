@@ -23,6 +23,11 @@ export function typecGraph(nets: PinNet[], placements: Placement[]): string {
     part.pins.some(pin => supplyNet.pins.includes(part.designator + '.' + pin.number)),
   );
   if (!output) throw new Error('缺少实际引出 VBUS 与 GND 的 2P 输出接口');
+  const outputSupply = output.pins.find(pin => supplyNet.pins.includes(output.designator + '.' + pin.number));
+  const outputGround = output.pins.find(pin => groundNet.pins.includes(output.designator + '.' + pin.number));
+  if (outputSupply?.number !== '1' || outputGround?.number !== '2') {
+    throw new Error('参考输出接口必须固定为 1 脚 VBUS、2 脚 GND');
+  }
   const used = new Set<Placement>();
   const roles = new Map([[connector.designator, 'usb:' + connector.lcsc], [output.designator, 'output:' + output.lcsc]]);
   const cc1 = connectorNets('CC1')[0];
@@ -36,6 +41,11 @@ export function typecGraph(nets: PinNet[], placements: Placement[]): string {
     if (!resistor || used.has(resistor) || net.pins.length !== 2 ||
         !/5[.,]1\s*k|5k1|5100\s*(?:ω|ohm)/i.test(resistor.deviceName)) {
       throw new Error('CC 引脚需要各自通过一只经料号确认的 5.1kΩ 电阻到 GND，可查 C269716。通用 0603 图元不足以说明阻值。');
+    }
+    const ccPin = resistor.pins.find(pin => net.pins.includes(resistor.designator + '.' + pin.number));
+    const groundPin = resistor.pins.find(pin => groundNet.pins.includes(resistor.designator + '.' + pin.number));
+    if (ccPin?.number !== '1' || groundPin?.number !== '2') {
+      throw new Error(`参考电阻 ${resistor.designator} 必须固定为 1 脚接 CC、2 脚接 GND`);
     }
     used.add(resistor);
     roles.set(resistor.designator, 'pulldown:' + role + ':' + resistor.lcsc);

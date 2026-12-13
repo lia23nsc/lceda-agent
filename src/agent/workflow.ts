@@ -110,8 +110,15 @@ export async function runWorkflow(
       try {
         proposal = await deps.propose(placementsInOrder(current));
       } catch (err) {
+        const code = err !== null && typeof err === 'object'
+          ? (err as { code?: unknown }).code
+          : undefined;
+        const prefix = typeof code === 'string' && code.trim()
+          ? code
+          : 'WORKFLOW_PROVIDER_FAILED';
+        const message = err instanceof Error ? err.message : String(err);
         return failure(
-          `WORKFLOW_PROVIDER_FAILED: ${(err as Error).message}`,
+          `${prefix}: ${message}`,
           'WIRE',
           steps,
         );
