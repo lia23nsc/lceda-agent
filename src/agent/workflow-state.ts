@@ -102,6 +102,21 @@ export type Start = {
 };
 
 export const ACTIVE_STAGES = STAGES.filter((stage): stage is ActiveStage => stage !== 'DONE');
+export const TOOL_BY_STAGE: Readonly<Record<ActiveStage, string>> = Object.freeze({
+  PROJECT: 'eda_project',
+  SEARCH: 'eda_search',
+  FOOTPRINT: 'eda_check_footprint',
+  PLACE: 'eda_place',
+  WIRE: 'eda_wiring',
+  SCH_REVIEW: 'eda_review',
+  SYNC: 'eda_pcb_sync',
+  OUTLINE: 'eda_pcb_outline',
+  LAYOUT: 'eda_pcb_layout',
+  ROUTE: 'eda_pcb_route',
+  PCB_REVIEW: 'eda_review',
+  FAB: 'eda_fab',
+  VERIFY: 'local_verify',
+});
 const REQUIRED_FAB_KINDS = ['gerber', 'bom', 'pickplace'] as const;
 const PREFERENCES = new Set(['compact', 'hand_soldering']);
 const SOURCES = new Set(['user', 'rule', 'assumption', 'unknown']);
@@ -334,8 +349,11 @@ export function validateFlow(value: unknown): Check<FlowState> {
     if (!pending || !validStamp(pending) ||
       pending.seq >= state.nextSeq ||
       pending.version > state.version ||
+      pending.seq !== state.nextSeq - 1 ||
       !action ||
       !validActiveStage(action.stage) ||
+      action.stage !== state.stage ||
+      Object.prototype.hasOwnProperty.call(evidence, action.stage) ||
       !nonEmpty(action.tool) ||
       !record(action.input) ||
       (action.role !== undefined && !validRole(action.role))) {
@@ -428,4 +446,144 @@ export function attachFlow(design: unknown, state: FlowState): Record<string, un
     : record(design);
   if (!base) throw new Error('WORKFLOW_STATE_INVALID: design 必须是对象');
   return { ...structuredClone(base), workflow: structuredClone(checked.value) };
+}
+
+const VERSIONED_STAGES = new Set<ActiveStage>([
+  'PROJECT',
+  'PLACE',
+  'WIRE',
+  'SYNC',
+  'OUTLINE',
+  'LAYOUT',
+  'ROUTE',
+]);
+
+function missingEvidence(state: FlowState): ActiveStage[] {
+  const current = STAGES.indexOf(state.stage);
+  return ACTIVE_STAGES
+    .filter((stage) => STAGES.indexOf(stage) < current)
+    .filter((stage) => !state.evidence[stage]);
+}
+
+function preconditionError(state: FlowState): Fault | null {
+  if (state.stage !== 'PROJECT' && !state.project) {
+    return { code: 'WORKFLOW_EVIDENCE_MISSING', message: '工程阶段之后必须绑定完整工程身份' };
+  }
+  if ((state.stage === 'OUTLINE' || state.stage === 'LAYOUT' ||
+    state.stage === 'ROUTE' || state.stage === 'PCB_REVIEW' ||
+    state.stage === 'FAB' || state.stage === 'VERIFY') && !state.pcbUuid) {
+    return { code: 'WORKFLOW_EVIDENCE_MISSING', message: 'PCB 同步后的阶段必须绑定 PCB UUID' };
+  }
+  if (['WIRE', 'SCH_REVIEW', 'SYNC', 'OUTLINE', 'LAYOUT', 'ROUTE', 'PCB_REVIEW', 'FAB', 'VERIFY']
+    .includes(state.stage) && ROLES.some((role) => !state.placed[role])) {
+    return { code: 'WORKFLOW_EVIDENCE_MISSING', message: '连线之前必须先确认四个器件实例' };
+  }
+  if (['SCH_REVIEW', 'SYNC', 'OUTLINE', 'LAYOUT', 'ROUTE', 'PCB_REVIEW', 'FAB', 'VERIFY']
+    .includes(state.stage) && state.nets.length === 0) {
+    return { code: 'WORKFLOW_EVIDENCE_MISSING', message: '原理图审查之前必须保存已验证网表' };
+  }
+  if (state.stage === 'VERIFY') {
+    const fab = state.evidence.FAB;
+    if (!fab || fab.version !== state.version || !state.bundle) {
+      return { code: 'WORKFLOW_EVIDENCE_MISSING', message: 'VERIFY 前必须存在当前版本的制造包' };
+    }
+  }
+  return null;
+}
+
+function invalidateFrom(state: FlowState, earliest: ActiveStage): void {
+  const from = STAGES.indexOf(earliest);
+  for (const stage of ACTIVE_STAGES) {
+    if (STAGES.indexOf(stage) >= from) delete state.evidence[stage];
+  }
+  const downstream = (stage: ActiveStage): boolean => STAGES.indexOf(stage) >= from;
+  if (downstream('PLACE')) state.pending = undefined;
+  if (downstream('WIRE')) state.nets = [];
+  if (downstream('SYNC')) state.pcbUuid = undefined;
+  if (downstream('FAB')) {
+    state.bundle = undefined;
+    state.files = undefined;
+  }
+}
+
+/**
+ * 写入一次外部动作的登记。这里只做纯状态检查与失效，不执行动作。
+ */
+export function begin(state: FlowState, action: Action): Check<FlowState> {
+  const checked = validateFlow(state);
+  if (!checked.ok) return checked;
+  const current = checked.value;
+  if (current.status !== 'running') {
+    return fault('WORKFLOW_ACTION_DENIED', '只有 running 状态可以登记动作');
+  }
+  if (current.pending) {
+    return fault('WORKFLOW_RECONCILE_REQUIRED', '存在未结动作，读回核对前不能再写入');
+  }
+  if (current.nextSeq >= current.maxSteps) {
+    return fault('WORKFLOW_BUDGET_EXCEEDED', '步骤预算已用尽');
+  }
+  if (current.stage === 'DONE' || action.stage !== current.stage) {
+    return fault('WORKFLOW_ACTION_DENIED', '动作阶段与当前阶段不符');
+  }
+  if (TOOL_BY_STAGE[action.stage] !== action.tool) {
+    return fault('WORKFLOW_ACTION_DENIED', `阶段 ${action.stage} 只允许 ${TOOL_BY_STAGE[action.stage]}`);
+  }
+
+  const missing = missingEvidence(current);
+  if (missing.length > 0) {
+    return fault('WORKFLOW_EVIDENCE_MISSING', `缺少前序阶段证据：${missing.join(', ')}`);
+  }
+  const pre = preconditionError(current);
+  if (pre) return { ok: false, error: pre };
+
+  if (action.stage === 'PLACE') {
+    if (!action.role) return fault('WORKFLOW_ACTION_DENIED', 'PLACE 必须指定角色');
+    const expectedRole = ROLES.find((role) => !current.placed[role]);
+    if (!expectedRole || action.role !== expectedRole) {
+      return fault('WORKFLOW_ACTION_DENIED', `下一个 PLACE 角色必须是 ${expectedRole ?? '无'}`);
+    }
+  } else if (action.role !== undefined) {
+    return fault('WORKFLOW_ACTION_DENIED', '只有 PLACE 可以携带 role');
+  }
+
+  const next = structuredClone(current);
+  const earliest =
+    action.stage === 'PROJECT' || action.stage === 'PLACE' ? action.stage :
+    action.stage === 'WIRE' ? 'WIRE' :
+    action.stage === 'SYNC' ? 'SYNC' :
+    action.stage === 'OUTLINE' || action.stage === 'LAYOUT' || action.stage === 'ROUTE'
+      ? action.stage :
+    action.stage === 'FAB' ? 'FAB' :
+    null;
+  if (earliest) invalidateFrom(next, earliest);
+  if (action.stage === 'PROJECT') {
+    next.project = undefined;
+    next.pcbUuid = undefined;
+    next.placed = {};
+    next.nets = [];
+  }
+  if (VERSIONED_STAGES.has(action.stage)) next.version += 1;
+
+  const seq = next.nextSeq;
+  next.nextSeq += 1;
+  next.pending = {
+    seq,
+    version: next.version,
+    action: {
+      stage: action.stage,
+      tool: action.tool,
+      input: structuredClone(action.input),
+      ...(action.role ? { role: action.role } : {}),
+    },
+  };
+
+  const after = validateFlow(next);
+  return after;
+}
+
+export function block(state: FlowState, error: Fault): FlowState {
+  const next = structuredClone(state);
+  next.status = 'blocked';
+  next.fault = { code: error.code, message: error.message };
+  return next;
 }
