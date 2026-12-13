@@ -247,6 +247,7 @@ wish build "做一个USB-C供电的桌面氛围灯，触摸调光，40×30mm，B
 
 - `WISH_PROVIDER=deepseek` 使用 DeepSeek。`WISH_PROVIDER=compatible` 使用配置的兼容端点。`WISH_PROVIDER=qwen` 使用已配置的通义千问凭据。
 - `WISH_TOOL_MODE=native` 使用端点的原生工具调用，也是默认模式。只提供文本聊天的兼容端点可设为 `text`。
+- 切换接口后可运行 `npm run check:provider`，向当前模型发送合成测试数据，核验工具调用和随机标记回填。会产生少量模型调用费用，不读取工程。失败时退出码为 1。
 - 从新工程完成并验收制造文件时，可用 `node src/cli.ts agent "<需求>" "<工程目录>" --require-fab`。
 
 ### 凭据解析优先级

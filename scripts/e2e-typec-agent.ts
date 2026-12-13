@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { Session } from '../src/agent/session.ts';
 import { TranscriptStore } from '../src/agent/transcript.ts';
-import { resolveProvider } from '../src/agents/key-source.ts';
+import { acceptanceModelId, resolveProvider } from '../src/agents/key-source.ts';
 import { runEdaAgent } from '../src/agents/eda-agent.ts';
 import { createRegistry } from '../src/tools/index.ts';
 import { coerceNets } from '../src/tools/eda.ts';
@@ -29,7 +29,8 @@ const root = resumeRoot ? resolve(resumeRoot) : resolve(directoryArg, runId);
 const registry = createRegistry();
 const projects = new Set<string>();
 let signature: string | undefined;
-let model: ReturnType<typeof resolveProvider> | undefined;
+const model = resolveProvider();
+const modelId = acceptanceModelId(model);
 
 function sessionDesign(session: Session, evidence: ReadonlyMap<string, Placement>) {
   const design = session.state.design as { eda?: {
@@ -63,8 +64,8 @@ function recheckCompleted(directory: string, n: number): boolean {
   const { events, badLines } = TranscriptStore.load(last.file);
   if (badLines) throw new Error('第 ' + n + ' 次日志不完整');
   const start = events.find(event => event.ev === 'run.start');
-  model ??= resolveProvider();
-  if (start?.model !== model.model) throw new Error('续验需要和已有轮次使用同一模型');
+
+  if (start?.model !== modelId) throw new Error('续验需要相同的接口、模型和工具模式，旧版日志缺少标识时请新建批次');
   const evidence = new Map<string, Placement>();
   const fab = events.findLast(event => event.ev === 'step' && event.tool === 'eda_fab' && event.ok);
   const bundle = fab?.ev === 'step' ? fab.result as {
@@ -102,9 +103,9 @@ for (let n = 1; n <= 3; n++) {
     throw new Error('第 ' + n + ' 次工程未隔离');
   }
   session.save();
-  model ??= resolveProvider();
+
   const transcript = new TranscriptStore(directory);
-  transcript.start(goal, model.model, directory);
+  transcript.start(goal, modelId, directory);
   const placementEvidence = new Map<string, Placement>();
   const currentDesign = () => sessionDesign(session, placementEvidence);
   const quantities = new Map([['C456012', 1], ['C269716', 2], ['C124375', 1]]);

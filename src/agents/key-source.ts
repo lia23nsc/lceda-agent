@@ -10,6 +10,7 @@
  *  3. 本机 ~/.dsh/.credentials.yaml 的 refs 里可映射的 key（如通义千问兼容模式）
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +25,12 @@ export type ProviderResolution = {
   model: string;
   baseUrl: string;
 };
+
+/** 续验只记录端点摘要，不写入地址中的私有路径或查询参数。 */
+export function acceptanceModelId({ provider, baseUrl }: ProviderResolution): string {
+  const endpoint = createHash('sha256').update(baseUrl.trim().replace(/\/$/, '')).digest('hex');
+  return provider.id + '@' + endpoint;
+}
 
 /** 本机可用的 OpenAI 兼容预设 */
 export const PRESETS: Record<string, { baseUrl: string; model: string; label: string }> = {
@@ -67,8 +74,8 @@ export function resolveProvider(
 ): ProviderResolution {
   const toolMode = env.WISH_TOOL_MODE?.trim().toLowerCase() || 'native';
   if (toolMode !== 'native' && toolMode !== 'text') throw new Error('WISH_TOOL_MODE 只接受 native 或 text');
-  const makeProvider = (apiKey: string, baseUrl: string, model: string): LlmProvider => {
-    const provider = new DeepSeekProvider({ apiKey, baseUrl, model });
+  const makeProvider = (providerName: 'deepseek' | 'qwen' | 'compatible', apiKey: string, baseUrl: string, model: string): LlmProvider => {
+    const provider = new DeepSeekProvider({ providerName, apiKey, baseUrl, model });
     return toolMode === 'text' ? withTextTools(provider) : provider;
   };
   const selected = env.WISH_PROVIDER?.trim().toLowerCase() || 'auto';
@@ -80,7 +87,7 @@ export function resolveProvider(
   if ((selected === 'deepseek' || selected === 'auto') && dk?.trim()) {
     const p = PRESETS.deepseek!;
     return {
-      provider: makeProvider(dk.trim(), p.baseUrl, env.DEEPSEEK_MODEL ?? p.model),
+      provider: makeProvider('deepseek', dk.trim(), p.baseUrl, env.DEEPSEEK_MODEL ?? p.model),
       source: `env DEEPSEEK_API_KEY (${fingerprint(dk.trim())})`,
       model: env.DEEPSEEK_MODEL ?? p.model,
       baseUrl: p.baseUrl,
@@ -95,7 +102,7 @@ export function resolveProvider(
   if ((selected === 'compatible' || selected === 'auto') && gk?.trim() && gb?.trim()) {
     const model = env.WISH_MODEL ?? 'qwen-plus';
     return {
-      provider: makeProvider(gk.trim(), gb.replace(/\/$/, ''), model),
+      provider: makeProvider('compatible', gk.trim(), gb.trim().replace(/\/$/, ''), model),
       source: `env WISH_OPENAI_KEY (${fingerprint(gk.trim())})`,
       model,
       baseUrl: gb,
@@ -111,7 +118,7 @@ export function resolveProvider(
   if (qwen) {
     const p = PRESETS.qwen!;
     return {
-      provider: makeProvider(qwen, p.baseUrl, env.WISH_MODEL ?? p.model),
+      provider: makeProvider('qwen', qwen, p.baseUrl, env.WISH_MODEL ?? p.model),
       source: `本机凭据 QWEN_TOKEN_PLAN_CN_API_KEY (${fingerprint(qwen)})`,
       model: env.WISH_MODEL ?? p.model,
       baseUrl: p.baseUrl,

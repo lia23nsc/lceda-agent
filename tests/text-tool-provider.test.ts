@@ -28,3 +28,21 @@ test('纯文本端点以同一工具契约调用，格式失败后最多重试�
   assert.equal(sent.length, 3);
   assert.match(sent[2]!.at(-1)!.content, /toolResult/);
 });
+
+test('关闭工具后仍将历史调用和结果转为纯文本，允许直接回答', async () => {
+  const adapter = withTextTools({
+    id: 'chat-only',
+    async complete(messages, tools) {
+      assert.deepEqual(tools, []);
+      assert.deepEqual(messages.map(m => m.role), ['assistant', 'user']);
+      assert.match(messages[0]!.content, /read_fixture/);
+      assert.match(messages[1]!.content, /marker123/);
+      return { content: 'marker123', finishReason: 'stop', toolCalls: [] };
+    },
+  });
+  const response = await adapter.complete([
+    { role: 'assistant', content: '', toolCalls: [{ id: '1', name: 'read_fixture', input: {} }] },
+    { role: 'tool', name: 'read_fixture', toolCallId: '1', content: 'marker123' },
+  ], []);
+  assert.equal(response.content, 'marker123');
+});

@@ -14,9 +14,10 @@ import type {
   LlmResponse,
   LlmToolCall,
   ToolSpec,
-} from './types.ts';
+} from '../agent/types.ts';
 
 export type DeepSeekOptions = {
+  providerName?: 'deepseek' | 'qwen' | 'compatible';
   apiKey?: string;
   model?: string;
   baseUrl?: string;
@@ -160,7 +161,7 @@ export class DeepSeekProvider implements LlmProvider {
     this.maxTokens = opts.maxTokens ?? 4096;
     this.temperature = opts.temperature ?? 0.2;
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.id = `deepseek:${this.model}`;
+    this.id = `${opts.providerName ?? 'deepseek'}:${this.model}`;
   }
 
   async complete(messages: LlmMessage[], tools: ToolSpec[]): Promise<LlmResponse> {
@@ -193,7 +194,7 @@ export class DeepSeekProvider implements LlmProvider {
 
       const text = await res.text();
       if (!res.ok) {
-        throw new Error(`DeepSeek HTTP ${res.status}: ${text.slice(0, 300)}`);
+        throw new Error(`${this.id} HTTP ${res.status}: ${text.slice(0, 300)}`);
       }
 
       let data: {
@@ -209,11 +210,11 @@ export class DeepSeekProvider implements LlmProvider {
       try {
         data = JSON.parse(text);
       } catch {
-        throw new Error(`DeepSeek 返回非 JSON：${text.slice(0, 200)}`);
+        throw new Error(`${this.id} 返回非 JSON：${text.slice(0, 200)}`);
       }
 
       const choice = data.choices?.[0];
-      if (!choice) throw new Error('DeepSeek 返回没有 choices');
+      if (!choice) throw new Error(`${this.id} 返回没有 choices`);
 
       const toolCalls: LlmToolCall[] = [];
       for (const tc of choice.message?.tool_calls ?? []) {

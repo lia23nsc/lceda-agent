@@ -24,7 +24,7 @@ export function withTextTools(provider: LlmProvider): LlmProvider {
     id: provider.id + ':text-tools',
     async complete(messages: LlmMessage[], tools: ToolSpec[]): Promise<LlmResponse> {
       const available = tools.filter(tool => tool.implemented);
-      if (available.length === 0) return provider.complete(messages, tools);
+
       const names = new Set(available.map(tool => tool.name));
       const history: LlmMessage[] = messages.map(message => {
         if (message.role === 'tool') return {
@@ -37,6 +37,7 @@ export function withTextTools(provider: LlmProvider): LlmProvider {
         };
         return message;
       });
+      if (available.length === 0) return provider.complete(history, []);
       const instruction: LlmMessage = {
         role: 'system',
         content: '输出且只输出一个 JSON 对象。需要调用工具时返回 {"tool":"工具名","input":{}}。' +

@@ -19,6 +19,7 @@
     "validate": "node scripts/validate.ts",
     "verify": "node scripts/verify-all.ts",
     "repro": "node scripts/repro-check.ts",
+    "check:provider": "node scripts/check-provider.ts",
     "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "gate": "node scripts/ci-gate.ts",
