@@ -268,7 +268,9 @@ export async function edaPcbRoute(
           skipNets: v.skipped,
           hint:
             v.state === 'completed'
-              ? `官方引擎 ${ms}s 布完：${c.lines} 段 / ${c.vias} 孔 / ${remaining}。下一步 eda_review({scope:"pcb"}) 复核。`
+              ? c.ratlines === 0
+                ? `官方引擎 ${ms}s 布完：${c.lines} 段 / ${c.vias} 孔 / ${remaining}。下一步 eda_review({scope:"pcb"}) 复核。`
+                : `官方引擎 ${ms}s 结束，但${remaining}。先用 eda_pcb_status 复核，并在制造前完成剩余连接。`
               : `官方引擎未完成（${v.state}）${JSON.stringify(v.error ?? '').slice(0, 160)}。几何未提交，可用 engine:"astar" 兜底。`,
         },
       };
@@ -923,18 +925,13 @@ export async function edaPcbRoute(
     }
 
     if (tooDense && remaining > 0) {
-      const acceptable = remaining <= 5;
       warnings.push(
         `**剩下这 ${remaining} 条，重试 eda_pcb_route 不会有改善**——` +
           '它们是「引脚被异网络焊盘的禁布区包住」，是布局层面的死结（Type-C/密引脚封装常见）。' +
-          (acceptable
-            ? `**${remaining} 条属可接受范围**：把它们记为「需手工补线」，` +
-              '**直接继续 eda_pcb_pour / eda_pcb_silkscreen / eda_fab 导出制造文件**，' +
-              '在总结里如实说明这几条要手工补。不要为了这几条去重排布局——' +
-              '重新 layout 会清掉已布好的走线，实测有人把剩 3 条弄成剩 7 条'
-            : `条数偏多（>5），值得试一次改布局：eda_pcb_layout({engine:"cluster",gap:120})` +
-              ' 然后再 route；仍然不够就减小线宽（widthMil:6, clearanceMil:6）。' +
-              '**但最多试 2 次**，否则会把已布好的走线反复清掉'),
+          '**任何非零飞线都不能进入制造流程**。有明确证据时可试一次 ' +
+          '`eda_pcb_layout({engine:"cluster",gap:120})` 或减小线宽/间距；' +
+          '仍然未布通就停止重试，保留结果并交人工补线或重新设计。' +
+          '若刚为 GND 设置了 skipNets，可以按计划铺铜，但必须随后用 `eda_pcb_status` 读到实际 0 飞线。',
       );
     }
 
@@ -990,7 +987,9 @@ export async function edaPcbRoute(
         ...(padHits.length ? { padShortRisks: padHits } : {}),
         hint: complete
           ? '全部飞线已布通。用 eda_review({scope:"pcb"}) 再确认 DRC'
-          : `⚠ 还有 ${remaining} 条飞线未布通，这块板不能直接制造`,
+          : after > 0
+            ? `⚠ 还有 ${remaining} 条飞线未布通。先复核或人工处理，读到 0 飞线前不能进入制造流程`
+            : '⚠ 飞线数量未核实。先调用 eda_pcb_status 回读，未知值不能当作布通',
       } satisfies RouteResult,
     };
   } catch (err) {

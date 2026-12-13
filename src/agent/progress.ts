@@ -156,9 +156,11 @@ export function summarizeProgress(steps: ProgressStep[]): ProgressReport {
           '要交付的话先用 eda_review({scope:"pcb"}) 确认没有 DRC 错误'
         : '流程已走完，用 eda_review({scope:"pcb"}) 确认没有 DRC 错误后即可交付';
   } else if (routingIncomplete) {
-    nextAction =
-      '接着 eda_pcb_route({layers:[1,2]})；若剩 ≤5 条属于可接受范围，' +
-      '记为需手工补线后继续 eda_pcb_pour / eda_pcb_silkscreen / eda_fab';
+    const remainingText = num(field(routeStep?.data, 'ratlinesAfter'));
+    nextAction = remainingText === undefined
+      ? '先调用 eda_pcb_status 复核飞线数量；读数未知时暂停，不要继续制造流程'
+      : `先排查剩余 ${remainingText} 条飞线：检查布局、冲突和官方布线回执；` +
+        '连续重试没有改善或需要人工补线时停止并报告。只有 eda_pcb_status 核实为 0 飞线后，才能进入制造流程';
   } else if (remaining.length > 0) {
     nextAction = `下一步：${remaining[0]}`;
   } else {

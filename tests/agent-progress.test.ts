@@ -96,7 +96,34 @@ test('布线未完成：要说「还剩 N 条」，不能说成「已布线」',
   assert.equal(r.headline, 'PCB 布到一半');
   assert.ok(r.done.some((d) => d.includes('还剩 3 条')), `实际：${r.done.join(' / ')}`);
   assert.ok(!r.done.includes('已布线'), '不能声称已布线');
-  assert.match(r.nextAction, /收手|可接受/, '应给出「剩几条可以收手」的建议');
+  assert.match(r.nextAction, /排查|暂停|手工/, '应要求排查、人工处理或暂停');
+  assert.doesNotMatch(r.nextAction, /eda_fab|导出制造|交付/, '仍有飞线时不能建议导出或交付');
+});
+
+for (const remaining of [1, 5, 6]) {
+  test(`布线剩 ${remaining} 条飞线：一律不建议导出`, () => {
+    const r = summarizeProgress([
+      s('eda_project'),
+      s('eda_place'),
+      s('eda_wiring', true, { wires: 5 }),
+      s('eda_pcb_sync'),
+      s('eda_pcb_route', true, { ratlinesAfter: remaining, complete: false }),
+    ]);
+    assert.ok(r.done.some((d) => d.includes(`还剩 ${remaining} 条`)));
+    assert.doesNotMatch(r.nextAction, /eda_fab|导出制造|交付/);
+  });
+}
+
+test('飞线数为 null：不得把未知读数当成布通', () => {
+  const r = summarizeProgress([
+    s('eda_project'),
+    s('eda_place'),
+    s('eda_wiring', true, { wires: 5 }),
+    s('eda_pcb_sync'),
+    s('eda_pcb_route', true, { ratlinesAfter: null, complete: false }),
+  ]);
+  assert.match(r.nextAction, /复核|未核实|未知/);
+  assert.doesNotMatch(r.nextAction, /eda_fab|导出制造|交付/);
 });
 
 test('布线全部布通：才能记「已布线」', () => {

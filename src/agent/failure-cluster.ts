@@ -78,9 +78,10 @@ function adviceFor(code: string, count: number, tools: string[]): string {
     case 'PCB_UNROUTED':
       return (
         base +
-        '\n  布线布不通是布局问题，不是布线参数问题：' +
-        '\n  ① `eda_pcb_layout({engine:"cluster",gap:120})` 拉开器件' +
-        '\n  ② 还剩 ≤5 条就收手、记为手工补线，继续导出制造文件'
+        '\n  任何非零飞线都意味着板子尚未连通，不能进入制造或宣称完成：' +
+        '\n  ① 先 `eda_pcb_status` 复核实际飞线数与目标 PCB' +
+        '\n  ② 若确实布不通，最多按证据试一次 `eda_pcb_layout({engine:"cluster",gap:120})` 或减小线宽/间距' +
+        '\n  ③ 没有改善就停止重试，报告剩余飞线并交人工补线处理'
       );
     case 'DRC_TRACE_SPACING':
     case 'DRC_CLEARANCE':

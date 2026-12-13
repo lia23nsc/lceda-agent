@@ -77,11 +77,13 @@ export const EDA_SYSTEM_PROMPT = `你是硬件设计 Agent，直接操作嘉立�
      自研 \`engine:"astar"\` 只在官方引擎启动失败时兜底（传 \`layers:[1,2]\`）。
    - 看返回的 **ratlinesAfter**：不为 0 说明还有飞线没布通，这块板不能制造。**不要忽略它**
    - **布不通时的收手规则**（很重要）：看 warnings 里那条「剩下这 N 条」
-     · **N ≤ 5 就收手**：记为「需手工补线」，继续 pour / silkscreen / fab 导出制造文件，
-       在总结里如实说明。**别为了这 N 条重排布局**——重新 layout 会清掉已布好的走线，
-       实测有人把剩 3 条弄成剩 7 条
-     · N > 5 才值得试一次 cluster 重排、或减小线宽（widthMil:6, clearanceMil:6），**最多试 2 次**
-   - **eda_pcb_pour({nets: ["GND"], layers: [1]})** → GND 铺铜
+     · **任何非零飞线都不能制造**。1 条和 10 条同样属于未布通，没有“少量可接受”的例外
+     · 读数未知时先 \`eda_pcb_status\` 复核，不能把 null、读取失败或旧结果当成 0
+     · 有明确证据表明当前布局无解时，最多试一次 cluster 重排或减小线宽/间距；没有改善就停止重试，
+       报告剩余飞线并交人工处理。不要为了重布把已经布好的走线反复清掉
+     · **只有 \`eda_pcb_status\` 明确读到 0 条飞线**，才能继续制造检查
+   - 若本轮为 GND 特意设置了 skipNets：\`eda_pcb_pour({nets: ["GND"], layers: [1]})\` 后，
+     必须用 \`eda_pcb_status\` 重新读到 0 飞线；读数未知或非零都停止
    - **eda_pcb_silkscreen({title})** → 标位号 + 板名（装配必需，不要漏）
    - eda_pcb_status → 确认元件/焊盘/板框/飞线
    - eda_fab → 导出 Gerber/BOM/坐标。**它自带制造闸门**：官方 DRC 没过或有飞线时会返回

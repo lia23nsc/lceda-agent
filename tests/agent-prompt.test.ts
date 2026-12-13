@@ -49,3 +49,11 @@ test('系统提示词里没有残留的占位符', async () => {
   assert.ok(!prompt.includes('${'), '不该有未展开的模板占位符');
   assert.ok(!prompt.includes('undefined'), '不该出现 undefined');
 });
+
+test('飞线没有“少量可接受”的例外，必须读到 0 才能制造', async () => {
+  const m = await import('../src/agents/eda-agent.ts');
+  const prompt = (m as { EDA_SYSTEM_PROMPT?: string }).EDA_SYSTEM_PROMPT ?? '';
+  assert.ok(!prompt.includes('N ≤ 5'), '不得保留少量飞线可继续导出的旧规则');
+  assert.match(prompt, /任何非零飞线都不能制造/);
+  assert.match(prompt, /明确读到 0 条飞线/);
+});

@@ -96,6 +96,8 @@ test('针对不同码给不同出路（不是一句模板话）', () => {
 
   assert.match(wiring, /eda_replace|eda_inspect/, '连线问题应指向 replace/inspect');
   assert.match(routing, /layout|cluster|手工补线/, '布线问题应指向布局或收手');
+  assert.match(routing, /非零飞线|尚未连通/, '应明确任何非零飞线都不能完成');
+  assert.doesNotMatch(routing, /≤5|可接受范围|继续导出/, '不得把少量飞线当成可交付');
   assert.notEqual(wiring, routing, '两种问题的建议不能一样');
 });
 
