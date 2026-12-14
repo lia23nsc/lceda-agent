@@ -1,3 +1,4 @@
+import { AUTO_ID, replaySelection } from '../src/design/recipes/typec-selection.ts';
 /** Repeat the same real-model task against three newly created EDA projects. */
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative, resolve } from 'node:path';
@@ -21,8 +22,10 @@ const standardGoal = '设计一块 USB Type-C 5V 取电板，用 2P 接口引出
   '选型优先使用引脚少、槽孔少的受电连接器。可先查已在嘉立创验证的 C456012，再核对实际引脚和封装。' +
   '5.1kΩ 电阻可先查 C269716，核查料号的阻值。输出可用 2.54mm 单排 2 针排针，可先查 C124375 或 C2905434，并核对编辑器中的引脚和封装。地线与其他网络一并布通，本测试工程无需铺铜。' +
   '完成原理图、PCB、官方 DRC，并导出 Gerber、BOM 和贴片坐标。';
-const reference = process.argv.includes('--reference-parts');
-const goal = reference ? '设计 USB Type-C 5V 取电板，VBUS 与 GND 引到 2P 排针，CC1 和 CC2 各自经过 5.1kΩ 电阻下拉。无需数据、PD 或铺铜。' +
+const auto = process.argv.includes('--auto-parts');
+if (auto && process.argv.includes('--reference-parts')) throw new Error('Conflicting selection modes');
+const reference = auto || process.argv.includes('--reference-parts');
+const goal = auto ? 'USB-C 5V, dual 5.1k pull-down, 2-pin header' : reference ? '设计 USB Type-C 5V 取电板，VBUS 与 GND 引到 2P 排针，CC1 和 CC2 各自经过 5.1kΩ 电阻下拉。无需数据、PD 或铺铜。' +
   '这是参考器件用例，请使用 C456012 USB-C 座、两只 C269716 电阻和 C124375 2P 输出。' +
   '这三个料号均已通过嘉立创封装核查。参考原理图布局坐标依次为 (620,500)、(320,650)、(320,300)、(100,500)。' +
   '用官方布线 fine 预设，GND 和其他网络一起布通。若连线验证有差异立即检查，官方 DRC 通过后只导出一次。'
@@ -34,10 +37,10 @@ const root = resumeRoot ? resolve(resumeRoot) : resolve(directoryArg, runId);
 const registry = createRegistry();
 const projects = new Set<string>();
 let signature: string | undefined;
-const deterministic = process.argv.includes('--deterministic');
+const deterministic = auto || process.argv.includes('--deterministic');
 if (deterministic && !reference) throw new Error('--deterministic requires --reference-parts');
 const model = deterministic ? null : resolveProvider();
-const modelId = model ? acceptanceModelId(model) : RULE_ID;
+const modelId = model ? acceptanceModelId(model) : auto ? AUTO_ID : RULE_ID;
 
 // Only close windows created by this batch, never resumed sessions.
 async function closeVerifiedWindow(dir: string, projectId: string) {
@@ -79,18 +82,26 @@ async function runReferenceBatch(): Promise<void> {
       evidence = checked.value;
       console.log(`第 ${n} 次已复核通过`, evidence.transcriptPath);
     } else {
-      const result = await runTypecReference({
-        dir: directory,
-        provider: model?.provider ?? null,
-        modelId,
-        taskId: randomUUID(),
-      });
-      if (!result.ok) throw new Error(`第 ${n} 次参考工作流失败：${result.summary}`);
-      const checked = await verifyReferenceRound({ dir: directory, modelId });
-      if (!checked.ok) throw new Error(`第 ${n} 次独立复核失败：${checked.error.message}`);
-      evidence = checked.value;
-      await closeVerifiedWindow(directory, evidence.projectId).catch(error =>
-        console.warn('EDA window retained:', error.message));
+      try {
+        const result = await runTypecReference({
+          dir: directory,
+          provider: model?.provider ?? null,
+          modelId,
+          taskId: randomUUID(),
+        });
+        if (!result.ok) throw new Error(`第 ${n} 次参考工作流失败：${result.summary}`);
+        const checked = await verifyReferenceRound({ dir: directory, modelId });
+        if (!checked.ok) throw new Error(`第 ${n} 次独立复核失败：${checked.error.message}`);
+        evidence = checked.value;
+      } finally {
+        const path = resolve(directory, '.wish/session.json');
+        if (existsSync(path)) {
+          const project = JSON.parse(readFileSync(path, 'utf8')).design?.workflow?.project;
+          if (project?.projectId && project.sessionId) {
+            await closeVerifiedWindow(directory, project.projectId);
+          }
+        }
+      }
       console.log(`第 ${n} 次参考工作流通过`, evidence.transcriptPath);
     }
 
@@ -99,7 +110,9 @@ async function runReferenceBatch(): Promise<void> {
     taskIds.add(evidence.taskId);
     projectIds.add(evidence.projectId);
 
-    const currentGraph = checkTypeCTopology(evidence.nets, evidence.placements);
+    const topology = checkTypeCTopology(evidence.nets, evidence.placements,
+      auto ? replaySelection(directory).output : undefined);
+    const currentGraph = auto ? topology.replace(/:C[0-9]+[.]/g, '.') : topology;
     const currentParts = evidence.placements
       .map((part) => `${part.role}:${part.lcsc}`)
       .sort()
@@ -107,7 +120,7 @@ async function runReferenceBatch(): Promise<void> {
     if (graph !== undefined && graph !== currentGraph) {
       throw new Error(`第 ${n} 次电气拓扑与首轮不同`);
     }
-    if (roleParts !== undefined && roleParts !== currentParts) {
+    if (!auto && roleParts !== undefined && roleParts !== currentParts) {
       throw new Error(`第 ${n} 次参考器件角色或料号与首轮不同`);
     }
     graph = currentGraph;

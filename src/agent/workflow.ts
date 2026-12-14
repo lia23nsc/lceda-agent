@@ -24,6 +24,7 @@ import { checkAction, nextAction } from '../design/recipes/usb-c-power.ts';
 export type WorkflowDependencies = {
   session: SessionHandle;
   call: (name: string, input: unknown, ctx: ToolContext) => Promise<ToolResult>;
+  select?: (sessionId: string) => Promise<FlowState['spec']['lockedParts']>;
   propose: (placed: Placement[]) => Promise<unknown>;
   verify: (dir: string, bundle: FabBundle) => Promise<Check<VerifiedFile[]>>;
   record: (step: Step) => void;
@@ -103,6 +104,14 @@ export async function runWorkflow(
       );
     }
 
+    if (current.stage === 'SEARCH' && current.project && deps.select && !Object.keys(current.spec.lockedParts).length) {
+      try {
+        current.spec.lockedParts = await deps.select(current.project.sessionId);
+        saveCurrent(deps.session, current);
+      } catch (error) {
+        return failure(String(error), 'SEARCH', steps);
+      }
+    }
     let action: Action;
     if (current.stage === 'WIRE') {
       proposalRequests++;

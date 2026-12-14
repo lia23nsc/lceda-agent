@@ -1,3 +1,4 @@
+import { AUTO_ID, discover, replaySelection } from '../design/recipes/typec-selection.ts';
 /**
  * USB-C Type-C reference entry.
  *
@@ -190,8 +191,8 @@ function normalizeOptions(opts: ReferenceOptions): {
   if (!opts || typeof opts !== 'object') setup('INVALID_INPUT', '参考入口必须提供选项对象');
   const dir = typeof opts.dir === 'string' ? resolve(opts.dir) : '';
   if (!dir) setup('INVALID_INPUT', '参考入口必须提供新工程目录');
-  if (opts.provider === null ? opts.modelId !== RULE_ID :
-      !opts.provider || typeof opts.provider.complete !== 'function' || opts.modelId?.trim() === RULE_ID) {
+  if (opts.provider === null ? ![RULE_ID, AUTO_ID].includes(opts.modelId) :
+      !opts.provider || typeof opts.provider.complete !== 'function' || [RULE_ID, AUTO_ID].includes(opts.modelId?.trim())) {
     setup('INVALID_INPUT', '参考入口必须提供模型 provider');
   }
   if (typeof opts.modelId !== 'string' || opts.modelId.trim() === '') {
@@ -439,7 +440,15 @@ export async function verifyReferenceRound(opts: {
       `终态版本异常：version=${flow.version} nextSeq=${flow.nextSeq}`,
     );
   }
-  if (JSON.stringify(flow.spec) !== JSON.stringify(referenceSpec())) {
+  const approved = referenceSpec();
+  if (opts.modelId === AUTO_ID) {
+    try { approved.lockedParts = replaySelection(dir); }
+    catch { return roundFault('WORKFLOW_STATE_INVALID', 'Invalid selection evidence'); }
+    if (ROLES.some(role => flow.placed[role]?.lcsc !== approved.lockedParts[role])) {
+      return roundFault('WORKFLOW_STATE_INVALID', 'Selection mismatch');
+    }
+  }
+  if (JSON.stringify(flow.spec) !== JSON.stringify(approved)) {
     return roundFault('WORKFLOW_STATE_INVALID', '参考规格与 typec-reference/v1 不一致');
   }
   if (!flow.project) return roundFault('WORKFLOW_STATE_INVALID', 'DONE 快照缺少工程身份');
@@ -613,7 +622,7 @@ export async function runTypecReference(opts: ReferenceOptions): Promise<RunResu
   const initial = createFlow({
     taskId: deps.taskId ?? randomUUID(),
     modelId: normalized.modelId,
-    spec: referenceSpec(),
+    spec: normalized.modelId === AUTO_ID ? { ...referenceSpec(), lockedParts: {} } : referenceSpec(),
     maxSteps: normalized.maxSteps,
   });
   if (!initial.ok) setup('INVALID_INPUT', initial.error.message);
@@ -630,7 +639,8 @@ export async function runTypecReference(opts: ReferenceOptions): Promise<RunResu
   try {
     result = await runWorkflow(
       initial.value,
-      workflowDependencies(session, registry, normalized.provider, transcript, verify),
+      { ...workflowDependencies(session, registry, normalized.provider, transcript, verify),
+        select: normalized.modelId === AUTO_ID ? id => discover(id, normalized.dir) : undefined },
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

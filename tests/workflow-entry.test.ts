@@ -298,3 +298,11 @@ test('rule identity cannot be paired with a model or silently substituted', asyn
     assert.equal(existsSync(join(dir, '.wish')), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('auto CLI rejects mixed selection modes before starting EDA', () => {
+  const child = spawnSync(process.execPath, ['src/cli.ts','agent','typec-reference','.',
+    '--reference-parts','--auto-parts','--require-fab','--max-steps','0'],
+    { cwd: resolve(import.meta.dirname, '..'), encoding:'utf8', timeout:10000 });
+  assert.equal(child.status, 2);
+  assert.match(child.stderr, /Choose --auto-parts/);
+});

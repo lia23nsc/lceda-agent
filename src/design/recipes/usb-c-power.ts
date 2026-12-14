@@ -1,3 +1,4 @@
+import { AUTO_ID } from './typec-selection.ts';
 import type { PinNet } from '../../lceda/schematic-netlist.ts';
 import {
   ROLES,
@@ -10,17 +11,17 @@ import {
   type SpecV1,
 } from '../../agent/workflow-state.ts';
 
-const PARTS: Record<Role, { lcsc: string; designator: string; x: number; y: number }> = {
-  usb: { lcsc: 'C456012', designator: 'J1', x: 620, y: 500 },
-  cc1: { lcsc: 'C269716', designator: 'R1', x: 320, y: 650 },
-  cc2: { lcsc: 'C269716', designator: 'R2', x: 320, y: 300 },
-  output: { lcsc: 'C124375', designator: 'P1', x: 100, y: 500 },
+const PARTS: Record<Role, { designator: string; x: number; y: number }> = {
+  usb: { designator: 'J1', x: 620, y: 500 },
+  cc1: { designator: 'R1', x: 320, y: 650 },
+  cc2: { designator: 'R2', x: 320, y: 300 },
+  output: { designator: 'P1', x: 100, y: 500 },
 };
 
 const FIXED_ACTIONS: Partial<Record<Action['stage'], Omit<Action, 'stage' | 'tool'>>> = {
   PROJECT: { input: { fresh: true } },
-  SEARCH: { input: { keyword: 'C456012 C269716 C124375' } },
-  FOOTPRINT: { input: { lcscs: ['C456012', 'C269716', 'C124375'] } },
+  SEARCH: { input: {} },
+  FOOTPRINT: { input: {} },
   SCH_REVIEW: { input: { scope: 'sch' } },
   SYNC: { input: { resetTraces: true } },
   OUTLINE: { input: { width: 1150, height: 1100 } },
@@ -200,7 +201,15 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
   const checked = validateFlow(state);
   if (!checked.ok) return checked;
   const current = checked.value;
-  if (!exact(current.spec, referenceSpec())) {
+  const approved = referenceSpec();
+  const parts = current.spec.lockedParts;
+  const codes = [parts.usb, parts.cc1, parts.output];
+  if (current.modelId === AUTO_ID) {
+    if (current.stage === 'PROJECT') approved.lockedParts = {};
+    else if (codes.every(Boolean) && parts.cc1 === parts.cc2 && new Set(codes).size === 3) approved.lockedParts = parts;
+    else return failure('WORKFLOW_ACTION_DENIED', 'Missing selection');
+  }
+  if (!exact(current.spec, approved)) {
     return failure('WORKFLOW_ACTION_DENIED', '当前规格不是指定 Type-C 参考规格');
   }
   if (current.status !== 'running') return failure('WORKFLOW_ACTION_DENIED', '当前状态不允许执行动作');
@@ -216,7 +225,7 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
       stage: 'PLACE',
       tool: TOOL.PLACE,
       role,
-      input: { lcsc: part.lcsc, designator: part.designator, x: part.x, y: part.y },
+      input: { lcsc: parts[role]!, designator: part.designator, x: part.x, y: part.y },
     };
   } else if (current.stage === 'WIRE') {
     const expected = expectedNets(current);
@@ -234,7 +243,8 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
     action = {
       stage: current.stage,
       tool: TOOL[current.stage],
-      input: structuredClone(fixed.input),
+      input: current.stage === 'SEARCH' ? { keyword: codes.join(' ') } :
+        current.stage === 'FOOTPRINT' ? { lcscs: codes } : structuredClone(fixed.input),
     };
   }
 

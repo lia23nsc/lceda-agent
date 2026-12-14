@@ -1,0 +1,78 @@
+import { invoke } from '../../lceda/cli.ts';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const AUTO_ID = 'rules:usb-c-select/v1';
+export const queries = ['TYPE-C-SMD_TYPE-C-6P', '5.1k 0603', '2.54-1*2'];
+export type Candidate = {
+  code: string; name: string; footprint: string; description: string;
+  voltage: string; pins: string[]; query: string;
+};
+
+export function classify(c: Candidate) {
+  if (!/^C[1-9]\d+$/.test(c.code) || !c.name || !c.description) return 'missing-data';
+  const pins = [...c.pins].sort().join(',');
+  if (c.query === queries[0]) {
+    if (!/^TYPE-C-SMD_TYPE-C-6P/.test(c.footprint) || !c.description.includes('公母:母;') ||
+        !c.description.includes('触点数量:6P;') || !/^\d+V$/.test(c.voltage) ||
+        parseInt(c.voltage) < 5) return 'usb-spec';
+    return /^(7=EH,)?A12=GND,A5=CC1,A9=VBUS,B12=GND,B5=CC2,B9=VBUS$/.test(pins) ? 'usb' : 'usb-pins';
+  }
+  if (pins !== '1=1,2=2') return 'two-pins-required';
+  if (c.query === queries[1] && c.footprint === 'R0603' &&
+      /(?:^|;)阻值:5\.1kΩ;/.test(c.description) && /精度:±(?:1|0\.1)%;/.test(c.description) &&
+      /5\.1k/i.test(c.name)) return 'resistor';
+  if (c.query === queries[2] && /^HDR-TH_2P-P2\.54-V-M/.test(c.footprint) &&
+      c.description.includes('插针结构:1x2P;') && c.description.includes('间距:2.54mm;')) return 'output';
+  return 'parameter-mismatch';
+}
+
+export function choose(rows: Candidate[]) {
+  const pick = (role: string) => {
+    const hits = rows.filter(c => classify(c) === role);
+    // Prefer standard thick film and compact library footprint names, then stable supplier ID.
+    const rank = (c: Candidate) => role === 'resistor' ? Number(!c.description.includes('厚膜电阻')) : c.footprint.length;
+    hits.sort((a,b) => rank(a)-rank(b) || a.code.localeCompare(b.code));
+    if (!hits.length) throw new Error('No verified candidate for ' + role);
+    return hits[0]!.code;
+  };
+  const usb = pick('usb'), cc1 = pick('resistor'), output = pick('output');
+  if (new Set([usb,cc1,output]).size !== 3) throw new Error('Conflicting roles');
+  return { usb, cc1, cc2: cc1, output };
+}
+
+export async function discover(sessionId: string, dir: string) {
+  const result = await invoke<Candidate[]>(sessionId, `
+    const rows = [];
+    for (const query of ${JSON.stringify(queries)}) {
+      for (const d of (await eda.lib_Device.search(query) || []).slice(0,10)) {
+        const p = d.otherProperty || {};
+        if (p.Supplier !== 'LCSC' || !d.supplierId) continue;
+        const pins = {};
+        try {
+          if (d.footprintUuid && d.symbolUuid && d.description &&
+              /^(TYPE-C-SMD_TYPE-C-6P|HDR-TH_2P-P2[.]54-V-M|R0603)/.test(d.footprintName)) {
+            const source = await eda.lib_Symbol.getDocumentSource(d.symbolUuid,d.libraryUuid);
+            for (const line of source.split('\\n')) {
+              if (!/Pin Number|Pin Name/.test(line)) continue;
+              const a = JSON.parse(line.trim().split('||')[1].slice(0,-1));
+              (pins[a.parentId] ||= {})[a.key] = a.value;
+            }
+          }
+        } catch { continue; }
+        rows.push({ query, code:d.supplierId, name:d.name, description:d.description || '',
+          voltage:p['Voltage Rating'] || '', footprint:d.footprintName || '',
+          pins:Object.values(pins).map(a=>a['Pin Number']+'='+a['Pin Name']) });
+      }
+    }
+    return rows;
+  `);
+  if (!result.ok || !result.value) throw new Error('Library search failed');
+  const rows = result.value.map((c: Candidate) => ({ ...c, classification: classify(c) }));
+  writeFileSync(join(dir,'candidates.json'), JSON.stringify(rows,null,2), {flag:'wx'});
+  return choose(rows);
+}
+
+export function replaySelection(dir: string) {
+  return choose(JSON.parse(readFileSync(join(dir,'candidates.json'),'utf8')));
+}

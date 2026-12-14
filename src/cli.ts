@@ -21,6 +21,7 @@ import { McpServer } from './mcp/server.ts';
 import { Scheduler, formatInterval, parseInterval, type TaskKind } from './agent/scheduler.ts';
 import { wishToSpec } from './agents/wisher.ts';
 import { acceptanceModelId, resolveProvider } from './agents/key-source.ts';
+import { AUTO_ID } from './design/recipes/typec-selection.ts';
 import { RULE_ID, runTypecReference, ReferenceSetupError } from './agents/typec-reference.ts';
 import { planParts } from './agents/architect.ts';
 import { planWiring, type PlacedPart } from './agents/wirer.ts';
@@ -62,7 +63,7 @@ function usage(): void {
   wish lceda open <工程>       打开工程并返回 session
   wish lceda api <关键词>      查官方 API 签名
   wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
-  wish agent typec-reference <新目录> --reference-parts --require-fab [--deterministic] [--max-steps 24]
+  wish agent typec-reference <新目录> (--reference-parts | --auto-parts) --require-fab [--deterministic] [--max-steps 24]
                                                                         固定 USB-C 参考流程
   wish transcripts <dir>       查看 agent 运行历史
   wish report <dir> [--data-only] [--fab-dir <路径>]     生成静态审阅台报告
@@ -922,7 +923,7 @@ async function agentCmd(goal: string, dir: string, rest: string[]): Promise<void
 
 /** 固定 USB-C 参考入口只接受明确列出的参数，不允许自由目标混入。 */
 async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
-  const allowed = new Set(['--reference-parts', '--require-fab', '--deterministic', '--max-steps']);
+  const allowed = new Set(['--reference-parts', '--auto-parts', '--require-fab', '--deterministic', '--max-steps']);
   for (let index = 0; index < flags.length; index++) {
     const flag = flags[index]!;
     if (!flag.startsWith('--')) {
@@ -945,8 +946,9 @@ async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
       index++;
     }
   }
-  if (!flags.includes('--reference-parts') || !flags.includes('--require-fab')) {
-    console.error('参考入口必须同时提供 --reference-parts 和 --require-fab');
+  const auto = flags.includes('--auto-parts');
+  if (auto === flags.includes('--reference-parts') || !flags.includes('--require-fab')) {
+    console.error('Choose --auto-parts or --reference-parts and specify --require-fab');
     process.exitCode = 2;
     return;
   }
@@ -961,7 +963,7 @@ async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
 
   let resolved;
   try {
-    resolved = flags.includes('--deterministic') ? null : resolveProvider();
+    resolved = auto || flags.includes('--deterministic') ? null : resolveProvider();
   } catch (error) {
     console.error(`✘ ${(error as Error).message}`);
     process.exitCode = 2;
@@ -972,7 +974,7 @@ async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
     const result = await runTypecReference({
       dir,
       provider: resolved?.provider ?? null,
-      modelId: resolved ? acceptanceModelId(resolved) : RULE_ID,
+      modelId: resolved ? acceptanceModelId(resolved) : auto ? AUTO_ID : RULE_ID,
       maxSteps,
     });
     console.log(`\n${result.ok ? '✔' : '✘'} ${result.summary}`);

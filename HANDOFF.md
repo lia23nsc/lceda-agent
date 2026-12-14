@@ -43,6 +43,20 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 
 ## 一、最近改动（**倒序，最新在上**）
 
+### 2026-12-14 · P3 受限选型
+
+- 使用 `--auto-parts` 从空料号表启动。规则标识 `rules:usb-c-select/v1`。PROJECT 后在同一窗口按规格搜索并读取库符号，保存 candidates.json。按角色筛选，电阻优先厚膜，其余按封装名长度和料号稳定排序。无合格件停止，选定后仍走精确料号、封装、实际引脚、官方制造检查。排序未考虑库存和单价。
+- 本机批次 `E:\Codex_project\typec-acceptance\p3-1797221643185\fccc6a7a-4a9`。三轮均选择 C2927029、C269716 × 2、C5116481。三次官方 DRC 通过、0 飞线、逐脚一致，三类文件及摘要复核通过。每轮 16 步，库查询在 SEARCH 前执行。Node fetch 拦截计数 0。仅限既定 USB-C 取电拓扑和兼容脚号，不覆盖任意电路。
+- 参考批次在 finally 中回读本轮活动工程 UUID，匹配才关闭。关闭失败停止，不再叠加窗口。无可靠工程身份时保留窗口。磁盘续验已完成轮次不开窗口，单轮交互保留结果窗口。
+- 定向 24 通过，全量 518 通过、1 项符号链接权限跳过。类型检查退出 2，与 302f177 对比 283 条诊断无新增。下一步 P4。
+
+```powershell
+Set-Location -LiteralPath 'E:\DeepSeek Harness\agent搭建'
+$root = Join-Path 'E:\Codex_project\typec-acceptance' ([guid]::NewGuid().ToString('N'))
+node src/cli.ts agent typec-reference (Join-Path $root 'single') --auto-parts --require-fab
+node scripts/e2e-typec-agent.ts (Join-Path $root 'batch') --auto-parts
+```
+
 ### 2026-12-14 · M3 确定性参考板验收
 
 - P2-01 至 P2-04 完成。规则模式标识 `rules:usb-c-power/v1`，不解析模型配置，不提供模型实例。原模型入口仍可用。两个模式不能混用续验。固定参考器件的六个信号脚必须匹配，允许 7=EH 不接线。独立拓扑评测保持独立。
@@ -627,7 +641,7 @@ Agent 用 32 步走到 review 通过，只差最后 `eda_fab`（步数用尽）�
 
 ## 二、当前状态（一句话）
 
-M3 已通过，固定 Type-C 参考板可在零模型请求下完成三轮真实验收。下一步为 P3 自由选型，跨 API 结论仍待独立验收。
+P3 已通过限定规格的 Type-C 无预置料号三轮验收，下一步 P4 需求提取与模型预算。
 
 ## 三、最重要的一个事实
 
