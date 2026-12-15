@@ -6,6 +6,47 @@ import { referenceSpec } from '../src/design/recipes/usb-c-power.ts';
 import type { SessionHandle, ToolContext, ToolResult } from '../src/agent/types.ts';
 import { fixtureNets, fixtureSteps, projectFixture } from './fixtures/typec-workflow.ts';
 
+import { Session } from '../src/agent/session.ts';
+import { reconcile } from '../src/agent/reconcile.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('真实磁盘回执只能结算一次，身份、版本、预算、证据不符时不写入',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'p5-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const session=Session.create(dir);
+  const save=session.save.bind(session);
+  let saves=0;
+  session.save=()=>{if (++saves===3) throw Error('crash'); save();};
+  const harness=deps(session as unknown as RecoverySession);
+  assert.equal((await runWorkflow(initial(),{...harness,journal:true})).ok,false);
+  const disk=Session.open(dir);
+  const snapshot=structuredClone(disk.state.design);
+  const active=async()=>projectFixture.projectId;
+  await assert.rejects(reconcile(dir,async()=>'wrong'));
+  for(const patch of [{version:9},{nextSeq:99},{maxSteps:1},{status:'blocked'},{schema:3}]) {
+    disk.state.design=structuredClone(snapshot);
+    Object.assign((disk.state.design as {workflow:object}).workflow,patch);
+    disk.save();
+    await assert.rejects(reconcile(dir,active));
+  }
+  disk.state.design=structuredClone(snapshot);
+  delete (disk.state.design as {receipt?:unknown}).receipt;
+  disk.save();
+  await assert.rejects(reconcile(dir,active));
+  disk.state.design=snapshot;
+  disk.save();
+  await assert.rejects(reconcile(dir,async()=>{
+    disk.state.online=false;
+    disk.save();
+    return projectFixture.projectId;
+  }),/STATE_CHANGED/);
+  assert.equal((await reconcile(dir,active)).stage,'SEARCH');
+  await assert.rejects(reconcile(dir,active));
+  assert.equal(harness.counts().calls,1);
+});
+
 class RecoverySession {
   state: Record<string, unknown>;
   saved: unknown[] = [];

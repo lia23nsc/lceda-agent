@@ -1,0 +1,95 @@
+import { isDeepStrictEqual } from 'node:util';
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type { SpecV1 } from '../agent/workflow-state.ts';
+import type { LlmProvider } from '../agent/types.ts';
+import { acceptanceModelId, resolveProvider } from './key-source.ts';
+
+// Reject unconsumed clauses, including negation, extra loads and part numbers.
+function supported(goal: string) {
+  let rest = goal.replace(/\s/g,'');
+  const required = [/USB-?C|(?:USB)?Type-C/i, /5V/i, /取电板|受电板/, /(?:2P|两针|2针)排针/i,
+    /(?:无需|不需要|不要)数据(?:传输)?(?:和|与|、|及)PD/i];
+  for (const pattern of required) {
+    if (!pattern.test(rest)) throw Error('CONFIRM_REQUIRED: USB-C 取电、5V、2P 排针及无数据和 PD 需明确');
+    rest = rest.replace(pattern,'');
+  }
+  const preferences: SpecV1['preferences'] = [];
+  if (rest.includes('紧凑')) preferences.push('compact');
+  if (rest.includes('手焊')) preferences.push('hand_soldering');
+  rest = rest.replace(/请|设计|做|一块|使用|通过|输出|引出|优先|紧凑|手焊|方便|[，。、,；]/g,'');
+  if (rest) throw Error('UNSUPPORTED: 存在未覆盖的电路、料号或工艺约束');
+  return preferences;
+}
+
+export function validateDraft(goal: string, draft: unknown): SpecV1 {
+  const preferences = supported(goal);
+  const expected = {task:'usb_c_power_sink', voltageMv:5000, output:'header_2p',
+    dataTransfer:false, powerDelivery:false, preferences};
+  if (!isDeepStrictEqual(draft, expected)) throw Error('INVALID_DRAFT');
+  return {version:1, task:'usb_c_power_sink', lockedParts:{}, preferences,
+    voltageMv:{value:5000,source:'user'}, currentMa:{value:null,source:'unknown'},
+    output:{value:'header_2p',source:'user'}, dataTransfer:{value:false,source:'user'},
+    powerDelivery:{value:false,source:'user'}};
+}
+
+export async function extract(goal:string, provider:LlmProvider, stats={calls:0, failures:[] as string[]}) {
+  supported(goal);
+  const prompt = '只提取用户明示需求为严格 JSON 对象，无 Markdown。字段 task (USB-C 受电为 usb_c_power_sink)，'+
+    'voltageMv (毫伏整数)，output (双针排针为 header_2p)，dataTransfer 和 powerDelivery (布尔)，'+
+    'preferences (紧凑 compact、手焊 hand_soldering，按此顺序组成数组，未提及则空数组)。其余未知值填 null。禁止增添字段或料号。';
+  for (let attempt=0; attempt<2; attempt++) {
+    stats.calls++;
+    const response = await provider.complete([{role:'system',content:prompt+(attempt?'上次格式或内容错误，请重新核对原文。':'')},
+      {role:'user',content:goal}],[]);
+    try {
+      if (response.finishReason !== 'stop') throw Error('INCOMPLETE_RESPONSE');
+      if (response.toolCalls.length) throw Error('UNEXPECTED_TOOL');
+      const draft = JSON.parse(response.content);
+      return {draft,spec:validateDraft(goal,draft)};
+    } catch (e) { stats.failures.push(e instanceof SyntaxError?'INVALID_JSON':(e as Error).message); }
+  }
+  throw Error('INVALID_DRAFT: correction budget exhausted');
+}
+
+export async function prepareInput(dir:string, goal:string, taskId:string) {
+  const started = Date.now();
+  const stats = {calls:0, http:0, promptTokens:0, completionTokens:0, usageReports:0, failures:[] as string[]};
+  const env = process.env;
+  const model = resolveProvider(env,undefined,async (url,init)=>{
+    if (stats.http>=2) throw Error('HTTP_BUDGET');
+    const body = JSON.parse(String(init?.body));
+    if (model.provider.id.startsWith('qwen:')) body.enable_thinking = false;
+    stats.http++;
+    const res = await fetch(url,{...init,redirect:'error',body:JSON.stringify(body)});
+    if (!res.ok) stats.failures.push('HTTP_'+res.status);
+    const usage = (await res.clone().json().catch(()=>null))?.usage;
+    if (usage) {
+      stats.usageReports++;
+      stats.promptTokens+=usage.prompt_tokens;
+      stats.completionTokens+=usage.completion_tokens;
+    }
+    return res;
+  });
+  const report = {goal,taskId,workflow:'p4/v1',model:acceptanceModelId(model),
+    mode:env.WISH_TOOL_MODE || 'native',thinking:model.provider.id.startsWith('qwen:')?'disabled':'provider-default',stats};
+  mkdirSync(dir,{recursive:true});
+  let result;
+  try {
+    result = await extract(goal,model.provider,stats);
+    return result.spec;
+  } catch (error) {
+    const code = (error as Error).message.split(':')[0]!;
+    stats.failures.push(['CONFIRM_REQUIRED','UNSUPPORTED','INVALID_DRAFT','HTTP_BUDGET'].includes(code) ? code : 'PROVIDER_ERROR');
+    throw error;
+  } finally {
+    writeFileSync(join(dir,'requirements.json'),JSON.stringify({...report,...result,ms:Date.now()-started},null,2),{flag:'wx'});
+  }
+}
+
+export function replayInput(dir:string, taskId:string) {
+  const data = JSON.parse(readFileSync(join(dir,'requirements.json'),'utf8'));
+  const spec = validateDraft(data.goal,data.draft);
+  if (data.taskId!==taskId || !isDeepStrictEqual(spec,data.spec)) throw Error('Invalid requirement evidence');
+  return spec;
+}

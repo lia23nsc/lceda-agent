@@ -71,11 +71,12 @@ function fingerprint(key: string): string {
 export function resolveProvider(
   env: NodeJS.ProcessEnv = process.env,
   getLocalRefs: () => Record<string, string> = loadLocalRefs,
+  fetchImpl?: typeof fetch,
 ): ProviderResolution {
   const toolMode = env.WISH_TOOL_MODE?.trim().toLowerCase() || 'native';
   if (toolMode !== 'native' && toolMode !== 'text') throw new Error('WISH_TOOL_MODE 只接受 native 或 text');
   const makeProvider = (providerName: 'deepseek' | 'qwen' | 'compatible', apiKey: string, baseUrl: string, model: string): LlmProvider => {
-    const provider = new DeepSeekProvider({ providerName, apiKey, baseUrl, model });
+    const provider = new DeepSeekProvider({ providerName, apiKey, baseUrl, model, fetchImpl });
     return toolMode === 'text' ? withTextTools(provider) : provider;
   };
   const selected = env.WISH_PROVIDER?.trim().toLowerCase() || 'auto';

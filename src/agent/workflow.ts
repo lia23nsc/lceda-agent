@@ -5,6 +5,7 @@ import type {
   ToolContext,
   ToolResult,
 } from './types.ts';
+import { journalReceipt } from './reconcile.ts';
 import type { FabBundle } from './delivery.ts';
 import {
   ROLES,
@@ -22,6 +23,7 @@ import {
 import { checkAction, nextAction } from '../design/recipes/usb-c-power.ts';
 
 export type WorkflowDependencies = {
+  journal?: boolean;
   session: SessionHandle;
   call: (name: string, input: unknown, ctx: ToolContext) => Promise<ToolResult>;
   select?: (sessionId: string) => Promise<FlowState['spec']['lockedParts']>;
@@ -210,14 +212,15 @@ export async function runWorkflow(
     };
     steps.push(step);
 
-    const settled = settle(registered, {
+    const receipt = {
       seq: pending.seq,
       version: pending.version,
       result,
       ...(current.stage === 'PROJECT' && result.ok
         ? actualProject(deps.session.state.design)
         : {}),
-    });
+    };
+    const settled = settle(registered,receipt);
     if (!settled.ok) {
       const stopped = block(registered, settled.error);
       try {
@@ -246,6 +249,7 @@ export async function runWorkflow(
     }
 
     try {
+      if (deps.journal) journalReceipt(deps.session,registered,receipt);
       saveCurrent(deps.session, settled.value);
     } catch (err) {
       return failure(`WORKFLOW_IO_FAILED: 回执后保存失败：${(err as Error).message}`, current.stage, steps);

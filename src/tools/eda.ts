@@ -10,7 +10,7 @@ import { comparePinNets, readSchematicNetlist } from '../lceda/schematic-netlist
 
 import type { ToolResult, ToolContext } from '../agent/types.ts';
 import { validateInput } from '../agent/session.ts';
-import { listSessions, invoke, locateCli, openProject } from '../lceda/cli.ts';
+import { runCli, listSessions, invoke, locateCli, openProject } from '../lceda/cli.ts';
 import { auditCanvas } from '../lceda/canvas-health.ts';
 import { refdesPrefix, nextDesignator } from '../lib/partlib/refdes.ts';
 import { loadPool } from '../lib/partlib/part-pool.ts';
@@ -119,10 +119,21 @@ export const freshSessionProbe = `
 `;
 
 async function openFreshSession(cliPath: string): Promise<string> {
+  const before = await listSessions({cliPath});
+  if (!before.ok || !Array.isArray(before.value)) throw Error('Cannot verify existing EDA sessions');
   const opened = await openProject('', { cliPath, retries: 1 });
   if (!opened.ok || !opened.sessionId) throw new Error('EDA blank session failed: ' + JSON.stringify(opened.raw.error));
+  if (before.value.some((item: {sessionId:string}) => item.sessionId === opened.sessionId)) throw Error('Expected a new EDA session');
   const probe = await invoke<string>(opened.sessionId, freshSessionProbe, { cliPath, timeoutMs: 25000 });
   if (!probe.ok || probe.value !== 'ready') {
+    if (probe.value === 'notLoggedIn') {
+      const state = await invoke<string>(opened.sessionId,'return await eda.dmt_Project.getReadyState();',{cliPath});
+      if (state.ok && state.value === 'notLoaded') {
+        const closed = await runCli<{status:string}>(['session','close','--session',opened.sessionId,'--destroy','true'],
+          {cliPath,retries:1});
+        if (!closed.ok || closed.value?.status !== 'closed') throw Error('EDA blank window cleanup failed');
+      }
+    }
     throw new Error('EDA fresh session unavailable: ' + (probe.value ?? JSON.stringify(probe.error)));
   }
   return opened.sessionId;

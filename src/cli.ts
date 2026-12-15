@@ -22,6 +22,7 @@ import { Scheduler, formatInterval, parseInterval, type TaskKind } from './agent
 import { wishToSpec } from './agents/wisher.ts';
 import { acceptanceModelId, resolveProvider } from './agents/key-source.ts';
 import { AUTO_ID } from './design/recipes/typec-selection.ts';
+import { reconcile } from './agent/reconcile.ts';
 import { RULE_ID, runTypecReference, ReferenceSetupError } from './agents/typec-reference.ts';
 import { planParts } from './agents/architect.ts';
 import { planWiring, type PlacedPart } from './agents/wirer.ts';
@@ -63,8 +64,9 @@ function usage(): void {
   wish lceda open <工程>       打开工程并返回 session
   wish lceda api <关键词>      查官方 API 签名
   wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
-  wish agent typec-reference <新目录> (--reference-parts | --auto-parts) --require-fab [--deterministic] [--max-steps 24]
+  wish agent typec-reference <新目录> (--reference-parts | --auto-parts) --require-fab [--deterministic] [--goal "需求"] [--max-steps 24]
                                                                         固定 USB-C 参考流程
+  wish agent reconcile <dir>  核对并结算一次已保存的成功回执
   wish transcripts <dir>       查看 agent 运行历史
   wish report <dir> [--data-only] [--fab-dir <路径>]     生成静态审阅台报告
   wish capabilities            输出工具清单 + schema + 环境状态（自描述）
@@ -923,7 +925,7 @@ async function agentCmd(goal: string, dir: string, rest: string[]): Promise<void
 
 /** 固定 USB-C 参考入口只接受明确列出的参数，不允许自由目标混入。 */
 async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
-  const allowed = new Set(['--reference-parts', '--auto-parts', '--require-fab', '--deterministic', '--max-steps']);
+  const allowed = new Set(['--reference-parts', '--auto-parts', '--require-fab', '--deterministic', '--max-steps', '--goal']);
   for (let index = 0; index < flags.length; index++) {
     const flag = flags[index]!;
     if (!flag.startsWith('--')) {
@@ -936,10 +938,10 @@ async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
       process.exitCode = 2;
       return;
     }
-    if (flag === '--max-steps') {
+    if (flag === '--max-steps' || flag === '--goal') {
       const raw = flags[index + 1];
       if (!raw || raw.startsWith('--')) {
-        console.error('--max-steps 需要一个正整数');
+        console.error(flag + ' 缺少参数');
         process.exitCode = 2;
         return;
       }
@@ -947,6 +949,10 @@ async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
     }
   }
   const auto = flags.includes('--auto-parts');
+  const goalIndex = flags.indexOf('--goal');
+  if (goalIndex >= 0 && (!auto || flags.includes('--deterministic') || flags.lastIndexOf('--goal') !== goalIndex)) {
+    throw Error('--goal 仅适用于自动选型且需要模型');
+  }
   if (auto === flags.includes('--reference-parts') || !flags.includes('--require-fab')) {
     console.error('Choose --auto-parts or --reference-parts and specify --require-fab');
     process.exitCode = 2;
@@ -972,6 +978,7 @@ async function typecReferenceCmd(dir: string, flags: string[]): Promise<void> {
 
   try {
     const result = await runTypecReference({
+      goal: goalIndex < 0 ? undefined : flags[goalIndex+1],
       dir,
       provider: resolved?.provider ?? null,
       modelId: resolved ? acceptanceModelId(resolved) : auto ? AUTO_ID : RULE_ID,
@@ -1119,6 +1126,12 @@ async function main(): Promise<void> {
       break;
     }
     case 'agent': {
+      if (rest[0]==='reconcile') {
+        if (rest.length!==2) throw Error('用法: wish agent reconcile <目录>');
+        const flow=await reconcile(resolve(rest[1]!));
+        console.log('已结算',flow.taskId,flow.stage,flow.nextSeq);
+        break;
+      }
       if (rest[0] === 'typec-reference' && !rest[1]) {
         console.error('用法: wish agent typec-reference <新目录> --reference-parts --require-fab');
         process.exitCode = 2;

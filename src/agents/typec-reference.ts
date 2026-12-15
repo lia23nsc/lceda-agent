@@ -1,3 +1,4 @@
+import { prepareInput, replayInput } from './typec-input.ts';
 import { AUTO_ID, discover, replaySelection } from '../design/recipes/typec-selection.ts';
 /**
  * USB-C Type-C reference entry.
@@ -64,6 +65,7 @@ export type ReferenceDependencies = {
 };
 
 export type ReferenceOptions = {
+  goal?: string;
   dir: string;
   provider: LlmProvider | null;
   modelId: string;
@@ -440,7 +442,11 @@ export async function verifyReferenceRound(opts: {
       `终态版本异常：version=${flow.version} nextSeq=${flow.nextSeq}`,
     );
   }
-  const approved = referenceSpec();
+  let approved = referenceSpec();
+  if (flow.spec.voltageMv.source === 'user') {
+    try { approved = replayInput(dir,flow.taskId); }
+    catch { return roundFault('WORKFLOW_STATE_INVALID','Invalid requirement evidence'); }
+  }
   if (opts.modelId === AUTO_ID) {
     try { approved.lockedParts = replaySelection(dir); }
     catch { return roundFault('WORKFLOW_STATE_INVALID', 'Invalid selection evidence'); }
@@ -567,6 +573,7 @@ function workflowDependencies(
 ): WorkflowDependencies {
   return {
     session,
+    journal: session instanceof Session,
     call: (name, input, ctx) => registry.call(name, input, ctx),
     propose: async (placed) => {
       if (provider) return proposeWiring(provider, session, placed);
@@ -619,10 +626,13 @@ export async function runTypecReference(opts: ReferenceOptions): Promise<RunResu
     );
   }
 
+  const taskId = deps.taskId ?? randomUUID();
+  if (opts.goal !== undefined && normalized.modelId !== AUTO_ID) setup('INVALID_INPUT','需要自动选型');
   const initial = createFlow({
-    taskId: deps.taskId ?? randomUUID(),
+    taskId,
     modelId: normalized.modelId,
-    spec: normalized.modelId === AUTO_ID ? { ...referenceSpec(), lockedParts: {} } : referenceSpec(),
+    spec: opts.goal !== undefined ? await prepareInput(normalized.dir,opts.goal,taskId) :
+      normalized.modelId === AUTO_ID ? { ...referenceSpec(), lockedParts: {} } : referenceSpec(),
     maxSteps: normalized.maxSteps,
   });
   if (!initial.ok) setup('INVALID_INPUT', initial.error.message);
@@ -653,7 +663,8 @@ export async function runTypecReference(opts: ReferenceOptions): Promise<RunResu
   }
 
   try {
-    session.save();
+    // Never overwrite the last durable pending/receipt snapshot after an I/O failure.
+    if (result.ok || !result.summary.startsWith('WORKFLOW_IO_FAILED')) session.save();
   } catch (error) {
     result = {
       ...result,

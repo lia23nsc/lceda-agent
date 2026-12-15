@@ -205,6 +205,11 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
   const parts = current.spec.lockedParts;
   const codes = [parts.usb, parts.cc1, parts.output];
   if (current.modelId === AUTO_ID) {
+    if (current.spec.voltageMv.source === 'user') {
+      for (const key of ['voltageMv','dataTransfer','powerDelivery','output'] as const)
+        approved[key].source = 'user';
+      approved.preferences = current.spec.preferences;
+    }
     if (current.stage === 'PROJECT') approved.lockedParts = {};
     else if (codes.every(Boolean) && parts.cc1 === parts.cc2 && new Set(codes).size === 3) approved.lockedParts = parts;
     else return failure('WORKFLOW_ACTION_DENIED', 'Missing selection');
