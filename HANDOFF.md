@@ -51,7 +51,7 @@ type 用 `feat` / `fix` / `refactor` / `test` / `docs` / `chore`。
 - 定向 24 通过，全量 518 通过、1 项符号链接权限跳过。类型检查退出 2，与 302f177 对比 283 条诊断无新增。下一步 P4。
 
 ```powershell
-Set-Location -LiteralPath 'E:\DeepSeek Harness\agent搭建'
+Set-Location -LiteralPath 'E:\Codex_project\agent搭建'
 $root = Join-Path 'E:\Codex_project\typec-acceptance' ([guid]::NewGuid().ToString('N'))
 node src/cli.ts agent typec-reference (Join-Path $root 'single') --auto-parts --require-fab
 node scripts/e2e-typec-agent.ts (Join-Path $root 'batch') --auto-parts
@@ -65,7 +65,7 @@ node scripts/e2e-typec-agent.ts (Join-Path $root 'batch') --auto-parts
 - 定向 20 通过。全量 514 通过、1 条符号链接测试跳过。类型检查退出 2，与 d2bf826 相比 283 条诊断无变化。下一步 P3 自由选型。
 
 ```powershell
-Set-Location -LiteralPath 'E:\DeepSeek Harness\agent搭建'
+Set-Location -LiteralPath 'E:\Codex_project\agent搭建'
 $root = Join-Path 'E:\Codex_project\typec-acceptance' ([guid]::NewGuid().ToString('N'))
 node src/cli.ts agent typec-reference (Join-Path $root 'single') --reference-parts --require-fab --deterministic
 node scripts/e2e-typec-agent.ts (Join-Path $root 'batch') --reference-parts --deterministic

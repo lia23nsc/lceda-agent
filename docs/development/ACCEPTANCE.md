@@ -13,7 +13,7 @@
 4. 回归必须全部通过，测试数随新案例增加。既有功能变化需要对应任务卡的明确依据。`git diff --check` 只查已跟踪改动，新增文件显式暂存后再查 `git diff --cached --check` 并审阅暂存清单。
 
 ```powershell
-Set-Location -LiteralPath 'E:\DeepSeek Harness\agent搭建'
+Set-Location -LiteralPath 'E:\Codex_project\agent搭建'
 git status --short --branch
 git log -1 --oneline
 node --version
@@ -23,7 +23,7 @@ git diff --check
 以下命令分别在开工前、收尾时执行，复制已保存的工作树，包括新写但尚未提交的测试。若已有相同开发依赖，可把 `node_modules` 一并复制。缺失时只在临时目录安装匹配版本。没有安装条件时仍执行能完成的检查并记录缺口。
 
 ```powershell
-$repo = 'E:\DeepSeek Harness\agent搭建'
+$repo = 'E:\Codex_project\agent搭建'
 $check = Join-Path ([IO.Path]::GetTempPath()) ('wish-check-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $check | Out-Null
 foreach ($name in 'src','tests','scripts','package.json','tsconfig.json','library','examples','rules','prices','ui','parts','vendor','node_modules') {
@@ -102,7 +102,7 @@ git diff --check
 **只在 P1-07 离线测试通过且具备真实运行授权后执行。** 需要已登录的嘉立创、可用 CLI 和指定模型配置。以下为 v1 的目标命令，M1 不执行。第一条是单轮用户入口，第二条创建正式三轮批次。单轮不拼入三轮结果。
 
 ```powershell
-Set-Location -LiteralPath 'E:\DeepSeek Harness\agent搭建'
+Set-Location -LiteralPath 'E:\Codex_project\agent搭建'
 $root = Join-Path 'E:\Codex_project\typec-acceptance' ([guid]::NewGuid().ToString('N'))
 node src/cli.ts agent typec-reference (Join-Path $root 'single') --reference-parts --require-fab
 node scripts/e2e-typec-agent.ts (Join-Path $root 'batch') --reference-parts

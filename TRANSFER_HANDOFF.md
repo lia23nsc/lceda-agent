@@ -72,7 +72,7 @@
 
 | 项目 | 路径 |
 |---|---|
-| 项目目录 | `E:\DeepSeek Harness\agent搭建` |
+| 项目目录 | `E:\Codex_project\agent搭建` |
 | 代码仓库 | 本地 Git 仓库，位于上面的目录 |
 | 远端仓库 | `https://github.com/lia23nsc/lceda-agent`（私有，分支 `main`） |
 | 嘉立创EDA 程序 | `E:\lcEDA\lceda-pro\lceda-pro.exe` |
