@@ -1,18 +1,19 @@
 # 交接文件（HANDOFF）
 
-## 2026-12-16 P4 / P5 离线验证通过，真实建板待登录
+## 2026-12-16 P4 / P5 离线验证通过，受限 Type-C 一轮真实工程验收通过
 
 - P4 入口为 `node src/cli.ts agent typec-reference <新目录> --auto-parts --require-fab --goal "设计一块 USB-C 5V 取电板，2P 排针输出，无需数据和 PD。"`。仅接受可完整核对的受限中文表述，电流保持未知，不承诺额定负载。显式料号、其他电路及工艺约束拒绝，缺参返回 CONFIRM_REQUIRED。偏好仅记录，未改变 P3 排序。需求草案无工具，最多一次纠正，共两次 HTTP。模型与计量在 requirements.json，执行工作流仍使用 P3 规则标识。
 - P5 在成功回执校验后原子保存 pending、EDA 状态和带摘要回执，再保存结算状态。原窗口仍在时运行 `node src/cli.ts agent reconcile <目录>`，仅读回活动 UUID 并结算一次匹配回执。无回执、已阻塞、状态变化或缺证据时停止。不会自动重跑、补造转录或继续整条流程。摘要用于检测损坏，不防恶意重算。
 - 定向 31 通过。全量 531 项中 530 通过，Windows 符号链接权限跳过 1 项。typecheck 退出 2，和 8bb860c 按路径、错误码及内容比较均为 283 条，无新增。
 - 两个独立失败批次保留在仓库外 `E:\Codex_project\typec-acceptance\p45`。359a20cd-1ab 与 39a4bbbd-afb 均在第一轮 PROJECT 返回 notLoggedIn。Qwen Flash、native、enable_thinking=false，每次 1 个请求，输入 134、输出 54 Token，分别 716 和 916 ms。未生成工程或制造包。首个空白窗口由操作者核对后通过 CLI 关闭，第二个自动关闭，两者均已 closed。CLI 4.1.128 可见窗口需 --destroy true。
-- 登录后在仓库根目录重新运行以下 PowerShell 命令。只认同一新批次内两个独立工程的完整成功记录，仍需核验官方 DRC、飞线、逐脚拓扑、制造文件及窗口回收。
+- 按用户要求，--natural 批次改为一轮。重新登录后在 E:/Codex_project/typec-acceptance/p45-single/146c7afa-718/1 完成工程 bfaae5ce506d4492adb8e6edf6080209，首次和最终均 1/1，无人工改板。Qwen Flash native 关闭思考，1 次 HTTP，134 输入、54 输出 Token，949 ms，无纠正。16 步完成，版本 10。ERC 0 错误 0 警告，官方 DRC 0 错误，41 段走线、4 个过孔、0 飞线。Gerber 含板框及钻孔，BOM 和贴片坐标覆盖 J1、P1、R1、R2，文件摘要复核通过。验收会话 closed，原用户窗口保留。本轮未注入真实中断，未验证额定载流能力或跨 API 表现。
+- 复现本轮验收可在仓库根目录执行以下 PowerShell 命令。
 
 ```powershell
 $env:WISH_PROVIDER='qwen'
 $env:WISH_MODEL='qwen-flash'
 $env:WISH_TOOL_MODE='native'
-node scripts/e2e-typec-agent.ts ../typec-acceptance/p45 --natural
+node scripts/e2e-typec-agent.ts ../typec-acceptance/p45-single --natural
 ```
 
 > **给下一个接手的人/Agent 看的第一份文件。**

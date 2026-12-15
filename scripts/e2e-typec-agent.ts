@@ -57,7 +57,7 @@ async function closeVerifiedWindow(dir: string, projectId: string) {
 async function runReferenceBatch(): Promise<void> {
   if (natural && process.argv.includes('--deterministic')) throw Error('Natural mode requires model extraction');
   if (natural && resumeRoot) throw Error('Natural acceptance requires fresh projects');
-  const directories = (natural ? [1,2] : [1,2,3]).map((n) => resolve(root, String(n)));
+  const directories = (natural ? [1] : [1,2,3]).map((n) => resolve(root, String(n)));
   if (resumeRoot) {
     let gap = false;
     for (const directory of directories) {
@@ -130,7 +130,7 @@ async function runReferenceBatch(): Promise<void> {
     graph = currentGraph;
     roleParts = currentParts;
   }
-  console.log(directories.length+' 轮参考批次通过：独立工程、目标、拓扑和文件摘要均一致');
+  console.log(directories.length+' 轮参考批次通过：工程身份、目标、拓扑和文件摘要复核通过');
 }
 
 if (reference) {
