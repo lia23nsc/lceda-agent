@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { extract, validateDraft, prepareInput, replayInput } from '../src/agents/typec-input.ts';
+import { extract, validateDraft, prepareInput, replayInput, verifyProfile } from '../src/agents/typec-input.ts';
 
 for (const mode of ['native','text']) {
   test(mode+' 纠正、HTTP 和 Token 计量及需求回放',async t=>{
@@ -24,6 +24,10 @@ for (const mode of ['native','text']) {
     assert.throws(()=>replayInput(dir,'wrong'));
     const report = readFileSync(join(dir,'requirements.json'),'utf8');
     assert.doesNotMatch(report,/test-only|example.invalid/);
+    const data = JSON.parse(report);
+    verifyProfile(data,data.model,mode,goal);
+    for (const patch of [{mode:'wrong'},{model:'other'},{goal:'wrong'},{stats:{...data.stats,http:3}}])
+      assert.throws(()=>verifyProfile({...data,...patch},data.model,mode,goal));
     assert.deepEqual(JSON.parse(report).stats,{calls:2,http:2,promptTokens:26,completionTokens:14,
       usageReports:2,failures:['INVALID_JSON']});
   });

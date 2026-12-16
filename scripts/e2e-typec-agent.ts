@@ -1,3 +1,4 @@
+import { verifyProfile } from '../src/agents/typec-input.ts';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resumePlacement } from '../src/agents/typec-reference.ts';
@@ -25,6 +26,7 @@ const standardGoal = '设计一块 USB Type-C 5V 取电板，用 2P 接口引出
   '选型优先使用引脚少、槽孔少的受电连接器。可先查已在嘉立创验证的 C456012，再核对实际引脚和封装。' +
   '5.1kΩ 电阻可先查 C269716，核查料号的阻值。输出可用 2.54mm 单排 2 针排针，可先查 C124375 或 C2905434，并核对编辑器中的引脚和封装。地线与其他网络一并布通，本测试工程无需铺铜。' +
   '完成原理图、PCB、官方 DRC，并导出 Gerber、BOM 和贴片坐标。';
+const naturalGoal = '设计一块 USB-C 5V 取电板，2P 排针输出，无需数据和 PD。';
 const natural = process.argv.includes('--natural');
 const interrupt = process.argv.includes('--interrupt-placement');
 if (interrupt && natural) throw Error('Run recovery separately');
@@ -99,7 +101,7 @@ async function runReferenceBatch(): Promise<void> {
         }
         const result = interrupt ? await resumePlacement(directory) : await runTypecReference({
           dir: directory,
-          goal: natural ? '设计一块 USB-C 5V 取电板，2P 排针输出，无需数据和 PD。' : undefined,
+          goal: natural ? naturalGoal : undefined,
           provider: model?.provider ?? null,
           modelId,
           taskId: randomUUID(),
@@ -108,6 +110,12 @@ async function runReferenceBatch(): Promise<void> {
         const checked = await verifyReferenceRound({ dir: directory, modelId });
         if (!checked.ok) throw new Error(`第 ${n} 次独立复核失败：${checked.error.message}`);
         evidence = checked.value;
+        if (natural) {
+          const data = JSON.parse(readFileSync(resolve(directory,'requirements.json'),'utf8'));
+          verifyProfile(data,acceptanceModelId(resolveProvider()),
+            process.env.WISH_TOOL_MODE?.trim().toLowerCase() || 'native',naturalGoal);
+          console.log(data.model,data.stats,data.ms);
+        }
       } finally {
         const path = resolve(directory, '.wish/session.json');
         if (existsSync(path)) {

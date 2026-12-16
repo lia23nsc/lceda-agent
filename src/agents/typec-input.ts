@@ -72,7 +72,7 @@ export async function prepareInput(dir:string, goal:string, taskId:string) {
     return res;
   });
   const report = {goal,taskId,workflow:'p4/v1',model:acceptanceModelId(model),
-    mode:env.WISH_TOOL_MODE || 'native',thinking:model.provider.id.startsWith('qwen:')?'disabled':'provider-default',stats};
+    mode:env.WISH_TOOL_MODE?.trim().toLowerCase() || 'native',thinking:model.provider.id.startsWith('qwen:')?'disabled':'provider-default',stats};
   mkdirSync(dir,{recursive:true});
   let result;
   try {
@@ -85,6 +85,17 @@ export async function prepareInput(dir:string, goal:string, taskId:string) {
   } finally {
     writeFileSync(join(dir,'requirements.json'),JSON.stringify({...report,...result,ms:Date.now()-started},null,2),{flag:'wx'});
   }
+}
+
+export function verifyProfile(data: {model:string;mode:string;goal:string;workflow:string;thinking:string;
+  stats:{calls:number;http:number;usageReports:number;promptTokens:number;completionTokens:number}},
+  model:string,mode:string,goal:string) {
+  const s=data.stats;
+  if (data.model!==model || data.mode!==mode || data.goal!==goal || data.workflow!=='p4/v1' ||
+      data.thinking!==(model.startsWith('qwen:')?'disabled':'provider-default') ||
+      ![1,2].includes(s.calls) || s.http!==s.calls || s.usageReports!==s.http ||
+      ![s.promptTokens,s.completionTokens].every(n=>Number.isSafeInteger(n) && n>0))
+    throw Error('Model profile or usage mismatch');
 }
 
 export function replayInput(dir:string, taskId:string) {
