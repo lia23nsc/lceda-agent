@@ -8,7 +8,7 @@ import type {
 import { journalReceipt } from './reconcile.ts';
 import type { FabBundle } from './delivery.ts';
 import {
-  ROLES,
+  rolesFor,
   attachFlow,
   begin,
   block,
@@ -48,7 +48,7 @@ function saveCurrent(session: SessionHandle, state: FlowState): void {
 }
 
 function placementsInOrder(state: FlowState): Placement[] {
-  return ROLES.map((role) => state.placed[role]).filter(
+  return rolesFor(state.spec).map((role) => state.placed[role]).filter(
     (placement): placement is Placement => Boolean(placement),
   );
 }
@@ -95,7 +95,8 @@ export async function runWorkflow(
 
   const steps: Step[] = [];
   let proposalRequests = 0;
-  const completedCalls = Math.min(current.nextSeq,15);
+  const expectedCalls = 11 + rolesFor(current.spec).length;
+  const completedCalls = Math.min(current.nextSeq,expectedCalls);
   let calls = 0;
 
   while (current.stage !== 'DONE') {
@@ -266,8 +267,8 @@ export async function runWorkflow(
   if (proposalRequests > 1) {
     return failure('WORKFLOW_ACTION_DENIED: 正常轨迹只能请求一次连线提案', 'WIRE', steps);
   }
-  if (completedCalls + calls !== 15) {
-    return failure(`WORKFLOW_EVIDENCE_MISSING: 预期 15 次工具调用，实际 ${calls}`, 'DONE', steps);
+  if (completedCalls + calls !== expectedCalls) {
+    return failure(`WORKFLOW_EVIDENCE_MISSING: 预期 ${expectedCalls} 次工具调用，实际 ${calls}`, 'DONE', steps);
   }
   return {
     ok: true,

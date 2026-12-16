@@ -21,7 +21,7 @@ import { Session, type ToolRegistry } from '../agent/session.ts';
 import { TranscriptStore } from '../agent/transcript.ts';
 import { runWorkflow, type WorkflowDependencies } from '../agent/workflow.ts';
 import {
-  ROLES,
+  rolesFor,
   createFlow,
   readFlow,
   type Check,
@@ -49,18 +49,19 @@ export async function resumePlacement(directory:string) {
   const read = readFlow(session.state.design);
   const receipt = (session.state.design as {receipt?:{receipt:Receipt}})?.receipt?.receipt;
   if (!read.ok || !read.value?.pending || !receipt || read.value.stage !== 'PLACE' ||
-      read.value.modelId !== AUTO_ID || !read.value.project || read.value.maxSteps < EXPECTED_STEPS.length)
+      read.value.modelId !== AUTO_ID || !read.value.project || read.value.maxSteps < expectedSteps(read.value).length)
     throw Error('Expected a pending automatic PLACE');
   const flow = read.value;
+  const roles = rolesFor(flow.spec);
   const pending = flow.pending!;
   const seq = pending.seq;
   const preview = settle(flow,receipt);
-  if (!preview.ok || seq < 3 || seq > 6 || pending.action.role !== ROLES[seq-3] ||
+  if (!preview.ok || seq < 3 || seq >= 3+roles.length || pending.action.role !== roles[seq-3] ||
       Object.keys(preview.value.placed).length !== seq-2 ||
-      !isDeepStrictEqual(flow.spec.lockedParts,replaySelection(dir))) throw Error('Placement evidence mismatch');
+      !isDeepStrictEqual(flow.spec.lockedParts,replaySelection(dir,flow.spec.indicator?.value))) throw Error('Placement evidence mismatch');
   if (flow.spec.voltageMv.source === 'user' &&
       !isDeepStrictEqual({...flow.spec,lockedParts:{}},replayInput(dir,flow.taskId))) throw Error('Goal mismatch');
-  const transcript = TranscriptStore.resume(dir,TYPEC_REFERENCE_TASK,AUTO_ID,EXPECTED_STEPS.slice(0,seq));
+  const transcript = TranscriptStore.resume(dir,TYPEC_REFERENCE_TASK,AUTO_ID,expectedSteps(flow).slice(0,seq));
   const project = flow.project!;
   const live = await invoke<Array<{id:string;designator:string}>>(project.sessionId,`
     const parts = await eda.sch_PrimitiveComponent.getAll('part');
@@ -432,14 +433,12 @@ function canonicalNets(value: unknown): string {
   return JSON.stringify(nets.sort((left, right) => String(left.name).localeCompare(String(right.name))));
 }
 
-const EXPECTED_STEPS = [
+function expectedSteps(flow:FlowState) {
+  return [
   'eda_project',
   'eda_search',
   'eda_check_footprint',
-  'eda_place',
-  'eda_place',
-  'eda_place',
-  'eda_place',
+  ...rolesFor(flow.spec).map(()=>'eda_place'),
   'eda_wiring',
   'eda_review',
   'eda_pcb_sync',
@@ -449,7 +448,8 @@ const EXPECTED_STEPS = [
   'eda_review',
   'eda_fab',
   'local_verify',
-] as const;
+  ];
+}
 
 /**
  * Re-open one completed round from durable state. Transcript text is used only
@@ -483,7 +483,7 @@ export async function verifyReferenceRound(opts: {
       `模型配置变化：会话 ${flow.modelId}，当前 ${opts.modelId}`,
     );
   }
-  if (flow.version !== 10 || flow.nextSeq !== 16) {
+  if (flow.version !== 6+rolesFor(flow.spec).length || flow.nextSeq !== expectedSteps(flow).length) {
     return roundFault(
       'WORKFLOW_STATE_INVALID',
       `终态版本异常：version=${flow.version} nextSeq=${flow.nextSeq}`,
@@ -495,9 +495,9 @@ export async function verifyReferenceRound(opts: {
     catch { return roundFault('WORKFLOW_STATE_INVALID','Invalid requirement evidence'); }
   }
   if (opts.modelId === AUTO_ID) {
-    try { approved.lockedParts = replaySelection(dir); }
+    try { approved.lockedParts = replaySelection(dir,approved.indicator?.value); }
     catch { return roundFault('WORKFLOW_STATE_INVALID', 'Invalid selection evidence'); }
-    if (ROLES.some(role => flow.placed[role]?.lcsc !== approved.lockedParts[role])) {
+    if (rolesFor(approved).some(role => flow.placed[role]?.lcsc !== approved.lockedParts[role])) {
       return roundFault('WORKFLOW_STATE_INVALID', 'Selection mismatch');
     }
   }
@@ -528,11 +528,11 @@ export async function verifyReferenceRound(opts: {
     return roundFault('WORKFLOW_STATE_INVALID', '会话 intent.nets 与工作流快照不一致');
   }
 
-  const placements = ROLES.map((role) => flow.placed[role]).filter(
+  const placements = rolesFor(approved).map((role) => flow.placed[role]).filter(
     (placement): placement is Placement => Boolean(placement),
   );
-  if (placements.length !== ROLES.length) {
-    return roundFault('WORKFLOW_STATE_INVALID', 'DONE 快照缺少四件放置证据');
+  if (placements.length !== rolesFor(approved).length) {
+    return roundFault('WORKFLOW_STATE_INVALID', 'DONE 快照缺少完整放置证据');
   }
   for (const placement of placements) {
     const saved = eda.placed?.[placement.componentId];
@@ -566,13 +566,14 @@ export async function verifyReferenceRound(opts: {
   if (resolve(start.dir) !== dir) {
     return roundFault('WORKFLOW_STATE_INVALID', '运行记录目录与核验目录不一致');
   }
-  if (!end.ok || end.steps !== EXPECTED_STEPS.length) {
-    return roundFault('WORKFLOW_STATE_INVALID', '运行记录不是成功的 16 步终态');
+  const expected = expectedSteps(flow);
+  if (!end.ok || end.steps !== expected.length) {
+    return roundFault('WORKFLOW_STATE_INVALID', '运行记录不是预期的成功终态');
   }
 
   const steps = loaded.events.filter((event) => event.ev === 'step');
-  if (steps.length !== EXPECTED_STEPS.length ||
-    steps.some((step, index) => step.tool !== EXPECTED_STEPS[index] || !step.ok || step.i !== index)) {
+  if (steps.length !== expected.length ||
+    steps.some((step, index) => step.tool !== expected[index] || !step.ok || step.i !== index)) {
     return roundFault('WORKFLOW_STATE_INVALID', '运行记录的动作顺序、序号或结果不符合参考流程');
   }
 
@@ -697,7 +698,7 @@ export async function runTypecReference(opts: ReferenceOptions): Promise<RunResu
     result = await runWorkflow(
       initial.value,
       { ...workflowDependencies(session, registry, normalized.provider, transcript, verify),
-        select: normalized.modelId === AUTO_ID ? id => discover(id, normalized.dir) : undefined },
+        select: normalized.modelId === AUTO_ID ? id => discover(id, normalized.dir,initial.value.spec.indicator?.value) : undefined },
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

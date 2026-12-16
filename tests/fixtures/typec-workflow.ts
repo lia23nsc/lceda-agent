@@ -52,7 +52,7 @@ const placementData = {
       { number: '2', name: '2' },
     ],
   },
-} satisfies Record<Role, Record<string, unknown>>;
+} satisfies Partial<Record<Role, Record<string, unknown>>>;
 
 export const fixtureNets = [
   { name: 'VBUS_5V', pins: ['J1.A9', 'J1.B9', 'P1.1'] },

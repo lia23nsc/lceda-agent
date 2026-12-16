@@ -38,7 +38,7 @@ declare function currentFab(steps: readonly ProgressStep[]): FabBundle | null
 ## 3　需求和实物
 
 ```ts
-type Role = 'usb' | 'cc1' | 'cc2' | 'output'
+type Role = 'usb' | 'cc1' | 'cc2' | 'output' | 'limit' | 'led'
 type Source = 'user' | 'rule' | 'assumption' | 'unknown'
 type Fact<T> = { value: T, source: Exclude<Source, 'unknown'> } |
                { value: null, source: 'unknown' }
@@ -50,6 +50,7 @@ type SpecV1 = {
   dataTransfer: Fact<boolean>
   powerDelivery: Fact<boolean>
   output: Fact<'header_2p'>
+  indicator?: { value: true, source: 'user' }
   lockedParts: Partial<Record<Role, string>>
   preferences: ('compact' | 'hand_soldering')[]
 }
@@ -64,6 +65,8 @@ type Placement = {
 type Project = { projectId: string, sessionId: string, schematicUuid: string, pageUuid: string }
 type VerifiedFile = FabFileRef & { sha256: string }
 ```
+
+P7 仅当原文明确要求电源指示灯且草案提交 `indicator: true` 时增加 `limit` 和 `led`。无灯任务省略该字段，拒绝额外角色。颜色与限流规格由配方确定，模型不得锁定料号。
 
 额定电压用 mV，设计电流用 mA，均为正安全整数。原理图坐标沿用编辑器单位，板框尺寸和布局间距用 mil。`lockedParts` 的值必须是精确大写 C 码，执行程序依据明确的用户锁定或已选参考任务填写，不能由模型擅自添加或替换。需求来源由宿主核定，模型只提交草案。`null` 与数字 0、布尔 `false` 含义不同。
 
@@ -128,7 +131,7 @@ type Check<T> = { ok: true, value: T } | { ok: false, error: Fault }
 
 - `schema` 是快照格式，`spec.version` 是需求格式，`version` 是当前运行的设计版本。均与旧的 `SessionState.revisions` 分开。`taskId` 每轮新建，`modelId` 是模型配置标识，规则模式的标识留给 M3。
 - `nextSeq` 从 0 开始。`begin` 将当时的 `nextSeq` 写入 `pending.seq`，再递增一次。设计写操作先更新版本，再写 `pending.version`。`Receipt` 的序号与版本由调度器从发出调用时冻结的登记项复制，不从模型或工具正文读取。
-- `evidence` 只保存已完成阶段的确认标记。`PLACE` 放完四件才盖章。先前版本的上游确认仅在依赖未被修改时保留，失效规则见[迁移表](WORKFLOW.md#invalidate)。交付要求 `FAB` 和 `VERIFY` 均对应当前版本。
+- `evidence` 只保存已完成阶段的确认标记。`PLACE` 放完当前规格要求的全部器件才盖章。先前版本的上游确认仅在依赖未被修改时保留，失效规则见[迁移表](WORKFLOW.md#invalidate)。交付要求 `FAB` 和 `VERIFY` 均对应当前版本。
 - `PROJECT` 成功时，从 `session.state.design.eda` 取 `Project` 并与工具回执交叉核对。其他工具不接受返回值自行替换工程身份。`pcbUuid` 来自 `SYNC`。`bundle` 保存当前导出元数据，`files` 只在本地复核后存在。原始路径只保留在本机。
 - 快照放在 `session.state.design.workflow`，与 `design.eda` 并列，更新时保留所有原有字段。旧会话没有该键时视作无工作流，未知版本或畸形数据报告 `WORKFLOW_STATE_INVALID`，不自动覆盖。`design.eda.lastRun` 和 transcript 摘要只作说明。
 

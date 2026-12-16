@@ -1,7 +1,7 @@
 import { AUTO_ID } from './typec-selection.ts';
 import type { PinNet } from '../../lceda/schematic-netlist.ts';
 import {
-  ROLES,
+  rolesFor,
   begin,
   validateFlow,
   type Action,
@@ -15,6 +15,8 @@ const PARTS: Record<Role, { designator: string; x: number; y: number }> = {
   usb: { designator: 'J1', x: 620, y: 500 },
   cc1: { designator: 'R1', x: 320, y: 650 },
   cc2: { designator: 'R2', x: 320, y: 300 },
+  limit: { designator:'R3', x:950, y:650 },
+  led: { designator:'D1', x:950, y:300 },
   output: { designator: 'P1', x: 100, y: 500 },
 };
 
@@ -117,12 +119,25 @@ export function expectedNets(state: FlowState): Check<PinNet[]> {
   }
   const ref = (placement: NonNullable<FlowState['placed'][Role]>, number: string): string =>
     `${placement.designator}.${number}`;
+  const supply: string[] = [], ground: string[] = [], branch: PinNet[] = [];
+  if (state.spec.indicator?.value) {
+    const {limit,led} = state.placed;
+    const anode = led && uniqueBy(led.pins,'+');
+    const cathode = led && uniqueBy(led.pins,'-');
+    if (!limit || !led || !anode || !cathode ||
+        !exact(led.pins.map(p=>p.number).sort(),['1','2']) ||
+        !exact(limit.pins.map(p=>p.number).sort(),['1','2']))
+      return failure('WORKFLOW_EVIDENCE_MISSING','Missing LED polarity or series resistor');
+    supply.push(ref(limit,'1'));
+    ground.push(ref(led,cathode));
+    branch.push({name:'LED_A',pins:[ref(limit,'2'),ref(led,anode)].sort()});
+  }
   return {
     ok: true,
     value: [
       {
         name: 'VBUS_5V',
-        pins: [...vbusPins.map((pin) => ref(usbC, pin)), ref(outputC, '1')].sort(),
+        pins: [...vbusPins.map((pin) => ref(usbC, pin)), ref(outputC, '1'), ...supply].sort(),
       },
       {
         name: 'GND',
@@ -130,11 +145,12 @@ export function expectedNets(state: FlowState): Check<PinNet[]> {
           ...gndPins.map((pin) => ref(usbC, pin)),
           ref(outputC, '2'),
           ref(cc1C, '2'),
-          ref(cc2C, '2'),
+          ref(cc2C, '2'), ...ground,
         ].sort(),
       },
       { name: 'CC1', pins: [ref(usbC, usbCc1), ref(cc1C, '1')].sort() },
       { name: 'CC2', pins: [ref(usbC, usbCc2), ref(cc2C, '1')].sort() },
+      ...branch,
     ],
   };
 }
@@ -145,7 +161,7 @@ function validateProposal(value: unknown, expected: PinNet[]): Check<PinNet[]> {
     return failure('INVALID_INPUT', 'WIRE 提案只能包含 nets');
   }
   if (!Array.isArray(proposal.nets) || proposal.nets.length !== expected.length) {
-    return failure('INVALID_INPUT', 'nets 必须恰好包含四个网络');
+    return failure('INVALID_INPUT', 'nets 数量与配方不一致');
   }
   const names = new Set<string>();
   const endpoints = new Set<string>();
@@ -205,13 +221,17 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
   const parts = current.spec.lockedParts;
   const codes = [parts.usb, parts.cc1, parts.output];
   if (current.modelId === AUTO_ID) {
+    if (current.spec.indicator?.value) {
+      approved.indicator={value:true,source:'user'};
+      codes.push(parts.limit,parts.led);
+    }
     if (current.spec.voltageMv.source === 'user') {
       for (const key of ['voltageMv','dataTransfer','powerDelivery','output'] as const)
         approved[key].source = 'user';
       approved.preferences = current.spec.preferences;
     }
     if (current.stage === 'PROJECT') approved.lockedParts = {};
-    else if (codes.every(Boolean) && parts.cc1 === parts.cc2 && new Set(codes).size === 3) approved.lockedParts = parts;
+    else if (codes.every(Boolean) && parts.cc1 === parts.cc2 && new Set(codes).size === codes.length) approved.lockedParts = parts;
     else return failure('WORKFLOW_ACTION_DENIED', 'Missing selection');
   }
   if (!exact(current.spec, approved)) {
@@ -223,8 +243,8 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
 
   let action: Action;
   if (current.stage === 'PLACE') {
-    const role = ROLES.find((candidate) => !current.placed[candidate]);
-    if (!role) return failure('WORKFLOW_ACTION_DENIED', '四个角色均已放置');
+    const role = rolesFor(current.spec).find((candidate) => !current.placed[candidate]);
+    if (!role) return failure('WORKFLOW_ACTION_DENIED', '全部角色均已放置');
     const part = PARTS[role];
     action = {
       stage: 'PLACE',

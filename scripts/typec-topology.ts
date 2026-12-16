@@ -1,6 +1,23 @@
 import type { PinNet } from '../src/lceda/schematic-netlist.ts';
 
 export type Placement = { designator: string; componentId: string; deviceName: string; lcsc: string; pins: Array<{ number: string; name: string }> };
+export function checkIndicator(nets: PinNet[], placements: Placement[]) {
+  const led = placements.find(p=>p.designator==='D1');
+  const limit = placements.find(p=>p.designator==='R3');
+  const positive = led?.pins.find(p=>p.name==='+');
+  const negative = led?.pins.find(p=>p.name==='-');
+  if (placements.length!==6 || nets.length!==5 || !limit || !positive || !negative ||
+      positive.number===negative.number) throw Error('Missing indicator evidence');
+  const branch = nets.find(n=>n.name==='LED_A');
+  const supply = nets.find(n=>n.name==='VBUS_5V');
+  const ground = nets.find(n=>n.name==='GND');
+  const endpoints = nets.flatMap(n=>n.pins);
+  if (branch?.pins.length!==2 || !branch.pins.includes('D1.'+positive.number) ||
+      !branch.pins.includes('R3.2') || !ground?.pins.includes('D1.'+negative.number) ||
+      !supply?.pins.includes('R3.1') || new Set(endpoints).size!==16 || endpoints.length!==16)
+    throw Error('Incorrect LED polarity or series connection');
+}
+
 export function typecGraph(nets: PinNet[], placements: Placement[], selectedOutput?: string): string {
   const connectors = placements.filter(part =>
     ['CC1', 'CC2'].every(role => part.pins.some(pin => pin.name.toUpperCase() === role)),

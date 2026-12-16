@@ -31,7 +31,7 @@ const sampleSpec = {
   preferences: [],
 };
 
-const placements = (): Record<Role, Placement> => ({
+const placements = (): Partial<Record<Role, Placement>> => ({
   usb: {
     role: 'usb', lcsc: 'C456012', deviceName: 'USB-C', componentId: 'usb-id', designator: 'J1',
     pins: [{ number: 'A9', name: 'VBUS' }, { number: 'A12', name: 'GND' },

@@ -5,7 +5,11 @@ import { currentFab } from './delivery.ts';
 import { routingState } from './workflow-checks.ts';
 
 export const ROLES = ['usb', 'cc1', 'cc2', 'output'] as const;
-export type Role = typeof ROLES[number];
+const INDICATOR_ROLES = [...ROLES,'limit','led'] as const;
+export type Role = typeof INDICATOR_ROLES[number];
+export function rolesFor(spec: SpecV1): readonly Role[] {
+  return spec.indicator?.value ? INDICATOR_ROLES : ROLES;
+}
 
 export const STAGES = [
   'PROJECT',
@@ -36,6 +40,7 @@ export type SpecV1 = {
   task: 'usb_c_power_sink';
   voltageMv: Fact<number>;
   currentMa: Fact<number>;
+  indicator?: {value:true;source:"user"};
   dataTransfer: Fact<boolean>;
   powerDelivery: Fact<boolean>;
   output: Fact<'header_2p'>;
@@ -142,7 +147,7 @@ function positiveSafe(value: unknown): value is number {
 }
 
 function validRole(value: unknown): value is Role {
-  return typeof value === 'string' && (ROLES as readonly string[]).includes(value);
+  return typeof value === 'string' && (INDICATOR_ROLES as readonly string[]).includes(value);
 }
 
 function validActiveStage(value: unknown): value is ActiveStage {
@@ -192,10 +197,13 @@ export function validateSpec(value: unknown): Check<SpecV1> {
     if (issue) return fault('INVALID_INPUT', issue);
   }
 
+  const indicator = record(spec.indicator);
+  if (spec.indicator !== undefined && (indicator?.value !== true || indicator.source !== 'user' ||
+      Object.keys(indicator).length !== 2)) return fault('INVALID_INPUT','Invalid indicator request');
   const locked = record(spec.lockedParts);
   if (!locked) return fault('INVALID_INPUT', 'spec.lockedParts 必须是对象');
   for (const [role, part] of Object.entries(locked)) {
-    if (!validRole(role)) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
+    if (!validRole(role) || (!indicator && (role === "led" || role === "limit"))) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
     if (part !== undefined && (typeof part !== 'string' || !/^C\d+$/.test(part))) {
       return fault('INVALID_INPUT', `spec.lockedParts.${role} 必须是精确大写 C 码`);
     }
@@ -330,7 +338,7 @@ export function validateFlow(value: unknown): Check<FlowState> {
   const placed = record(state.placed);
   if (!placed) return fault('WORKFLOW_STATE_INVALID', 'workflow.placed 必须是对象');
   for (const [role, placement] of Object.entries(placed)) {
-    if (placement !== undefined && (!validRole(role) || !validatePlacement(placement, role))) {
+    if (placement !== undefined && (!validRole(role) || !rolesFor(spec.value).includes(role) || !validatePlacement(placement, role))) {
       return fault('WORKFLOW_STATE_INVALID', `workflow.placed.${role} 非法`);
     }
   }
@@ -477,7 +485,7 @@ function preconditionError(state: FlowState): Fault | null {
     return { code: 'WORKFLOW_EVIDENCE_MISSING', message: 'PCB 同步后的阶段必须绑定 PCB UUID' };
   }
   if (['WIRE', 'SCH_REVIEW', 'SYNC', 'OUTLINE', 'LAYOUT', 'ROUTE', 'PCB_REVIEW', 'FAB', 'VERIFY']
-    .includes(state.stage) && ROLES.some((role) => !state.placed[role])) {
+    .includes(state.stage) && rolesFor(state.spec).some((role) => !state.placed[role])) {
     return { code: 'WORKFLOW_EVIDENCE_MISSING', message: '连线之前必须先确认四个器件实例' };
   }
   if (['SCH_REVIEW', 'SYNC', 'OUTLINE', 'LAYOUT', 'ROUTE', 'PCB_REVIEW', 'FAB', 'VERIFY']
@@ -540,7 +548,7 @@ export function begin(state: FlowState, action: Action): Check<FlowState> {
 
   if (action.stage === 'PLACE') {
     if (!action.role) return fault('WORKFLOW_ACTION_DENIED', 'PLACE 必须指定角色');
-    const expectedRole = ROLES.find((role) => !current.placed[role]);
+    const expectedRole = rolesFor(current.spec).find((role) => !current.placed[role]);
     if (!expectedRole || action.role !== expectedRole) {
       return fault('WORKFLOW_ACTION_DENIED', `下一个 PLACE 角色必须是 ${expectedRole ?? '无'}`);
     }
@@ -613,7 +621,7 @@ function requiredNets(value: unknown): PinNet[] | null {
   return nets.every((net): net is PinNet => net !== null) ? nets : null;
 }
 
-function reviewedSuccessfully(data: Record<string, unknown>, scope: 'sch' | 'pcb'): boolean {
+function reviewedSuccessfully(data: Record<string, unknown>, scope: 'sch' | 'pcb', count:number): boolean {
   if (data.scope !== scope ||
     (data.verdict !== 'pass' && data.verdict !== 'warn') ||
     !emptyArray(data.mustFix) ||
@@ -621,7 +629,7 @@ function reviewedSuccessfully(data: Record<string, unknown>, scope: 'sch' | 'pcb
   if (scope === 'sch') {
     const schematic = record(data.schematic);
     const erc = record(schematic?.erc);
-    return schematic?.components === 4 &&
+    return schematic?.components === count &&
       erc?.errors === 0 &&
       emptyArray(schematic?.singlePinNets);
   }
@@ -674,6 +682,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
     };
   }
 
+  const roles = rolesFor(current.spec);
   const data = record(receipt.result.data);
   if (!data) return evidenceMissing('成功回执缺少 data 对象');
 
@@ -690,8 +699,8 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
       return finish(current, pending, 'SEARCH', 'PROJECT', { project: structuredClone(receipt.project) });
     }
     case 'SEARCH': {
-      const expected = [...new Set(ROLES.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
-      if (expected.length !== 3 || !Array.isArray(data.devices)) {
+      const expected = [...new Set(roles.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
+      if (expected.length !== roles.length - 1 || !Array.isArray(data.devices)) {
         return evidenceMissing('SEARCH 未返回官方 devices 数组');
       }
       const found = new Set(data.devices.map((device) => record(device)?.lcsc).filter(nonEmpty));
@@ -701,10 +710,10 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
       return finish(current, pending, 'FOOTPRINT');
     }
     case 'FOOTPRINT': {
-      const expected = [...new Set(ROLES.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
-      if (data.checked !== 3 || !Array.isArray(data.usable) ||
+      const expected = [...new Set(roles.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
+      if (data.checked !== roles.length - 1 || !Array.isArray(data.usable) ||
         !emptyArray(data.blocked) || !emptyArray(data.errors)) {
-        return evidenceMissing('FOOTPRINT 必须检查 3 个料号且 blocked/errors 为空');
+        return evidenceMissing('FOOTPRINT 必须检查全部料号且 blocked/errors 为空');
       }
       const usable = [...new Set(data.usable.filter(nonEmpty))];
       if (usable.length !== expected.length || !expected.every((part) => usable.includes(part))) {
@@ -724,7 +733,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
       if (new Set(pinNumbers).size !== pinNumbers.length || !pinNumbers.every(nonEmpty)) {
         return evidenceMissing(`PLACE ${role} 的引脚号必须非空且不重复`);
       }
-      const other = ROLES.filter((candidate) => candidate !== role)
+      const other = roles.filter((candidate) => candidate !== role)
         .map((candidate) => current.placed[candidate])
         .filter((placement): placement is Placement => Boolean(placement));
       if (other.some((placement) =>
@@ -743,7 +752,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
           pins: structuredClone(data.pins),
         } as Placement,
       };
-      const allPlaced = ROLES.every((candidate) => placed[candidate]);
+      const allPlaced = roles.every((candidate) => placed[candidate]);
       return finish(current, pending, allPlaced ? 'WIRE' : 'PLACE', allPlaced ? 'PLACE' : null, {
         placed,
       });
@@ -760,7 +769,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
       return finish(current, pending, 'SCH_REVIEW', 'WIRE', { nets: inputNets });
     }
     case 'SCH_REVIEW': {
-      if (pending.action.input.scope !== 'sch' || !reviewedSuccessfully(data, 'sch')) {
+      if (pending.action.input.scope !== 'sch' || !reviewedSuccessfully(data, 'sch',roles.length)) {
         return evidenceMissing('SCH_REVIEW 未通过官方原理图审查条件');
       }
       return finish(current, pending, 'SYNC');
@@ -770,9 +779,9 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
       const actual = Array.isArray(data.designators)
         ? new Set(data.designators.filter(nonEmpty))
         : new Set<string>();
-      if (data.netSource !== 'official' || !nonEmpty(data.pcbUuid) || data.after !== 4 ||
+      if (data.netSource !== 'official' || !nonEmpty(data.pcbUuid) || data.after !== roles.length ||
         actual.size !== expected.size || [...expected].some((designator) => !actual.has(designator))) {
-        return evidenceMissing('SYNC 必须来自官方网表、绑定 PCB UUID 并包含四个实际位号');
+        return evidenceMissing('SYNC 必须来自官方网表、绑定 PCB UUID 并包含全部实际位号');
       }
       return finish(current, pending, 'OUTLINE', 'SYNC', { pcbUuid: data.pcbUuid });
     }
@@ -793,10 +802,10 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
         return typeof row?.x === 'number' && Number.isFinite(row.x) &&
           typeof row.y === 'number' && Number.isFinite(row.y);
       }) ?? false;
-      if (data.engine !== 'cluster' || data.components !== 4 ||
+      if (data.engine !== 'cluster' || data.components !== roles.length ||
         actual.size !== expected.size || [...expected].some((designator) => !actual.has(designator)) ||
         !coordinatesValid) {
-        return evidenceMissing('LAYOUT 必须由 cluster 引擎返回四个实际位号及有限坐标');
+        return evidenceMissing('LAYOUT 必须由 cluster 引擎返回全部实际位号及有限坐标');
       }
       return finish(current, pending, 'ROUTE');
     }
@@ -807,7 +816,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
       return finish(current, pending, 'PCB_REVIEW');
     }
     case 'PCB_REVIEW': {
-      if (pending.action.input.scope !== 'pcb' || !reviewedSuccessfully(data, 'pcb')) {
+      if (pending.action.input.scope !== 'pcb' || !reviewedSuccessfully(data, 'pcb',roles.length)) {
         return evidenceMissing('PCB_REVIEW 未通过官方 DRC 与板框条件');
       }
       return finish(current, pending, 'FAB');
@@ -815,7 +824,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
     case 'FAB': {
       const bundle = currentFab([{ tool: 'eda_fab', ok: true, data }]);
       const content = record(data.pcbContent);
-      if (!bundle || content?.components !== 4 || content.hasOutline !== true) {
+      if (!bundle || content?.components !== roles.length || content.hasOutline !== true) {
         return evidenceMissing('FAB 缺少当前三类文件元数据或 PCB 内容事实');
       }
       return finish(current, pending, 'VERIFY', 'FAB', { bundle });

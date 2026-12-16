@@ -24,7 +24,8 @@ for (const profile of profiles) {
   const before = await active();
   const folder = resolve(root,profile.name);
   const started = Date.now();
-  const run = spawnSync(process.execPath,[fileURLToPath(new URL('./e2e-typec-agent.ts',import.meta.url)),folder,'--natural'],
+  const run = spawnSync(process.execPath,[fileURLToPath(new URL('./e2e-typec-agent.ts',import.meta.url)),folder,'--natural',
+    ...(process.argv.includes('--indicator') ? ['--indicator'] : [])],
     {env:{...process.env,...profile.env,WISH_TOOL_MODE:'native'},stdio:'inherit',windowsHide:true});
   const after = await active();
   if (after.some((id:string)=>!before.includes(id))) throw Error('New EDA window still active, stopping');

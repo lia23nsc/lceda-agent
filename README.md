@@ -9,6 +9,22 @@
 
 ---
 
+## Type-C 5V 取电板与可选电源指示灯
+
+使用 Node.js 22.18+ 或 24、已登录的嘉立创 EDA 专业版桌面客户端和已配置的模型服务。以下命令会真实请求模型、创建新工程并导出制造文件。每次使用新目录。
+
+```powershell
+node src/cli.ts agent typec-reference projects/typec-led --auto-parts --require-fab --goal "设计一块 USB-C 5V 取电板，增加一个电源指示灯，2P 排针输出，无需数据和 PD。"
+```
+
+预期完成 18 步，含 6 个器件、5 条网络。默认红色 0603 LED 与 1 kΩ 电阻串联，按标称 2 V 压降估算电流 3 mA。LED 极性来自库符号，输出仍为 1 脚 VBUS、2 脚 GND。删除“增加一个电源指示灯，”后仍走 4 器件、4 网、16 步流程。仅覆盖上述受限需求，未验证额定负载与实物亮度。
+
+离线检查可运行 `node --test tests/typec-indicator.test.ts`。双端点真实验收使用云端 qwen-flash 和本机 Ollama qwen2.5:7b，各建一个工程，按轮关闭验收窗口。结果写入指定目录中的独立批次。
+
+```powershell
+node scripts/e2e-typec-providers.ts ../typec-acceptance/p7 --indicator
+```
+
 ## 当前状态
 
 | 层 | 状态 |
