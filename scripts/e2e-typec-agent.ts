@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { resumePlacement } from '../src/agents/typec-reference.ts';
 import { AUTO_ID, replaySelection } from '../src/design/recipes/typec-selection.ts';
 /** Repeat the same real-model task against three newly created EDA projects. */
 import { randomUUID } from 'node:crypto';
@@ -23,7 +26,9 @@ const standardGoal = '设计一块 USB Type-C 5V 取电板，用 2P 接口引出
   '5.1kΩ 电阻可先查 C269716，核查料号的阻值。输出可用 2.54mm 单排 2 针排针，可先查 C124375 或 C2905434，并核对编辑器中的引脚和封装。地线与其他网络一并布通，本测试工程无需铺铜。' +
   '完成原理图、PCB、官方 DRC，并导出 Gerber、BOM 和贴片坐标。';
 const natural = process.argv.includes('--natural');
-const auto = natural || process.argv.includes('--auto-parts');
+const interrupt = process.argv.includes('--interrupt-placement');
+if (interrupt && natural) throw Error('Run recovery separately');
+const auto = interrupt || natural || process.argv.includes('--auto-parts');
 if (auto && process.argv.includes('--reference-parts')) throw new Error('Conflicting selection modes');
 const reference = auto || process.argv.includes('--reference-parts');
 const goal = auto ? 'USB-C 5V, dual 5.1k pull-down, 2-pin header' : reference ? '设计 USB Type-C 5V 取电板，VBUS 与 GND 引到 2P 排针，CC1 和 CC2 各自经过 5.1kΩ 电阻下拉。无需数据、PD 或铺铜。' +
@@ -56,8 +61,8 @@ async function closeVerifiedWindow(dir: string, projectId: string) {
 
 async function runReferenceBatch(): Promise<void> {
   if (natural && process.argv.includes('--deterministic')) throw Error('Natural mode requires model extraction');
-  if (natural && resumeRoot) throw Error('Natural acceptance requires fresh projects');
-  const directories = (natural ? [1] : [1,2,3]).map((n) => resolve(root, String(n)));
+  if ((natural || interrupt) && resumeRoot) throw Error('Natural acceptance requires fresh projects');
+  const directories = ((natural || interrupt) ? [1] : [1,2,3]).map((n) => resolve(root, String(n)));
   if (resumeRoot) {
     let gap = false;
     for (const directory of directories) {
@@ -86,7 +91,13 @@ async function runReferenceBatch(): Promise<void> {
       console.log(`第 ${n} 次已复核通过`, evidence.transcriptPath);
     } else {
       try {
-        const result = await runTypecReference({
+        if (interrupt) {
+          const child = spawnSync(process.execPath,[fileURLToPath(new URL('./interrupt-placement.ts',import.meta.url)),directory],
+            {stdio:'inherit',windowsHide:true});
+          if (child.status !== 75) throw Error('Missing injected interruption');
+          console.log('PLACE receipt persisted, child exited 75',directory);
+        }
+        const result = interrupt ? await resumePlacement(directory) : await runTypecReference({
           dir: directory,
           goal: natural ? '设计一块 USB-C 5V 取电板，2P 排针输出，无需数据和 PD。' : undefined,
           provider: model?.provider ?? null,

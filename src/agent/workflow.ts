@@ -95,6 +95,7 @@ export async function runWorkflow(
 
   const steps: Step[] = [];
   let proposalRequests = 0;
+  const completedCalls = Math.min(current.nextSeq,15);
   let calls = 0;
 
   while (current.stage !== 'DONE') {
@@ -265,13 +266,13 @@ export async function runWorkflow(
   if (proposalRequests > 1) {
     return failure('WORKFLOW_ACTION_DENIED: 正常轨迹只能请求一次连线提案', 'WIRE', steps);
   }
-  if (calls !== 15) {
+  if (completedCalls + calls !== 15) {
     return failure(`WORKFLOW_EVIDENCE_MISSING: 预期 15 次工具调用，实际 ${calls}`, 'DONE', steps);
   }
   return {
     ok: true,
     steps,
-    summary: `Type-C 参考工作流完成：${calls} 次工具调用、${steps.length} 个步骤、版本 ${current.version}`,
+    summary: `Type-C 参考工作流完成：${completedCalls + calls} 次工具调用、${current.nextSeq} 个步骤、版本 ${current.version}`,
   };
 }
 

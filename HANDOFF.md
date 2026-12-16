@@ -1,5 +1,10 @@
 # 交接文件（HANDOFF）
 
+## 2026-12-16 P5 放置后真实恢复
+
+- 执行 `node scripts/e2e-typec-agent.ts ../typec-acceptance/p5 --interrupt-placement`。批次 b82a4c49-582 因默认列表包含 sheet 停止，改为只读 part 后 6b75e84c-09e 通过。子进程在第 4 件放置回执落盘后退出 75，父进程核对图元 ID、位号、选型、原日志和工程 UUID，结算并继续至 DONE。16 步中放置 4 次、连线和制造各 1 次。两个窗口已关闭。
+- 手动入口 `node src/cli.ts agent resume-placement <目录>` 只接收自动选型、仍有原窗口和成功 PLACE 回执的中断任务。不要先单独 reconcile。缺回执、已结算或其他阶段不自动续写。恢复的放置耗时未知，转录以 0 和 note 标注。真实验收后补充了快照一致性保护和汇总计数，离线 531 通过、1 跳过，历史类型诊断 283 条无新增。
+
 ## 2026-12-16 P4 / P5 离线验证通过，受限 Type-C 一轮真实工程验收通过
 
 - P4 入口为 `node src/cli.ts agent typec-reference <新目录> --auto-parts --require-fab --goal "设计一块 USB-C 5V 取电板，2P 排针输出，无需数据和 PD。"`。仅接受可完整核对的受限中文表述，电流保持未知，不承诺额定负载。显式料号、其他电路及工艺约束拒绝，缺参返回 CONFIRM_REQUIRED。偏好仅记录，未改变 P3 排序。需求草案无工具，最多一次纠正，共两次 HTTP。模型与计量在 requirements.json，执行工作流仍使用 P3 规则标识。

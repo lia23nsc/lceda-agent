@@ -23,7 +23,7 @@ import { wishToSpec } from './agents/wisher.ts';
 import { acceptanceModelId, resolveProvider } from './agents/key-source.ts';
 import { AUTO_ID } from './design/recipes/typec-selection.ts';
 import { reconcile } from './agent/reconcile.ts';
-import { RULE_ID, runTypecReference, ReferenceSetupError } from './agents/typec-reference.ts';
+import { resumePlacement, RULE_ID, runTypecReference, ReferenceSetupError } from './agents/typec-reference.ts';
 import { planParts } from './agents/architect.ts';
 import { planWiring, type PlacedPart } from './agents/wirer.ts';
 import { tryTopology } from './agents/topologies.ts';
@@ -66,6 +66,7 @@ function usage(): void {
   wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
   wish agent typec-reference <新目录> (--reference-parts | --auto-parts) --require-fab [--deterministic] [--goal "需求"] [--max-steps 24]
                                                                         固定 USB-C 参考流程
+  wish agent resume-placement <dir>  复核自动选型的放置回执并继续执行
   wish agent reconcile <dir>  核对并结算一次已保存的成功回执
   wish transcripts <dir>       查看 agent 运行历史
   wish report <dir> [--data-only] [--fab-dir <路径>]     生成静态审阅台报告
@@ -1126,6 +1127,13 @@ async function main(): Promise<void> {
       break;
     }
     case 'agent': {
+      if (rest[0]==='resume-placement') {
+        if (rest.length!==2) throw Error('用法: wish agent resume-placement <目录>');
+        const result = await resumePlacement(rest[1]!);
+        console.log(result.summary);
+        if (!result.ok) process.exitCode=1;
+        break;
+      }
       if (rest[0]==='reconcile') {
         if (rest.length!==2) throw Error('用法: wish agent reconcile <目录>');
         const flow=await reconcile(resolve(rest[1]!));

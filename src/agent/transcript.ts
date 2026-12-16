@@ -15,7 +15,7 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 export type RunStartEvent = {
   ev: 'run.start';
@@ -69,6 +69,23 @@ export class TranscriptStore {
     if (!existsSync(tDir)) mkdirSync(tDir, { recursive: true });
     const stamp = id ?? new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
     this.filePath = join(tDir, `${stamp}.jsonl`);
+  }
+
+  static resume(dir:string, goal:string, model:string, prefix:readonly string[]) {
+    const logs = TranscriptStore.list(dir);
+    if (logs.length !== 1) throw Error('Expected one interrupted transcript');
+    const file = logs[0]!.file;
+    const {events,badLines} = TranscriptStore.load(file);
+    const start = events[0];
+    if (badLines || start?.ev !== 'run.start' || start.dir !== dir || start.goal !== goal ||
+        start.model !== model || events.length !== prefix.length + 1 ||
+        prefix.some((tool,i)=>{
+          const event = events[i+1];
+          return event?.ev !== 'step' || !event.ok || event.i !== i || event.tool !== tool;
+        })) throw Error('Interrupted transcript mismatch');
+    const store = new TranscriptStore(dir,basename(file,'.jsonl'));
+    store.stepCount = prefix.length;
+    return store;
   }
 
   get path(): string {

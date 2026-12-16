@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+import { reconcile } from '../agent/reconcile.ts';
+import { invoke } from '../lceda/cli.ts';
+import { settle, type Receipt } from '../agent/workflow-state.ts';
 import { prepareInput, replayInput } from './typec-input.ts';
 import { AUTO_ID, discover, replaySelection } from '../design/recipes/typec-selection.ts';
 /**
@@ -37,6 +41,49 @@ import type {
   ToolResult,
   ToolSpec,
 } from '../agent/types.ts';
+
+// Resume only a journaled PLACE in an isolated automatic-selection project.
+export async function resumePlacement(directory:string) {
+  const dir = resolve(directory);
+  const session = Session.open(dir);
+  const read = readFlow(session.state.design);
+  const receipt = (session.state.design as {receipt?:{receipt:Receipt}})?.receipt?.receipt;
+  if (!read.ok || !read.value?.pending || !receipt || read.value.stage !== 'PLACE' ||
+      read.value.modelId !== AUTO_ID || !read.value.project || read.value.maxSteps < EXPECTED_STEPS.length)
+    throw Error('Expected a pending automatic PLACE');
+  const flow = read.value;
+  const pending = flow.pending!;
+  const seq = pending.seq;
+  const preview = settle(flow,receipt);
+  if (!preview.ok || seq < 3 || seq > 6 || pending.action.role !== ROLES[seq-3] ||
+      Object.keys(preview.value.placed).length !== seq-2 ||
+      !isDeepStrictEqual(flow.spec.lockedParts,replaySelection(dir))) throw Error('Placement evidence mismatch');
+  if (flow.spec.voltageMv.source === 'user' &&
+      !isDeepStrictEqual({...flow.spec,lockedParts:{}},replayInput(dir,flow.taskId))) throw Error('Goal mismatch');
+  const transcript = TranscriptStore.resume(dir,TYPEC_REFERENCE_TASK,AUTO_ID,EXPECTED_STEPS.slice(0,seq));
+  const project = flow.project!;
+  const live = await invoke<Array<{id:string;designator:string}>>(project.sessionId,`
+    const parts = await eda.sch_PrimitiveComponent.getAll('part');
+    return parts.map(c=>({id:c.primitiveId || c.getState_PrimitiveId?.(),
+      designator:c.designator || c.getState_Designator?.()}));
+  `);
+  if (!live.ok || !Array.isArray(live.value)) throw Error('Live placement unavailable');
+  const parts: Array<{id:string;designator:string}> = live.value;
+  const expected = Object.values(preview.value.placed);
+  if (parts.length !== expected.length || expected.some(p =>
+    !parts.some(c=>c.id===p.componentId && c.designator===p.designator))) throw Error('Live placement mismatch '+JSON.stringify({parts,expected:expected.map(p=>[p.componentId,p.designator])}));
+  const next = await reconcile(dir,undefined,flow);
+  if (!isDeepStrictEqual(JSON.parse(JSON.stringify(preview.value)),JSON.parse(JSON.stringify(next))))
+    throw Error('State changed during recovery');
+  const resumed = Session.open(dir);
+  const disk = readFlow(resumed.state.design);
+  if (!disk.ok || !isDeepStrictEqual(disk.value,JSON.parse(JSON.stringify(next)))) throw Error('Stale resume');
+  transcript.step(seq,pending.action.tool,pending.action.input,true,0,receipt.result.ok ? receipt.result.data : null);
+  transcript.note('Recovered PLACE from durable receipt and live component IDs. Original duration unavailable.');
+  const result = await runWorkflow(next,workflowDependencies(resumed,createRegistry(),null,transcript,verifyFabFiles));
+  transcript.end(result.ok,result.summary,result.failedAt);
+  return result;
+}
 
 export const RULE_ID = 'rules:usb-c-power/v1';
 export const TYPEC_REFERENCE_TASK = 'typec-reference/v1';

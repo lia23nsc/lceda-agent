@@ -28,7 +28,7 @@ async function activeProject(id:string) {
 }
 
 // One directed settlement only. No registry, editor writes or implicit continuation.
-export async function reconcile(dir:string, active=activeProject) {
+export async function reconcile(dir:string, active=activeProject, expected?:FlowState) {
   const session = Session.open(dir);
   const original = digest(session.state);
   const read = readFlow(session.state.design);
@@ -36,6 +36,7 @@ export async function reconcile(dir:string, active=activeProject) {
       session.state.projectDir!==resolve(dir) || session.state.locks.some(l=>l.strength==='hard'))
     throw Error('WORKFLOW_RECONCILE_REQUIRED');
   const flow = read.value;
+  if (expected && !isDeepStrictEqual(expected,flow)) throw Error('WORKFLOW_STATE_CHANGED');
   const design = session.state.design as {receipt?:{receipt:Receipt;checksum:string};eda?:FlowState['project']};
   const journal = design.receipt;
   if (!journal?.receipt?.result.ok || flow.nextSeq>flow.maxSteps || flow.pending!.version!==flow.version ||
