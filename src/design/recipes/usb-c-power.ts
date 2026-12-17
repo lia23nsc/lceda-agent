@@ -1,4 +1,4 @@
-import { AUTO_ID } from './typec-selection.ts';
+import { AUTO_ID, validLdoPins } from './typec-selection.ts';
 import type { PinNet } from '../../lceda/schematic-netlist.ts';
 import {
   rolesFor,
@@ -16,6 +16,8 @@ const PARTS: Record<Role, { designator: string; x: number; y: number }> = {
   cc1: { designator: 'R1', x: 320, y: 650 },
   cc2: { designator: 'R2', x: 320, y: 300 },
   limit: { designator:'R3', x:950, y:650 },
+  ldo: {designator:'U1', x:320, y:1000},
+  outCap: {designator:'C2', x:100, y:850},
   filterCap: { designator:'C1', x:620, y:850 },
   led: { designator:'D1', x:950, y:300 },
   output: { designator: 'P1', x: 100, y: 500 },
@@ -121,7 +123,16 @@ export function expectedNets(state: FlowState): Check<PinNet[]> {
   const ref = (placement: NonNullable<FlowState['placed'][Role]>, number: string): string =>
     `${placement.designator}.${number}`;
   const supply: string[] = [], ground: string[] = [], branch: PinNet[] = [];
-  if (state.spec.filterCap?.value) {
+  if (state.spec.regulatedMv) {
+    const {ldo,outCap}=state.placed;
+    if (!ldo || ldo.designator!=='U1' || !validLdoPins(ldo.pins.map(p=>p.number+'='+p.name)) ||
+        !outCap || outCap.designator!=='C2' || !exact(outCap.pins.map(p=>p.number).sort(),['1','2']))
+      return failure('WORKFLOW_EVIDENCE_MISSING','Invalid regulator pins');
+    supply.push(ref(ldo,'3'));
+    ground.push(ref(ldo,'1'),ref(outCap,'2'));
+    branch.push({name:'3V3',pins:[ref(ldo,'2'),ref(outCap,'1'),ref(outputC,'1')].sort()});
+  } else supply.push(ref(outputC,'1'));
+  if (state.spec.filterCap?.value || state.spec.regulatedMv) {
     const cap = state.placed.filterCap;
     if (!cap || cap.designator!=='C1' || !exact(cap.pins.map(p=>p.number).sort(),['1','2']))
       return failure('WORKFLOW_ACTION_DENIED','Missing filter capacitor pins');
@@ -145,7 +156,7 @@ export function expectedNets(state: FlowState): Check<PinNet[]> {
     value: [
       {
         name: 'VBUS_5V',
-        pins: [...vbusPins.map((pin) => ref(usbC, pin)), ref(outputC, '1'), ...supply].sort(),
+        pins: [...vbusPins.map((pin) => ref(usbC, pin)), ...supply].sort(),
       },
       {
         name: 'GND',
@@ -229,9 +240,15 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
   const parts = current.spec.lockedParts;
   const codes = [parts.usb, parts.cc1, parts.output];
   if (current.modelId === AUTO_ID) {
+    if (current.spec.regulatedMv) {
+      approved.regulatedMv={value:3300,source:'user'};
+      approved.currentMa=current.spec.currentMa;
+      if (parts.filterCap!==parts.outCap) return failure('WORKFLOW_ACTION_DENIED','Capacitor mismatch');
+      codes.push(parts.ldo,parts.filterCap);
+    }
     if (current.spec.filterCap?.value) {
       approved.filterCap={value:true,source:'user'};
-      codes.push(parts.filterCap);
+      if (!current.spec.regulatedMv) codes.push(parts.filterCap);
     }
     if (current.spec.indicator?.value) {
       approved.indicator={value:true,source:'user'};
@@ -280,7 +297,9 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
     action = {
       stage: current.stage,
       tool: TOOL[current.stage],
-      input: current.stage === 'SEARCH' ? { keyword: codes.join(' ') } :
+      // Reserve clearance around the USB shell through-holes on the regulated board.
+      input: current.stage === 'LAYOUT' && current.spec.regulatedMv ? {engine:'cluster',gap:240} :
+        current.stage === 'SEARCH' ? { keyword: codes.join(' ') } :
         current.stage === 'FOOTPRINT' ? { lcscs: codes } : structuredClone(fixed.input),
     };
   }

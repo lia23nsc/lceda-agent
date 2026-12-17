@@ -1,6 +1,36 @@
 import type { PinNet } from '../src/lceda/schematic-netlist.ts';
 
 export type Placement = { designator: string; componentId: string; deviceName: string; lcsc: string; pins: Array<{ number: string; name: string }> };
+// Cluster positions are component anchors in mil, not routed pin lengths.
+export function capacitorDistances(placed: Array<{des:string;x:number;y:number}>) {
+  const point=(name:string)=>{
+    const matches=placed.filter(p=>p.des===name);
+    const p=matches[0];
+    if (matches.length!==1 || !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))
+      throw Error('Missing regulator layout evidence');
+    return p;
+  };
+  const u=point('U1');
+  return ['C1','C2'].map(name=>{
+    const c=point(name);
+    return {name,anchorMm:Number((Math.hypot(u.x-c.x,u.y-c.y)*0.0254).toFixed(2))};
+  });
+}
+
+export function checkRegulator(nets:PinNet[], placements:Placement[], indicator:boolean) {
+  const rail=nets.find(n=>n.name==='3V3');
+  const supply=nets.find(n=>n.name==='VBUS_5V');
+  const ground=nets.find(n=>n.name==='GND');
+  const pins=nets.flatMap(n=>n.pins);
+  if (placements.length!==(indicator?9:7) || nets.length!==(indicator?6:5) ||
+      !['U1','C1','C2'].every(d=>placements.some(p=>p.designator===d)) ||
+      !rail || [...rail.pins].sort().join(',')!=='C2.1,P1.1,U1.2' ||
+      !supply || !['C1.1','U1.3'].every(p=>supply.pins.includes(p)) ||
+      !ground || !['C1.2','C2.2','U1.1'].every(p=>ground.pins.includes(p)) ||
+      pins.length!==(indicator?23:19) || new Set(pins).size!==pins.length)
+    throw Error('Incorrect regulated rails');
+}
+
 export function checkFilter(nets: PinNet[], placements: Placement[], indicator:boolean) {
   const cap = placements.find(p=>p.designator==='C1');
   const endpoints = nets.flatMap(n=>n.pins).filter(p=>p.startsWith('C1.'));
@@ -11,13 +41,13 @@ export function checkFilter(nets: PinNet[], placements: Placement[], indicator:b
     throw Error('Incorrect filter connection');
 }
 
-export function checkIndicator(nets: PinNet[], placements: Placement[], filterCap=false) {
-  const count = filterCap ? 18 : 16;
+export function checkIndicator(nets: PinNet[], placements: Placement[], filterCap=false, regulated=false) {
+  const count = regulated ? 23 : filterCap ? 18 : 16;
   const led = placements.find(p=>p.designator==='D1');
   const limit = placements.find(p=>p.designator==='R3');
   const positive = led?.pins.find(p=>p.name==='+');
   const negative = led?.pins.find(p=>p.name==='-');
-  if (placements.length!==(filterCap?7:6) || nets.length!==5 || !limit || !positive || !negative ||
+  if (placements.length!==(regulated?9:filterCap?7:6) || nets.length!==(regulated?6:5) || !limit || !positive || !negative ||
       positive.number===negative.number) throw Error('Missing indicator evidence');
   const branch = nets.find(n=>n.name==='LED_A');
   const supply = nets.find(n=>n.name==='VBUS_5V');
@@ -29,7 +59,7 @@ export function checkIndicator(nets: PinNet[], placements: Placement[], filterCa
     throw Error('Incorrect LED polarity or series connection');
 }
 
-export function typecGraph(nets: PinNet[], placements: Placement[], selectedOutput?: string): string {
+export function typecGraph(nets: PinNet[], placements: Placement[], selectedOutput?: string, regulated=false): string {
   const connectors = placements.filter(part =>
     ['CC1', 'CC2'].every(role => part.pins.some(pin => pin.name.toUpperCase() === role)),
   );
@@ -45,16 +75,18 @@ export function typecGraph(nets: PinNet[], placements: Placement[], selectedOutp
       ground.some(net => net !== groundNet) || vbus.some(net => net !== supplyNet)) {
     throw new Error('USB Type-C 的 GND 或 VBUS 引脚归属不一致');
   }
+  const outputNet = regulated ? nets.find(n=>n.name==='3V3') : supplyNet;
+  if (!outputNet || (regulated && outputNet===supplyNet)) throw Error('Invalid output rail');
   const output = placements.find(part => part !== connector && (selectedOutput ? part.lcsc === selectedOutput : /HEADER|CONNECTOR|CONN|XH.*2P|B-2100S02P/i.test(part.deviceName)) &&
     part.pins.length === 2 &&
     part.pins.some(pin => groundNet.pins.includes(part.designator + '.' + pin.number)) &&
-    part.pins.some(pin => supplyNet.pins.includes(part.designator + '.' + pin.number)),
+    part.pins.some(pin => outputNet.pins.includes(part.designator + '.' + pin.number)),
   );
-  if (!output) throw new Error('缺少实际引出 VBUS 与 GND 的 2P 输出接口');
-  const outputSupply = output.pins.find(pin => supplyNet.pins.includes(output.designator + '.' + pin.number));
+  if (!output) throw new Error('缺少实际引出电源与 GND 的 2P 输出接口');
+  const outputSupply = output.pins.find(pin => outputNet.pins.includes(output.designator + '.' + pin.number));
   const outputGround = output.pins.find(pin => groundNet.pins.includes(output.designator + '.' + pin.number));
   if (outputSupply?.number !== '1' || outputGround?.number !== '2') {
-    throw new Error('参考输出接口必须固定为 1 脚 VBUS、2 脚 GND');
+    throw new Error(regulated?'稳压输出必须为 1 脚 3V3、2 脚 GND':'参考输出接口必须固定为 1 脚 VBUS、2 脚 GND');
   }
   const used = new Set<Placement>();
   const roles = new Map([[connector.designator, 'usb:' + connector.lcsc], [output.designator, 'output:' + output.lcsc]]);

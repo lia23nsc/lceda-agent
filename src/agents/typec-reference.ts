@@ -58,7 +58,7 @@ export async function resumePlacement(directory:string) {
   const preview = settle(flow,receipt);
   if (!preview.ok || seq < 3 || seq >= 3+roles.length || pending.action.role !== roles[seq-3] ||
       Object.keys(preview.value.placed).length !== seq-2 ||
-      !isDeepStrictEqual(flow.spec.lockedParts,replaySelection(dir,flow.spec.indicator?.value,flow.spec.filterCap?.value))) throw Error('Placement evidence mismatch');
+      !isDeepStrictEqual(flow.spec.lockedParts,replaySelection(dir,flow.spec.indicator?.value,flow.spec.filterCap?.value,!!flow.spec.regulatedMv))) throw Error('Placement evidence mismatch');
   if (flow.spec.voltageMv.source === 'user' &&
       !isDeepStrictEqual({...flow.spec,lockedParts:{}},replayInput(dir,flow.taskId))) throw Error('Goal mismatch');
   const transcript = TranscriptStore.resume(dir,TYPEC_REFERENCE_TASK,AUTO_ID,expectedSteps(flow).slice(0,seq));
@@ -495,7 +495,7 @@ export async function verifyReferenceRound(opts: {
     catch { return roundFault('WORKFLOW_STATE_INVALID','Invalid requirement evidence'); }
   }
   if (opts.modelId === AUTO_ID) {
-    try { approved.lockedParts = replaySelection(dir,approved.indicator?.value,approved.filterCap?.value); }
+    try { approved.lockedParts = replaySelection(dir,approved.indicator?.value,approved.filterCap?.value,!!approved.regulatedMv); }
     catch { return roundFault('WORKFLOW_STATE_INVALID', 'Invalid selection evidence'); }
     if (rolesFor(approved).some(role => flow.placed[role]?.lcsc !== approved.lockedParts[role])) {
       return roundFault('WORKFLOW_STATE_INVALID', 'Selection mismatch');
@@ -698,7 +698,7 @@ export async function runTypecReference(opts: ReferenceOptions): Promise<RunResu
     result = await runWorkflow(
       initial.value,
       { ...workflowDependencies(session, registry, normalized.provider, transcript, verify),
-        select: normalized.modelId === AUTO_ID ? id => discover(id, normalized.dir,initial.value.spec.indicator?.value,initial.value.spec.filterCap?.value) : undefined },
+        select: normalized.modelId === AUTO_ID ? id => discover(id, normalized.dir,initial.value.spec.indicator?.value,initial.value.spec.filterCap?.value,!!initial.value.spec.regulatedMv) : undefined },
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

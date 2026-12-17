@@ -27,6 +27,16 @@ node src/cli.ts agent typec-reference projects/typec-led --auto-parts --require-
 node scripts/e2e-typec-providers.ts ../typec-acceptance/p702 --indicator --filter-cap
 ```
 
+### 5 V 输入、3.3 V 稳压输出
+
+```powershell
+node src/cli.ts agent typec-reference projects/typec-ldo --auto-parts --require-fab --goal "设计一块 USB-C 5V 取电板，3.3V 稳压输出，负载 50mA，2P 排针输出，无需数据和 PD。"
+```
+
+负载按 3.3 V 输出侧整数毫安填写，参考设计仅接受 1–100 mA。缺少负载会在模型请求和建工程前返回 CONFIRM_REQUIRED。此模式将 P1 的 1 脚切换为 3V3，2 脚仍接地。U1 使用 MCP1700T-3302E/TT，输入 C1、输出 C2 各 1 µF，指定滤波时复用 C1。可选电源指示灯仍接在输入侧。
+
+工程目录的 requirements.json 中 regulatorBudget 记录估算。假定输入 4.75–5.25 V、环境 40 °C，按标称输出及负载计算压差损耗，忽略静态电流。参考 [Microchip 数据手册 DS20001826F](https://www.microchip.com/content/dam/mchp/documents/APID/ProductDocuments/DataSheets/MCP1700-Data-Sheet-20001826F.pdf) 的 350 mV 压差和四层测试板 212 °C/W 热阻。实际输入范围、有效电容、瞬态、布局散热及结温须另行验证。单轮验收使用已配置的模型和新工程目录运行 `node scripts/e2e-typec-agent.ts ../typec-acceptance/p703 --natural --ldo`。
+
 ## 当前状态
 
 | 层 | 状态 |

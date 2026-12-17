@@ -6,9 +6,10 @@ import { routingState } from './workflow-checks.ts';
 
 export const ROLES = ['usb', 'cc1', 'cc2', 'output'] as const;
 const INDICATOR_ROLES = [...ROLES,'limit','led'] as const;
-export type Role = typeof INDICATOR_ROLES[number] | 'filterCap';
+export type Role = typeof INDICATOR_ROLES[number] | 'filterCap' | 'ldo' | 'outCap';
 export function rolesFor(spec: SpecV1): readonly Role[] {
   const roles = spec.indicator?.value ? INDICATOR_ROLES : ROLES;
+  if (spec.regulatedMv) return [...roles,'filterCap','ldo','outCap'];
   return spec.filterCap?.value ? [...roles,'filterCap'] : roles;
 }
 
@@ -41,6 +42,7 @@ export type SpecV1 = {
   task: 'usb_c_power_sink';
   voltageMv: Fact<number>;
   currentMa: Fact<number>;
+  regulatedMv?: {value:3300;source:"user"};
   filterCap?: {value:true;source:"user"};
   indicator?: {value:true;source:"user"};
   dataTransfer: Fact<boolean>;
@@ -149,7 +151,7 @@ function positiveSafe(value: unknown): value is number {
 }
 
 function validRole(value: unknown): value is Role {
-  return value === 'filterCap' || typeof value === 'string' && (INDICATOR_ROLES as readonly string[]).includes(value);
+  return value === 'ldo' || value === 'outCap' || value === 'filterCap' || typeof value === 'string' && (INDICATOR_ROLES as readonly string[]).includes(value);
 }
 
 function validActiveStage(value: unknown): value is ActiveStage {
@@ -199,6 +201,10 @@ export function validateSpec(value: unknown): Check<SpecV1> {
     if (issue) return fault('INVALID_INPUT', issue);
   }
 
+  const regulated = record(spec.regulatedMv);
+  if (spec.regulatedMv !== undefined && (regulated?.value!==3300 || regulated.source!=='user' ||
+      Object.keys(regulated).length!==2 || record(spec.currentMa)?.source!=='user' ||
+      Number(record(spec.currentMa)?.value)>100)) return fault('INVALID_INPUT','Invalid regulated load');
   const cap = record(spec.filterCap);
   if (spec.filterCap !== undefined && (cap?.value !== true || cap.source !== 'user' ||
       Object.keys(cap).length !== 2)) return fault('INVALID_INPUT','Invalid filter request');
@@ -208,7 +214,7 @@ export function validateSpec(value: unknown): Check<SpecV1> {
   const locked = record(spec.lockedParts);
   if (!locked) return fault('INVALID_INPUT', 'spec.lockedParts 必须是对象');
   for (const [role, part] of Object.entries(locked)) {
-    if (!validRole(role) || (!cap && role==='filterCap') || (!indicator && (role === "led" || role === "limit"))) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
+    if (!validRole(role) || (!regulated && (role==='ldo' || role==='outCap' || (!cap && role==='filterCap'))) || (!indicator && (role === "led" || role === "limit"))) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
     if (part !== undefined && (typeof part !== 'string' || !/^C\d+$/.test(part))) {
       return fault('INVALID_INPUT', `spec.lockedParts.${role} 必须是精确大写 C 码`);
     }
@@ -491,7 +497,7 @@ function preconditionError(state: FlowState): Fault | null {
   }
   if (['WIRE', 'SCH_REVIEW', 'SYNC', 'OUTLINE', 'LAYOUT', 'ROUTE', 'PCB_REVIEW', 'FAB', 'VERIFY']
     .includes(state.stage) && rolesFor(state.spec).some((role) => !state.placed[role])) {
-    return { code: 'WORKFLOW_EVIDENCE_MISSING', message: '连线之前必须先确认四个器件实例' };
+    return { code: 'WORKFLOW_EVIDENCE_MISSING', message: '连线之前必须先确认全部器件实例' };
   }
   if (['SCH_REVIEW', 'SYNC', 'OUTLINE', 'LAYOUT', 'ROUTE', 'PCB_REVIEW', 'FAB', 'VERIFY']
     .includes(state.stage) && state.nets.length === 0) {
@@ -705,7 +711,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
     }
     case 'SEARCH': {
       const expected = [...new Set(roles.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
-      if (expected.length !== roles.length - 1 || !Array.isArray(data.devices)) {
+      if (expected.length !== roles.length - (current.spec.regulatedMv ? 2 : 1) || !Array.isArray(data.devices)) {
         return evidenceMissing('SEARCH 未返回官方 devices 数组');
       }
       const found = new Set(data.devices.map((device) => record(device)?.lcsc).filter(nonEmpty));
@@ -716,7 +722,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
     }
     case 'FOOTPRINT': {
       const expected = [...new Set(roles.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
-      if (data.checked !== roles.length - 1 || !Array.isArray(data.usable) ||
+      if (data.checked !== roles.length - (current.spec.regulatedMv ? 2 : 1) || !Array.isArray(data.usable) ||
         !emptyArray(data.blocked) || !emptyArray(data.errors)) {
         return evidenceMissing('FOOTPRINT 必须检查全部料号且 blocked/errors 为空');
       }
@@ -744,7 +750,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
       if (other.some((placement) =>
         placement.componentId === data.componentId ||
         placement.designator === data.designator)) {
-        return evidenceMissing('PLACE 的组件 ID 和位号必须在四个角色中唯一');
+        return evidenceMissing('PLACE 的组件 ID 和位号必须在全部角色中唯一');
       }
       const placed = {
         ...structuredClone(current.placed),
