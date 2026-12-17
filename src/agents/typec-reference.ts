@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { reconcile } from '../agent/reconcile.ts';
 import { invoke } from '../lceda/cli.ts';
 import { settle, type Receipt } from '../agent/workflow-state.ts';
+import {compilePower} from './power-contract.ts';
 import { prepareInput, replayInput } from './typec-input.ts';
+import {selectionFlags} from '../design/recipes/power-plan.ts';
 import { AUTO_ID, discover, replaySelection } from '../design/recipes/typec-selection.ts';
 /**
  * USB-C Type-C reference entry.
@@ -14,13 +16,14 @@ import { AUTO_ID, discover, replaySelection } from '../design/recipes/typec-sele
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync,writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createRegistry } from '../tools/index.ts';
 import { Session, type ToolRegistry } from '../agent/session.ts';
 import { TranscriptStore } from '../agent/transcript.ts';
 import { runWorkflow, type WorkflowDependencies } from '../agent/workflow.ts';
 import {
+  verifiedExits,
   rolesFor,
   createFlow,
   readFlow,
@@ -58,7 +61,7 @@ export async function resumePlacement(directory:string) {
   const preview = settle(flow,receipt);
   if (!preview.ok || seq < 3 || seq >= 3+roles.length || pending.action.role !== roles[seq-3] ||
       Object.keys(preview.value.placed).length !== seq-2 ||
-      !isDeepStrictEqual(flow.spec.lockedParts,replaySelection(dir,flow.spec.indicator?.value,flow.spec.filterCap?.value,!!flow.spec.regulatedMv))) throw Error('Placement evidence mismatch');
+      !isDeepStrictEqual(flow.spec.lockedParts,replaySelection(dir,...selectionFlags(flow.spec)))) throw Error('Placement evidence mismatch');
   if (flow.spec.voltageMv.source === 'user' &&
       !isDeepStrictEqual({...flow.spec,lockedParts:{}},replayInput(dir,flow.taskId))) throw Error('Goal mismatch');
   const transcript = TranscriptStore.resume(dir,TYPEC_REFERENCE_TASK,AUTO_ID,expectedSteps(flow).slice(0,seq));
@@ -114,6 +117,7 @@ export type ReferenceDependencies = {
 
 export type ReferenceOptions = {
   goal?: string;
+  structured?:{input:unknown;prior?:{indicator:boolean;filterCap:boolean};sourceDigest?:string};
   dir: string;
   provider: LlmProvider | null;
   modelId: string;
@@ -495,7 +499,7 @@ export async function verifyReferenceRound(opts: {
     catch { return roundFault('WORKFLOW_STATE_INVALID','Invalid requirement evidence'); }
   }
   if (opts.modelId === AUTO_ID) {
-    try { approved.lockedParts = replaySelection(dir,approved.indicator?.value,approved.filterCap?.value,!!approved.regulatedMv); }
+    try { approved.lockedParts = replaySelection(dir,...selectionFlags(approved)); }
     catch { return roundFault('WORKFLOW_STATE_INVALID', 'Invalid selection evidence'); }
     if (rolesFor(approved).some(role => flow.placed[role]?.lcsc !== approved.lockedParts[role])) {
       return roundFault('WORKFLOW_STATE_INVALID', 'Selection mismatch');
@@ -523,6 +527,9 @@ export async function verifyReferenceRound(opts: {
     eda.pageUuid !== flow.project.pageUuid) {
     return roundFault('EDA_PROJECT_MISMATCH', '会话工程身份与工作流快照不一致');
   }
+  const requiredNets=expectedNets(flow);
+  if(!requiredNets.ok || canonicalNets(requiredNets.value)!==canonicalNets(flow.nets))
+    return roundFault('WORKFLOW_STATE_INVALID','保存的引脚网络不符合当前器件和需求');
   const intentNets = eda.intent?.nets;
   if (!Array.isArray(intentNets) || canonicalNets(intentNets) !== canonicalNets(flow.nets)) {
     return roundFault('WORKFLOW_STATE_INVALID', '会话 intent.nets 与工作流快照不一致');
@@ -577,6 +584,10 @@ export async function verifyReferenceRound(opts: {
     return roundFault('WORKFLOW_STATE_INVALID', '运行记录的动作顺序、序号或结果不符合参考流程');
   }
 
+  const route=steps.find(s=>s.tool==='eda_pcb_route');
+  if((route?.input as {straightExits?:boolean})?.straightExits &&
+      !verifiedExits((route?.result as {padExits?:unknown})?.padExits,flow.nets.reduce((n,net)=>n+net.pins.length,0)))
+    return roundFault('WORKFLOW_STATE_INVALID','走线出入证据不合格');
   if (!flow.bundle || !flow.files?.length) {
     return roundFault('WORKFLOW_STATE_INVALID', 'DONE 快照缺少制造包或文件摘要');
   }
@@ -644,6 +655,9 @@ function workflowDependencies(
  */
 export async function runTypecReference(opts: ReferenceOptions): Promise<RunResult> {
   const normalized = normalizeOptions(opts);
+  if (opts.structured && (opts.goal!==undefined || normalized.modelId!==AUTO_ID))
+    setup('INVALID_INPUT','结构化需求须独立使用自动选型');
+  const compiled=opts.structured?compilePower(opts.structured.input,opts.structured.prior):undefined;
   const deps = normalized.deps;
   const verify = deps.verify ?? verifyFabFiles;
 
@@ -676,10 +690,13 @@ export async function runTypecReference(opts: ReferenceOptions): Promise<RunResu
 
   const taskId = deps.taskId ?? randomUUID();
   if (opts.goal !== undefined && normalized.modelId !== AUTO_ID) setup('INVALID_INPUT','需要自动选型');
+  if(compiled) writeFileSync(join(normalized.dir,'requirements.json'),JSON.stringify({
+    ...compiled.evidence,taskId,sourceDigest:opts.structured?.sourceDigest,workflow:'power/v1'
+  },null,2),{flag:'wx'});
   const initial = createFlow({
     taskId,
     modelId: normalized.modelId,
-    spec: opts.goal !== undefined ? await prepareInput(normalized.dir,opts.goal,taskId) :
+    spec: compiled ? compiled.evidence.spec : opts.goal !== undefined ? await prepareInput(normalized.dir,opts.goal,taskId) :
       normalized.modelId === AUTO_ID ? { ...referenceSpec(), lockedParts: {} } : referenceSpec(),
     maxSteps: normalized.maxSteps,
   });
@@ -698,7 +715,7 @@ export async function runTypecReference(opts: ReferenceOptions): Promise<RunResu
     result = await runWorkflow(
       initial.value,
       { ...workflowDependencies(session, registry, normalized.provider, transcript, verify),
-        select: normalized.modelId === AUTO_ID ? id => discover(id, normalized.dir,initial.value.spec.indicator?.value,initial.value.spec.filterCap?.value,!!initial.value.spec.regulatedMv) : undefined },
+        select: normalized.modelId === AUTO_ID ? id => discover(id, normalized.dir,...selectionFlags(initial.value.spec)) : undefined },
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

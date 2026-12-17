@@ -1,5 +1,5 @@
 import { auditBodies, type Box, type Obstacle } from './body-collision.ts';
-import { planNetLayout, STUB_LENGTH, type NetLayout, type Segment } from './schematic-layout.ts';
+import { outward, planNetLayout, STUB_LENGTH, type NetLayout, type Segment } from './schematic-layout.ts';
 import type { PinGeometry } from './workflow.ts';
 
 export type LayoutPin = { ref: string; geom: PinGeometry };
@@ -58,6 +58,23 @@ export function planSchematicLayout(
   return local.ok ? local : failed;
 }
 
+// Every segment touching the pin must initially follow its outward axis.
+export function straightExit(layout:NetLayout,pin:LayoutPin) {
+  const {x,y,side}=pin.geom;
+  const [dx,dy]=outward(side,1);
+  let found=false;
+  for (const segment of [layout.stub,layout.trunk,...layout.drops]) {
+    if(!segment) continue;
+    const [a,b]=segment;
+    const box=bounds(segment);
+    if(x<box.minX || x>box.maxX || y<box.minY || y>box.maxY) continue;
+    const end=a[0]===x && a[1]===y?b:b[0]===x && b[1]===y?a:null;
+    if(!end || (end[0]-x)*dy!==(end[1]-y)*dx || (end[0]-x)*dx+(end[1]-y)*dy<STUB_LENGTH) return false;
+    found=true;
+  }
+  return found;
+}
+
 function planInOrder(
   nets: LayoutNet[], allPins: LayoutPin[], obstacles: Obstacle[], existing: ExistingWire[], localOnly = false,
 ): LayoutResult {
@@ -74,7 +91,7 @@ function planInOrder(
     const canPlace = (candidate: NetLayout, placedLabels: Box[]) => {
       const segments = wireBounds(candidate);
       const label = labelBounds(candidate);
-      return segments.length > 0 &&
+      return net.pins.every(p=>!candidate.refs.includes(p.ref) || straightExit(candidate,p)) && segments.length > 0 &&
         segments.every(seg => !reserved.some(wire => intersects(seg, wire, CLEARANCE)) &&
           !foreignPins.some(pin => intersects(seg, pin, 1))) &&
         !auditBodies([candidate], obstacles).length &&

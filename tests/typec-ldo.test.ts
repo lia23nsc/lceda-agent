@@ -90,7 +90,7 @@ test('两只电容共用一个料号，稳压布局不接受旧间距',()=>{
     const action=nextAction(flow,nets?.ok?{nets:nets.value}:undefined);
     assert.ok(action.ok);
     if(i===14){
-      assert.deepEqual(action.value.input,{engine:'cluster',gap:240});
+      assert.deepEqual(action.value.input,{engine:'cluster',gap:240,regulatorGroup:true});
       assert.equal(checkAction(flow,fixtureSteps[11]!.action).ok,false);
       return;
     }

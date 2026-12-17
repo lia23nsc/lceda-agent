@@ -16,6 +16,7 @@ const PARTS: Record<Role, { designator: string; x: number; y: number }> = {
   cc1: { designator: 'R1', x: 320, y: 650 },
   cc2: { designator: 'R2', x: 320, y: 300 },
   limit: { designator:'R3', x:950, y:650 },
+  aux: {designator:'P2', x:100, y:200},
   ldo: {designator:'U1', x:320, y:1000},
   outCap: {designator:'C2', x:100, y:850},
   filterCap: { designator:'C1', x:620, y:850 },
@@ -123,6 +124,13 @@ export function expectedNets(state: FlowState): Check<PinNet[]> {
   const ref = (placement: NonNullable<FlowState['placed'][Role]>, number: string): string =>
     `${placement.designator}.${number}`;
   const supply: string[] = [], ground: string[] = [], branch: PinNet[] = [];
+  if(state.spec.auxMa) {
+    const aux=state.placed.aux;
+    if(!aux || aux.designator!=='P2' || !exact(aux.pins.map(p=>p.number).sort(),['1','2']))
+      return failure('WORKFLOW_EVIDENCE_MISSING','Missing 5V output');
+    supply.push(ref(aux,'1'));
+    ground.push(ref(aux,'2'));
+  }
   if (state.spec.regulatedMv) {
     const {ldo,outCap}=state.placed;
     if (!ldo || ldo.designator!=='U1' || !validLdoPins(ldo.pins.map(p=>p.number+'='+p.name)) ||
@@ -243,6 +251,10 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
     if (current.spec.regulatedMv) {
       approved.regulatedMv={value:3300,source:'user'};
       approved.currentMa=current.spec.currentMa;
+      if (current.spec.auxMa) {
+        approved.auxMa=current.spec.auxMa;
+        if(parts.aux!==parts.output) return failure('WORKFLOW_ACTION_DENIED','Header mismatch');
+      }
       if (parts.filterCap!==parts.outCap) return failure('WORKFLOW_ACTION_DENIED','Capacitor mismatch');
       codes.push(parts.ldo,parts.filterCap);
     }
@@ -298,7 +310,8 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
       stage: current.stage,
       tool: TOOL[current.stage],
       // Reserve clearance around the USB shell through-holes on the regulated board.
-      input: current.stage === 'LAYOUT' && current.spec.regulatedMv ? {engine:'cluster',gap:240} :
+      input: current.stage === 'LAYOUT' && current.spec.regulatedMv ? {engine:'cluster',gap:240,regulatorGroup:true} :
+        current.stage === 'ROUTE' && current.spec.regulatedMv ? {...fixed.input,straightExits:true} :
         current.stage === 'SEARCH' ? { keyword: codes.join(' ') } :
         current.stage === 'FOOTPRINT' ? { lcscs: codes } : structuredClone(fixed.input),
     };

@@ -327,7 +327,7 @@ export async function edaPcbSync(
  * DRC 报 0.006mm 间距违规）。布局的正确性比"官方算法"更重要。
  */
 export async function edaPcbLayout(
-  input: { timeoutMs?: number; engine?: 'grid' | 'auto' | 'cluster'; gap?: number },
+  input: { timeoutMs?: number; engine?: 'grid' | 'auto' | 'cluster'; gap?: number; regulatorGroup?:boolean },
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -445,7 +445,9 @@ export async function edaPcbLayout(
         return { ok: false, error: { code: 'PCB_LAYOUT_FAILED', message: 'PCB 上没有可布局的器件（都没焊盘？）' } };
       }
       const weights = sharedNetWeights(nets, (pin) => pin.split('.')[0] ?? '');
-      const laid = clusterLayout(nodes, weights, gap);
+      const laid = input.regulatorGroup
+        ? (await import('../kernel/layout/regulator.ts')).regulatorLayout(nodes,weights,gap)
+        : clusterLayout(nodes,weights,gap);
 
       // 换算到画布坐标：左上角起点 (200, -200)，y 向下为负
       const ORIGIN_X = 200;
@@ -457,12 +459,12 @@ export async function edaPcbLayout(
         const b = bbox.get(nd.id)!;
         const offX = (b.x0 + b.x1) / 2 - cur.x;
         const offY = (b.y0 + b.y1) / 2 - cur.y;
-        const targetCenterX = ORIGIN_X + rel.x + nd.w / 2;
-        const targetCenterY = ORIGIN_Y - rel.y - nd.h / 2;
+        const targetCenterX = ORIGIN_X + rel.x + (input.regulatorGroup?0:nd.w / 2);
+        const targetCenterY = ORIGIN_Y - rel.y - (input.regulatorGroup?0:nd.h / 2);
         return { des: nd.id, x: Math.round(targetCenterX - offX), y: Math.round(targetCenterY - offY) };
       });
 
-      const apply = await invoke<{ ok: boolean; done: number; err?: string; clearedTraces?: number }>(st.sessionId, `
+      const apply = await invoke<{ ok: boolean; done: number; actual?:typeof moves; err?: string; clearedTraces?: number }>(st.sessionId, `
         const moves = ${JSON.stringify(moves)};
         const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
         const byDes = new Map(cs.map(c => [String(c.designator || ''), String(c.primitiveId || '')]));
@@ -495,11 +497,17 @@ export async function edaPcbLayout(
           } catch (e) {}
           await new Promise(r => setTimeout(r, 400));
         }
-        return { ok: true, done, clearedTraces };
+        const actual = ${!!input.regulatorGroup} ? (await eda.pcb_PrimitiveComponent.getAll()).map(c=>({
+          des:String(c.designator),x:Number(c.x),y:Number(c.y)
+        })) : undefined;
+        return { ok: true, done, clearedTraces, actual };
       `, { cliPath: cli, timeoutMs: budget });
 
       const warnings: string[] = [];
 
+      if(input.regulatorGroup && (!apply.value?.actual || apply.value.done!==moves.length ||
+          moves.some((m:{des:string;x:number;y:number})=>!apply.value!.actual!.some((c:typeof m)=>c.des===m.des && Math.hypot(c.x-m.x,c.y-m.y)<=1))))
+        return {ok:false,error:{code:'PCB_LAYOUT_FAILED',message:'稳压布局读回与目标不符'}};
       // **板框不够大就自动撑开。**
       // 实测踩过：Agent 自己拍板框尺寸（840x494）比布局需要的还小，
       // 于是陷入「layout → outline → route → 还是不通 → 再 outline」的循环，
@@ -567,7 +575,7 @@ export async function edaPcbLayout(
           movedCount: apply.value?.done ?? 0,
           /** 挪器件时一并清掉的旧走线/过孔数（器件一动原来的走线就失效了） */
           clearedTraces: apply.value?.clearedTraces ?? 0,
-          placed: moves,
+          placed: apply.value?.actual ?? moves,
           usedNets: nets.length,
           bbox: laid.bbox,
           iterations: laid.iterations,

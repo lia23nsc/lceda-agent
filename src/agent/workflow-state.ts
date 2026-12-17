@@ -4,13 +4,12 @@ import type { FabBundle, FabFileRef } from './delivery.ts';
 import { currentFab } from './delivery.ts';
 import { routingState } from './workflow-checks.ts';
 
-export const ROLES = ['usb', 'cc1', 'cc2', 'output'] as const;
-const INDICATOR_ROLES = [...ROLES,'limit','led'] as const;
-export type Role = typeof INDICATOR_ROLES[number] | 'filterCap' | 'ldo' | 'outCap';
+import {closeCaps} from '../kernel/layout/regulator.ts';
+import {baseRoles,powerPlan,type PowerRole} from '../design/recipes/power-plan.ts';
+export const ROLES=baseRoles;
+export type Role=PowerRole;
 export function rolesFor(spec: SpecV1): readonly Role[] {
-  const roles = spec.indicator?.value ? INDICATOR_ROLES : ROLES;
-  if (spec.regulatedMv) return [...roles,'filterCap','ldo','outCap'];
-  return spec.filterCap?.value ? [...roles,'filterCap'] : roles;
+  return powerPlan(spec).roles;
 }
 
 export const STAGES = [
@@ -42,6 +41,7 @@ export type SpecV1 = {
   task: 'usb_c_power_sink';
   voltageMv: Fact<number>;
   currentMa: Fact<number>;
+  auxMa?: {value:number;source:'user'};
   regulatedMv?: {value:3300;source:"user"};
   filterCap?: {value:true;source:"user"};
   indicator?: {value:true;source:"user"};
@@ -146,12 +146,18 @@ function nonNegativeSafe(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+export function verifiedExits(value:unknown,minimum:number) {
+  const audit=record(value);
+  return !!audit && positiveSafe(audit.checked) && audit.checked>=minimum &&
+    audit.unknown===0 && Array.isArray(audit.diagonal) && audit.diagonal.length===0;
+}
+
 function positiveSafe(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 function validRole(value: unknown): value is Role {
-  return value === 'ldo' || value === 'outCap' || value === 'filterCap' || typeof value === 'string' && (INDICATOR_ROLES as readonly string[]).includes(value);
+  return value === 'aux' || value === 'led' || value === 'limit' || value === 'ldo' || value === 'outCap' || value === 'filterCap' || typeof value === 'string' && (ROLES as readonly string[]).includes(value);
 }
 
 function validActiveStage(value: unknown): value is ActiveStage {
@@ -204,7 +210,11 @@ export function validateSpec(value: unknown): Check<SpecV1> {
   const regulated = record(spec.regulatedMv);
   if (spec.regulatedMv !== undefined && (regulated?.value!==3300 || regulated.source!=='user' ||
       Object.keys(regulated).length!==2 || record(spec.currentMa)?.source!=='user' ||
-      Number(record(spec.currentMa)?.value)>100)) return fault('INVALID_INPUT','Invalid regulated load');
+      Number(record(spec.currentMa)?.value)+(spec.indicator?4:0)>100)) return fault('INVALID_INPUT','Invalid regulated load');
+  const aux=record(spec.auxMa);
+  if(spec.auxMa!==undefined && (!regulated || !aux || !positiveSafe(aux.value) || aux.source!=='user' ||
+      Object.keys(aux).length!==2 || Number(aux.value)+Number(record(spec.currentMa)?.value)+(spec.indicator?4:0)>100))
+    return fault('INVALID_INPUT','Invalid auxiliary power budget');
   const cap = record(spec.filterCap);
   if (spec.filterCap !== undefined && (cap?.value !== true || cap.source !== 'user' ||
       Object.keys(cap).length !== 2)) return fault('INVALID_INPUT','Invalid filter request');
@@ -214,7 +224,7 @@ export function validateSpec(value: unknown): Check<SpecV1> {
   const locked = record(spec.lockedParts);
   if (!locked) return fault('INVALID_INPUT', 'spec.lockedParts 必须是对象');
   for (const [role, part] of Object.entries(locked)) {
-    if (!validRole(role) || (!regulated && (role==='ldo' || role==='outCap' || (!cap && role==='filterCap'))) || (!indicator && (role === "led" || role === "limit"))) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
+    if (!validRole(role) || (!aux && role==="aux") || (!regulated && (role==='ldo' || role==='outCap' || (!cap && role==='filterCap'))) || (!indicator && (role === "led" || role === "limit"))) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
     if (part !== undefined && (typeof part !== 'string' || !/^C\d+$/.test(part))) {
       return fault('INVALID_INPUT', `spec.lockedParts.${role} 必须是精确大写 C 码`);
     }
@@ -711,7 +721,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
     }
     case 'SEARCH': {
       const expected = [...new Set(roles.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
-      if (expected.length !== roles.length - (current.spec.regulatedMv ? 2 : 1) || !Array.isArray(data.devices)) {
+      if (expected.length !== powerPlan(current.spec).uniqueParts || !Array.isArray(data.devices)) {
         return evidenceMissing('SEARCH 未返回官方 devices 数组');
       }
       const found = new Set(data.devices.map((device) => record(device)?.lcsc).filter(nonEmpty));
@@ -722,7 +732,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
     }
     case 'FOOTPRINT': {
       const expected = [...new Set(roles.map((role) => current.spec.lockedParts[role]).filter(nonEmpty))];
-      if (data.checked !== roles.length - (current.spec.regulatedMv ? 2 : 1) || !Array.isArray(data.usable) ||
+      if (data.checked !== powerPlan(current.spec).uniqueParts || !Array.isArray(data.usable) ||
         !emptyArray(data.blocked) || !emptyArray(data.errors)) {
         return evidenceMissing('FOOTPRINT 必须检查全部料号且 blocked/errors 为空');
       }
@@ -814,16 +824,19 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
           typeof row.y === 'number' && Number.isFinite(row.y);
       }) ?? false;
       if (data.engine !== 'cluster' || data.components !== roles.length ||
-        actual.size !== expected.size || [...expected].some((designator) => !actual.has(designator)) ||
+        placed?.length!==roles.length || actual.size !== expected.size || [...expected].some((designator) => !actual.has(designator)) ||
         !coordinatesValid) {
         return evidenceMissing('LAYOUT 必须由 cluster 引擎返回全部实际位号及有限坐标');
       }
+      if (current.spec.regulatedMv && !closeCaps(placed!)) return evidenceMissing('C1/C2 到 U1 原点超过 5 mm 或缺失');
       return finish(current, pending, 'ROUTE');
     }
     case 'ROUTE': {
       if (data.engine !== 'official' || data.jobState !== 'completed' || routingState(data) !== 'complete') {
         return evidenceMissing('ROUTE 必须由官方引擎完成且明确读到 0 飞线');
       }
+      if(current.spec.regulatedMv && !verifiedExits(data.padExits,current.nets.reduce((n,net)=>n+net.pins.length,0)))
+        return evidenceMissing('焊盘出线检查不完整或仍有斜线，停止制造导出');
       return finish(current, pending, 'PCB_REVIEW');
     }
     case 'PCB_REVIEW': {

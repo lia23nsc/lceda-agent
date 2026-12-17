@@ -43,7 +43,7 @@ export function classify(c: Candidate) {
   return 'parameter-mismatch';
 }
 
-export function choose(rows: Candidate[], indicator=false, filterCap=false, regulated=false) {
+export function choose(rows: Candidate[], indicator=false, filterCap=false, regulated=false, dual=false) {
   const pick = (role: string) => {
     const hits = rows.filter(c => classify(c) === role);
     // Prefer standard thick film and compact library footprint names, then stable supplier ID.
@@ -59,7 +59,7 @@ export function choose(rows: Candidate[], indicator=false, filterCap=false, regu
     const cap=pick('filterCap');
     const parts={...base,...(indicator?{limit:pick('limit'),led:pick('led')}:{}),filterCap:cap,ldo:pick('ldo'),outCap:cap};
     if (new Set(Object.values(parts)).size!==(indicator?7:5)) throw Error('Conflicting regulator parts');
-    return parts;
+    return dual?{...parts,aux:output}:parts;
   }
   const selected = filterCap ? {...base,filterCap:pick('filterCap')} : base;
   if (new Set(Object.values(selected)).size!==3+Number(filterCap)) throw Error('Conflicting capacitor');
@@ -69,7 +69,7 @@ export function choose(rows: Candidate[], indicator=false, filterCap=false, regu
   return parts;
 }
 
-export async function discover(sessionId: string, dir: string, indicator=false, filterCap=false, regulated=false) {
+export async function discover(sessionId: string, dir: string, indicator=false, filterCap=false, regulated=false, dual=false) {
   const result = await invoke<Candidate[]>(sessionId, `
     const rows = [];
     for (const query of ${JSON.stringify(queries.filter((_,i)=>i<3 || (i>=5 ? filterCap || regulated : indicator)).concat(regulated?[ldoQuery]:[]))}) {
@@ -98,9 +98,9 @@ export async function discover(sessionId: string, dir: string, indicator=false, 
   if (!result.ok || !result.value) throw new Error('Library search failed');
   const rows = result.value.map((c: Candidate) => ({ ...c, classification: classify(c) }));
   writeFileSync(join(dir,'candidates.json'), JSON.stringify(rows,null,2), {flag:'wx'});
-  return choose(rows,indicator,filterCap,regulated);
+  return choose(rows,indicator,filterCap,regulated,dual);
 }
 
-export function replaySelection(dir: string, indicator=false, filterCap=false, regulated=false) {
-  return choose(JSON.parse(readFileSync(join(dir,'candidates.json'),'utf8')),indicator,filterCap,regulated);
+export function replaySelection(dir: string, indicator=false, filterCap=false, regulated=false, dual=false) {
+  return choose(JSON.parse(readFileSync(join(dir,'candidates.json'),'utf8')),indicator,filterCap,regulated,dual);
 }

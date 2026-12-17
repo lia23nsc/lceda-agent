@@ -139,7 +139,7 @@ export type StubPlan = {
   side: string;
 };
 
-function outward(side: string, len: number): [number, number] {
+export function outward(side: string, len: number): [number, number] {
   switch (String(side).toLowerCase()) {
     case 'left':
       return [-len, 0];

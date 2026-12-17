@@ -26,12 +26,13 @@ const standardGoal = '设计一块 USB Type-C 5V 取电板，用 2P 接口引出
   '选型优先使用引脚少、槽孔少的受电连接器。可先查已在嘉立创验证的 C456012，再核对实际引脚和封装。' +
   '5.1kΩ 电阻可先查 C269716，核查料号的阻值。输出可用 2.54mm 单排 2 针排针，可先查 C124375 或 C2905434，并核对编辑器中的引脚和封装。地线与其他网络一并布通，本测试工程无需铺铜。' +
   '完成原理图、PCB、官方 DRC，并导出 Gerber、BOM 和贴片坐标。';
-const regulated = process.argv.includes('--ldo');
+const dual=process.argv.includes('--dual');
+const regulated = dual || process.argv.includes('--ldo');
 const indicator = process.argv.includes('--indicator');
 const filterCap = process.argv.includes('--filter-cap');
 if ((indicator || filterCap || regulated) && !process.argv.includes('--natural')) throw Error('Optional components require --natural');
 const naturalGoal = '设计一块 USB-C 5V 取电板，'+(indicator?'增加一个电源指示灯，':'')+
-  (filterCap?'增加一个滤波电容，':'')+(regulated?'3.3V 稳压输出，负载 50mA，':'')+'2P 排针输出，无需数据和 PD。';
+  (filterCap?'增加一个滤波电容，':'')+(regulated?'3.3V 稳压输出，负载 50mA，':'')+(dual?'另加5V输出负载30mA，':'')+'2P 排针输出，无需数据和 PD。';
 const natural = process.argv.includes('--natural');
 const interrupt = process.argv.includes('--interrupt-placement');
 if (interrupt && natural) throw Error('Run recovery separately');
@@ -139,16 +140,16 @@ async function runReferenceBatch(): Promise<void> {
     projectIds.add(evidence.projectId);
 
     if (regulated) {
-      checkRegulator(evidence.nets,evidence.placements,indicator);
+      checkRegulator(evidence.nets,evidence.placements,indicator,dual);
       const layout=TranscriptStore.load(evidence.transcriptPath).events.find(e=>e.ev==='step' && e.tool==='eda_pcb_layout');
       if (layout?.ev!=='step') throw Error('Missing PCB layout');
       const {placed}=layout.result as {placed:Parameters<typeof capacitorDistances>[0]};
       console.warn('请复核电容与 U1 的实际回路。器件原点距离（mm）',capacitorDistances(placed));
     }
     else if (filterCap) checkFilter(evidence.nets,evidence.placements,indicator);
-    if (indicator) checkIndicator(evidence.nets,evidence.placements,filterCap,regulated);
+    if (indicator) checkIndicator(evidence.nets,evidence.placements,filterCap,regulated,dual);
     const topology = checkTypeCTopology(evidence.nets, evidence.placements,
-      auto ? replaySelection(directory,indicator,filterCap,regulated).output : undefined,regulated);
+      auto ? replaySelection(directory,indicator,filterCap,regulated,dual).output : undefined,regulated);
     const currentGraph = auto ? topology.replace(/:C[0-9]+[.]/g, '.') : topology;
     const currentParts = evidence.placements
       .map((part) => `${part.role}:${part.lcsc}`)

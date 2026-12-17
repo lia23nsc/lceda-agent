@@ -166,6 +166,7 @@ export async function edaPcbRoute(
      * 仅 engine:"official" 用：布线前先把板子设计规则切到这个工艺档位
      * （'standard' | 'fine' | 'ultrafine'）。引擎与 DRC 用同一组数值，布出来的线 DRC 才认。
      */
+    straightExits?: boolean;
     rulesPreset?: 'standard' | 'fine' | 'ultrafine';
   },
   ctx: ToolContext,
@@ -251,27 +252,68 @@ export async function edaPcbRoute(
         { cliPath: cli, timeoutMs: 60_000 },
       ).catch(() => null);
       const c = cnt?.value ?? { lines: 0, vias: 0, ratlines: null };
+      if (v.state!=='completed') return {ok:false,error:{code:'PCB_ROUTE_FAILED',message:'官方引擎未完成：'+v.state}};
+      const {inspectExits,straighten}=await import('../kernel/layout/pad-exits.ts');
+      const copperSession=st.sessionId;
+      const readCopper=async()=>invoke<import('../kernel/layout/pad-exits.ts').RouteGeometry & {remaining:number|null}>(
+        copperSession,`
+        const pads=await eda.pcb_PrimitivePad.getAll();
+        const lines=await eda.pcb_PrimitiveLine.getAll();
+        const vias=await eda.pcb_PrimitiveVia.getAll();
+        const rats=await eda.pcb_Document.getRatlines();
+        return {
+          remaining:Array.isArray(rats?.items)?rats.items.length:null,
+          pads:pads.map(p=>({net:p.net,layer:Number(p.layer),x:Number(p.x),y:Number(p.y),
+            w:Number(p.pad?.[1]),h:Number(p.pad?.[2]),angle:Number(p.rotation||0)})),
+          vias:vias.map(v=>({net:v.net,x:Number(v.x),y:Number(v.y),diameter:Number(v.diameter)||30})),
+          lines:lines.map(l=>({id:l.primitiveId,width:Number(l.lineWidth),net:l.net,layer:Number(l.layer),
+            x1:Number(l.startX),y1:Number(l.startY),x2:Number(l.endX),y2:Number(l.endY)}))
+        };`,{cliPath:cli,timeoutMs:60000}).catch(()=>null);
+      let geom=input.straightExits?(await readCopper())?.value:null;
+      let corrected=0;
+      if(input.straightExits && !geom) throw Error('Missing copper geometry');
+      if(geom && geom.remaining===0) {
+        const edits=straighten(geom);
+        if(edits.length){
+          const appliedLines=await invoke<number>(copperSession,`
+            const edits=${JSON.stringify(edits)};
+            const ids=new Set((await eda.pcb_PrimitiveLine.getAll()).map(l=>l.primitiveId));
+            if(edits.some(e=>!ids.has(e.id))) throw Error('Copper changed');
+            for(const edit of edits) for(const s of edit.segments) {
+              const made=await eda.pcb_PrimitiveLine.create(s.net,s.layer,s.x1,s.y1,s.x2,s.y2,s.width);
+              if(!made) throw Error('Copper creation failed');
+            }
+            await eda.pcb_PrimitiveLine.delete(edits.map(e=>e.id));
+            await new Promise(r=>setTimeout(r,600));
+            return edits.length;`,{cliPath:cli,timeoutMs:60000,retries:0});
+          if(!appliedLines.ok || appliedLines.value!==edits.length) throw Error('Unconfirmed pad breakout edit');
+          geom=(await readCopper())?.value;
+          if(!geom || edits.some(e=>geom!.lines.some((l:{id:string})=>l.id===e.id))) throw Error('Unconfirmed copper readback');
+          corrected=edits.length;
+        }
+        c.lines=geom.lines.length;
+        c.ratlines=geom.remaining;
+      }
+      const padExits=geom?{...inspectExits(geom.pads,geom.lines),corrected}:null;
       const remaining = c.ratlines === null ? '飞线数未能读取' : '剩 ' + c.ratlines + ' 条飞线';
       return {
-        ok: v.state === 'completed',
+        ok: true,
         data: {
           engine: 'official',
           jobState: v.state,
           progress: v.progress,
           seconds: Number(ms),
           traces: c.lines,
+          padExits,
           vias: c.vias,
           ratlinesAfter: c.ratlines,
           complete: v.state === 'completed' && c.ratlines === 0,
           routeWidthMil: Number(v.widthMil.toFixed(1)),
           ...(applied ? { rulesApplied: applied } : {}),
           skipNets: v.skipped,
-          hint:
-            v.state === 'completed'
-              ? c.ratlines === 0
-                ? `官方引擎 ${ms}s 布完：${c.lines} 段 / ${c.vias} 孔 / ${remaining}。下一步 eda_review({scope:"pcb"}) 复核。`
-                : `官方引擎 ${ms}s 结束，但${remaining}。先用 eda_pcb_status 复核，并在制造前完成剩余连接。`
-              : `官方引擎未完成（${v.state}）${JSON.stringify(v.error ?? '').slice(0, 160)}。几何未提交，可用 engine:"astar" 兜底。`,
+          hint: c.ratlines===0
+            ? '官方布线及回读完成，继续检查出线与官方 DRC。'
+            : remaining+'，制造前必须完成剩余连接。',
         },
       };
     }

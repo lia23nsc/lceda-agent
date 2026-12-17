@@ -17,17 +17,19 @@ export function capacitorDistances(placed: Array<{des:string;x:number;y:number}>
   });
 }
 
-export function checkRegulator(nets:PinNet[], placements:Placement[], indicator:boolean) {
+export function checkRegulator(nets:PinNet[], placements:Placement[], indicator:boolean, dual=false) {
   const rail=nets.find(n=>n.name==='3V3');
   const supply=nets.find(n=>n.name==='VBUS_5V');
   const ground=nets.find(n=>n.name==='GND');
   const pins=nets.flatMap(n=>n.pins);
-  if (placements.length!==(indicator?9:7) || nets.length!==(indicator?6:5) ||
+  if (dual && (!placements.some(p=>p.designator==='P2' && p.pins.length===2) ||
+      !supply?.pins.includes('P2.1') || !ground?.pins.includes('P2.2'))) throw Error('Invalid auxiliary header');
+  if (placements.length!==(indicator?9:7)+Number(dual) || nets.length!==(indicator?6:5) ||
       !['U1','C1','C2'].every(d=>placements.some(p=>p.designator===d)) ||
       !rail || [...rail.pins].sort().join(',')!=='C2.1,P1.1,U1.2' ||
       !supply || !['C1.1','U1.3'].every(p=>supply.pins.includes(p)) ||
       !ground || !['C1.2','C2.2','U1.1'].every(p=>ground.pins.includes(p)) ||
-      pins.length!==(indicator?23:19) || new Set(pins).size!==pins.length)
+      pins.length!==(indicator?23:19)+2*Number(dual) || new Set(pins).size!==pins.length)
     throw Error('Incorrect regulated rails');
 }
 
@@ -41,13 +43,13 @@ export function checkFilter(nets: PinNet[], placements: Placement[], indicator:b
     throw Error('Incorrect filter connection');
 }
 
-export function checkIndicator(nets: PinNet[], placements: Placement[], filterCap=false, regulated=false) {
-  const count = regulated ? 23 : filterCap ? 18 : 16;
+export function checkIndicator(nets: PinNet[], placements: Placement[], filterCap=false, regulated=false, dual=false) {
+  const count = regulated ? 23+2*Number(dual) : filterCap ? 18 : 16;
   const led = placements.find(p=>p.designator==='D1');
   const limit = placements.find(p=>p.designator==='R3');
   const positive = led?.pins.find(p=>p.name==='+');
   const negative = led?.pins.find(p=>p.name==='-');
-  if (placements.length!==(regulated?9:filterCap?7:6) || nets.length!==(regulated?6:5) || !limit || !positive || !negative ||
+  if (placements.length!==(regulated?9+Number(dual):filterCap?7:6) || nets.length!==(regulated?6:5) || !limit || !positive || !negative ||
       positive.number===negative.number) throw Error('Missing indicator evidence');
   const branch = nets.find(n=>n.name==='LED_A');
   const supply = nets.find(n=>n.name==='VBUS_5V');

@@ -911,6 +911,7 @@ export function createRegistry(): ToolRegistry {
       properties: {
           timeoutMs: { type: 'number', description: '预算毫秒，默认 300000' },
           engine: { type: 'string', enum: ['grid', 'auto', 'cluster'], description: 'grid=网格布局（默认，保证不重叠）；cluster=**按网络连接关系布局**（共享网络多的器件靠近，布通率更高）；auto=官方 autoLayout（不做间距优化）' },
+          regulatorGroup: { type: 'boolean', description: '将 U1 与 C1、C2 组合布局' },
           gap: { type: 'number', description: '器件间距（mil），默认 60' },
         },
     },
@@ -1020,6 +1021,7 @@ export function createRegistry(): ToolRegistry {
       type: 'object',
       properties: {
         engine: { type: 'string', enum: ['official', 'astar', 'lshape'], description: 'official（推荐，官方极速引擎）| astar（自研网格寻路，兜底）| lshape（旧 L 形）' },
+        straightExits: { type:'boolean',description:'检查并修正焊盘斜出线，随后必须重新检查飞线及 DRC' },
         rulesPreset: { type: 'string', enum: ['standard', 'fine', 'ultrafine'], description: '仅 official 用：布线前把板子设计规则切到该工艺档。密引脚用 fine(6/6mil)' },
         style: { type: 'string', enum: ['L', 'straight'], description: 'lshape 引擎的形状；straight=直线' },
         layer: { type: 'number', description: '走线层，默认 1（顶层）' },
