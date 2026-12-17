@@ -9,7 +9,7 @@
 
 ---
 
-## Type-C 5V 取电板与可选电源指示灯
+## Type-C 5V 取电板、可选电源指示灯与滤波电容
 
 使用 Node.js 22.18+ 或 24、已登录的嘉立创 EDA 专业版桌面客户端和已配置的模型服务。以下命令会真实请求模型、创建新工程并导出制造文件。每次使用新目录。
 
@@ -19,10 +19,12 @@ node src/cli.ts agent typec-reference projects/typec-led --auto-parts --require-
 
 预期完成 18 步，含 6 个器件、5 条网络。默认红色 0603 LED 与 1 kΩ 电阻串联，按标称 2 V 压降估算电流 3 mA。LED 极性来自库符号，输出仍为 1 脚 VBUS、2 脚 GND。删除“增加一个电源指示灯，”后仍走 4 器件、4 网、16 步流程。仅覆盖上述受限需求，未验证额定负载与实物亮度。
 
-离线检查可运行 `node --test tests/typec-indicator.test.ts`。双端点真实验收使用云端 qwen-flash 和本机 Ollama qwen2.5:7b，各建一个工程，按轮关闭验收窗口。结果写入指定目录中的独立批次。
+在需求的“2P 排针输出”前添加“增加一个滤波电容，”，会在 VBUS 与 GND 间并联 C1。宿主按 1 µF、16 V、X7R、0603 筛选双脚器件。仅带电容时为 5 件 4 网 17 步，同时带灯为 7 件 5 网 19 步。自定义容量与多颗电容暂不支持。实际纹波、直流偏压下的有效电容和插拔响应尚未实测。
+
+离线检查可运行 `node --test tests/typec-indicator.test.ts tests/typec-filter.test.ts`。双端点真实验收使用云端 qwen-flash 和本机 Ollama qwen2.5:7b，各建一个工程，按轮关闭验收窗口。结果写入指定目录中的独立批次。
 
 ```powershell
-node scripts/e2e-typec-providers.ts ../typec-acceptance/p7 --indicator
+node scripts/e2e-typec-providers.ts ../typec-acceptance/p702 --indicator --filter-cap
 ```
 
 ## 当前状态

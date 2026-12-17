@@ -16,6 +16,7 @@ const PARTS: Record<Role, { designator: string; x: number; y: number }> = {
   cc1: { designator: 'R1', x: 320, y: 650 },
   cc2: { designator: 'R2', x: 320, y: 300 },
   limit: { designator:'R3', x:950, y:650 },
+  filterCap: { designator:'C1', x:620, y:850 },
   led: { designator:'D1', x:950, y:300 },
   output: { designator: 'P1', x: 100, y: 500 },
 };
@@ -120,6 +121,13 @@ export function expectedNets(state: FlowState): Check<PinNet[]> {
   const ref = (placement: NonNullable<FlowState['placed'][Role]>, number: string): string =>
     `${placement.designator}.${number}`;
   const supply: string[] = [], ground: string[] = [], branch: PinNet[] = [];
+  if (state.spec.filterCap?.value) {
+    const cap = state.placed.filterCap;
+    if (!cap || cap.designator!=='C1' || !exact(cap.pins.map(p=>p.number).sort(),['1','2']))
+      return failure('WORKFLOW_ACTION_DENIED','Missing filter capacitor pins');
+    supply.push(ref(cap,'1'));
+    ground.push(ref(cap,'2'));
+  }
   if (state.spec.indicator?.value) {
     const {limit,led} = state.placed;
     const anode = led && uniqueBy(led.pins,'+');
@@ -221,6 +229,10 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
   const parts = current.spec.lockedParts;
   const codes = [parts.usb, parts.cc1, parts.output];
   if (current.modelId === AUTO_ID) {
+    if (current.spec.filterCap?.value) {
+      approved.filterCap={value:true,source:'user'};
+      codes.push(parts.filterCap);
+    }
     if (current.spec.indicator?.value) {
       approved.indicator={value:true,source:'user'};
       codes.push(parts.limit,parts.led);

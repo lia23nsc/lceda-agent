@@ -37,3 +37,15 @@ test('require explicit resistance, footprint, tolerance and two pin output', () 
   assert.notEqual(classify({...output,pins:['1=1','3=3']}), 'output');
   assert.notEqual(classify({...output,description:'插孔结构:1x2P;间距:2.54mm;'}), 'output');
 });
+
+test('独立电容选型不依赖结果顺序，缺件与角色冲突时停止',()=>{
+  const cap={...resistor,query:queries[5]!,code:'C14',footprint:'C0603',name:'1uF',voltage:'16V',
+    description:'容值:1uF;精度:±10%;额定电压:16V;温度系数:X7R;'};
+  const base=[usb,resistor,output];
+  const rows=[...base,cap,{...cap,code:'C15'}];
+  assert.deepEqual(choose(rows,false,true),{usb:'C11',cc1:'C12',cc2:'C12',output:'C13',filterCap:'C14'});
+  assert.deepEqual(choose(rows,false,true),choose([...rows].reverse(),false,true));
+  assert.deepEqual(choose(rows),choose(base));
+  assert.throws(()=>choose(base,false,true),/filterCap/);
+  assert.throws(()=>choose([...base,{...cap,code:usb.code}],false,true),/Conflicting/);
+});

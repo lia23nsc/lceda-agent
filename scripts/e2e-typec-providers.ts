@@ -25,6 +25,7 @@ for (const profile of profiles) {
   const folder = resolve(root,profile.name);
   const started = Date.now();
   const run = spawnSync(process.execPath,[fileURLToPath(new URL('./e2e-typec-agent.ts',import.meta.url)),folder,'--natural',
+    ...(process.argv.includes('--filter-cap') ? ['--filter-cap'] : []),
     ...(process.argv.includes('--indicator') ? ['--indicator'] : [])],
     {env:{...process.env,...profile.env,WISH_TOOL_MODE:'native'},stdio:'inherit',windowsHide:true});
   const after = await active();

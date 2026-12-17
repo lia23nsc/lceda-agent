@@ -1,12 +1,23 @@
 import type { PinNet } from '../src/lceda/schematic-netlist.ts';
 
 export type Placement = { designator: string; componentId: string; deviceName: string; lcsc: string; pins: Array<{ number: string; name: string }> };
-export function checkIndicator(nets: PinNet[], placements: Placement[]) {
+export function checkFilter(nets: PinNet[], placements: Placement[], indicator:boolean) {
+  const cap = placements.find(p=>p.designator==='C1');
+  const endpoints = nets.flatMap(n=>n.pins).filter(p=>p.startsWith('C1.'));
+  if (placements.length!==(indicator?7:5) || nets.length!==(indicator?5:4) ||
+      cap?.pins.length!==2 || endpoints.length!==2 ||
+      !nets.find(n=>n.name==='VBUS_5V')?.pins.includes('C1.1') ||
+      !nets.find(n=>n.name==='GND')?.pins.includes('C1.2'))
+    throw Error('Incorrect filter connection');
+}
+
+export function checkIndicator(nets: PinNet[], placements: Placement[], filterCap=false) {
+  const count = filterCap ? 18 : 16;
   const led = placements.find(p=>p.designator==='D1');
   const limit = placements.find(p=>p.designator==='R3');
   const positive = led?.pins.find(p=>p.name==='+');
   const negative = led?.pins.find(p=>p.name==='-');
-  if (placements.length!==6 || nets.length!==5 || !limit || !positive || !negative ||
+  if (placements.length!==(filterCap?7:6) || nets.length!==5 || !limit || !positive || !negative ||
       positive.number===negative.number) throw Error('Missing indicator evidence');
   const branch = nets.find(n=>n.name==='LED_A');
   const supply = nets.find(n=>n.name==='VBUS_5V');
@@ -14,7 +25,7 @@ export function checkIndicator(nets: PinNet[], placements: Placement[]) {
   const endpoints = nets.flatMap(n=>n.pins);
   if (branch?.pins.length!==2 || !branch.pins.includes('D1.'+positive.number) ||
       !branch.pins.includes('R3.2') || !ground?.pins.includes('D1.'+negative.number) ||
-      !supply?.pins.includes('R3.1') || new Set(endpoints).size!==16 || endpoints.length!==16)
+      !supply?.pins.includes('R3.1') || new Set(endpoints).size!==count || endpoints.length!==count)
     throw Error('Incorrect LED polarity or series connection');
 }
 

@@ -6,9 +6,10 @@ import { routingState } from './workflow-checks.ts';
 
 export const ROLES = ['usb', 'cc1', 'cc2', 'output'] as const;
 const INDICATOR_ROLES = [...ROLES,'limit','led'] as const;
-export type Role = typeof INDICATOR_ROLES[number];
+export type Role = typeof INDICATOR_ROLES[number] | 'filterCap';
 export function rolesFor(spec: SpecV1): readonly Role[] {
-  return spec.indicator?.value ? INDICATOR_ROLES : ROLES;
+  const roles = spec.indicator?.value ? INDICATOR_ROLES : ROLES;
+  return spec.filterCap?.value ? [...roles,'filterCap'] : roles;
 }
 
 export const STAGES = [
@@ -40,6 +41,7 @@ export type SpecV1 = {
   task: 'usb_c_power_sink';
   voltageMv: Fact<number>;
   currentMa: Fact<number>;
+  filterCap?: {value:true;source:"user"};
   indicator?: {value:true;source:"user"};
   dataTransfer: Fact<boolean>;
   powerDelivery: Fact<boolean>;
@@ -147,7 +149,7 @@ function positiveSafe(value: unknown): value is number {
 }
 
 function validRole(value: unknown): value is Role {
-  return typeof value === 'string' && (INDICATOR_ROLES as readonly string[]).includes(value);
+  return value === 'filterCap' || typeof value === 'string' && (INDICATOR_ROLES as readonly string[]).includes(value);
 }
 
 function validActiveStage(value: unknown): value is ActiveStage {
@@ -197,13 +199,16 @@ export function validateSpec(value: unknown): Check<SpecV1> {
     if (issue) return fault('INVALID_INPUT', issue);
   }
 
+  const cap = record(spec.filterCap);
+  if (spec.filterCap !== undefined && (cap?.value !== true || cap.source !== 'user' ||
+      Object.keys(cap).length !== 2)) return fault('INVALID_INPUT','Invalid filter request');
   const indicator = record(spec.indicator);
   if (spec.indicator !== undefined && (indicator?.value !== true || indicator.source !== 'user' ||
       Object.keys(indicator).length !== 2)) return fault('INVALID_INPUT','Invalid indicator request');
   const locked = record(spec.lockedParts);
   if (!locked) return fault('INVALID_INPUT', 'spec.lockedParts 必须是对象');
   for (const [role, part] of Object.entries(locked)) {
-    if (!validRole(role) || (!indicator && (role === "led" || role === "limit"))) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
+    if (!validRole(role) || (!cap && role==='filterCap') || (!indicator && (role === "led" || role === "limit"))) return fault('INVALID_INPUT', `spec.lockedParts.${role} 不是合法角色`);
     if (part !== undefined && (typeof part !== 'string' || !/^C\d+$/.test(part))) {
       return fault('INVALID_INPUT', `spec.lockedParts.${role} 必须是精确大写 C 码`);
     }

@@ -19,7 +19,7 @@ import {
 } from '../src/agents/typec-reference.ts';
 import { createRegistry } from '../src/tools/index.ts';
 import type { PinNet } from '../src/lceda/schematic-netlist.ts';
-import { checkIndicator, typecGraph as checkTypeCTopology, type Placement } from './typec-topology.ts';
+import { checkFilter, checkIndicator, typecGraph as checkTypeCTopology, type Placement } from './typec-topology.ts';
 
 const standardGoal = '设计一块 USB Type-C 5V 取电板，用 2P 接口引出 VBUS 和 GND。' +
   'CC1 与 CC2 保持独立，各用一个 5.1kΩ 电阻下拉到 GND。无需数据和 PD。' +
@@ -27,8 +27,10 @@ const standardGoal = '设计一块 USB Type-C 5V 取电板，用 2P 接口引出
   '5.1kΩ 电阻可先查 C269716，核查料号的阻值。输出可用 2.54mm 单排 2 针排针，可先查 C124375 或 C2905434，并核对编辑器中的引脚和封装。地线与其他网络一并布通，本测试工程无需铺铜。' +
   '完成原理图、PCB、官方 DRC，并导出 Gerber、BOM 和贴片坐标。';
 const indicator = process.argv.includes('--indicator');
-if (indicator && !process.argv.includes('--natural')) throw Error('Indicator requires --natural');
-const naturalGoal = indicator ? '设计一块 USB-C 5V 取电板，增加一个电源指示灯，2P 排针输出，无需数据和 PD。' : '设计一块 USB-C 5V 取电板，2P 排针输出，无需数据和 PD。';
+const filterCap = process.argv.includes('--filter-cap');
+if ((indicator || filterCap) && !process.argv.includes('--natural')) throw Error('Optional components require --natural');
+const naturalGoal = '设计一块 USB-C 5V 取电板，'+(indicator?'增加一个电源指示灯，':'')+
+  (filterCap?'增加一个滤波电容，':'')+'2P 排针输出，无需数据和 PD。';
 const natural = process.argv.includes('--natural');
 const interrupt = process.argv.includes('--interrupt-placement');
 if (interrupt && natural) throw Error('Run recovery separately');
@@ -135,9 +137,10 @@ async function runReferenceBatch(): Promise<void> {
     taskIds.add(evidence.taskId);
     projectIds.add(evidence.projectId);
 
-    if (indicator) checkIndicator(evidence.nets,evidence.placements);
+    if (filterCap) checkFilter(evidence.nets,evidence.placements,indicator);
+    if (indicator) checkIndicator(evidence.nets,evidence.placements,filterCap);
     const topology = checkTypeCTopology(evidence.nets, evidence.placements,
-      auto ? replaySelection(directory,indicator).output : undefined);
+      auto ? replaySelection(directory,indicator,filterCap).output : undefined);
     const currentGraph = auto ? topology.replace(/:C[0-9]+[.]/g, '.') : topology;
     const currentParts = evidence.placements
       .map((part) => `${part.role}:${part.lcsc}`)

@@ -16,20 +16,24 @@ function supported(goal: string) {
   }
   const indicator = /(?:增加|加|带|含)(?:一个|一颗)?电源指示灯/.test(rest);
   if (indicator) rest = rest.replace(/(?:增加|加|带|含)(?:一个|一颗)?电源指示灯/,'');
+  const capPattern = /(?:增加|加|带|含)(?:一个|一颗)?滤波电容/;
+  const filterCap = capPattern.test(rest);
+  rest = rest.replace(capPattern,'');
   const preferences: SpecV1['preferences'] = [];
   if (rest.includes('紧凑')) preferences.push('compact');
   if (rest.includes('手焊')) preferences.push('hand_soldering');
   rest = rest.replace(/请|设计|做|一块|使用|通过|输出|引出|优先|紧凑|手焊|方便|[，。、,；]/g,'');
   if (rest) throw Error('UNSUPPORTED: 存在未覆盖的电路、料号或工艺约束');
-  return {preferences,indicator};
+  return {preferences,indicator,filterCap};
 }
 
 export function validateDraft(goal: string, draft: unknown): SpecV1 {
-  const {preferences,indicator} = supported(goal);
+  const {preferences,indicator,filterCap} = supported(goal);
   const expected = {task:'usb_c_power_sink', voltageMv:5000, output:'header_2p',
-    dataTransfer:false, powerDelivery:false, preferences,...(indicator?{indicator:true}:{})};
+    dataTransfer:false, powerDelivery:false, preferences,...(filterCap?{filterCap:true}:{}),...(indicator?{indicator:true}:{})};
   if (!isDeepStrictEqual(draft, expected)) throw Error('INVALID_DRAFT');
   return {version:1, task:'usb_c_power_sink', lockedParts:{}, preferences,
+    ...(filterCap?{filterCap:{value:true as const,source:"user" as const}}:{}),
     ...(indicator?{indicator:{value:true as const,source:"user" as const}}:{}),
     voltageMv:{value:5000,source:'user'}, currentMa:{value:null,source:'unknown'},
     output:{value:'header_2p',source:'user'}, dataTransfer:{value:false,source:'user'},
@@ -37,9 +41,10 @@ export function validateDraft(goal: string, draft: unknown): SpecV1 {
 }
 
 export async function extract(goal:string, provider:LlmProvider, stats={calls:0, failures:[] as string[]}) {
-  const {indicator} = supported(goal);
+  const {indicator,filterCap} = supported(goal);
   const prompt = '只提取用户明示需求为严格 JSON 对象，无 Markdown。字段 task (USB-C 受电为 usb_c_power_sink)，'+
     'voltageMv (毫伏整数)，output (双针排针为 header_2p)，dataTransfer 和 powerDelivery (布尔)，'+
+    (filterCap?'filterCap (明示滤波电容时为布尔 true，不新增参数字段)，':'')+
     (indicator?'indicator (明确要求电源指示灯时为布尔 true，仅此字段表示指示灯，不新增颜色和器件字段)，':'')+
     'preferences (紧凑 compact、手焊 hand_soldering，按此顺序组成数组，未提及则空数组)。其余未知值填 null。禁止增添字段或料号。';
   for (let attempt=0; attempt<2; attempt++) {

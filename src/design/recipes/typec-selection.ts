@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const AUTO_ID = 'rules:usb-c-select/v1';
-export const queries = ['TYPE-C-SMD_TYPE-C-6P', '5.1k 0603', '2.54-1*2','0603 红光','1k 0603 1%'];
+export const queries = ['TYPE-C-SMD_TYPE-C-6P', '5.1k 0603', '2.54-1*2','0603 红光','1k 0603 1%','0603X7R160','CL10B105K','0603B105K','0603X7R105'];
 export type Candidate = {
   code: string; name: string; footprint: string; description: string;
   voltage: string; pins: string[]; query: string;
@@ -22,6 +22,10 @@ export function classify(c: Candidate) {
       c.description.includes('发光颜色:红色;正向压降(Vf):2V;功率:60mW;正向电流:20mA;') &&
       ['1=+,2=-','1=-,2=+'].includes(pins)) return 'led';
   if (pins !== '1=1,2=2') return 'two-pins-required';
+  if (queries.slice(5).includes(c.query) && c.footprint==='C0603' &&
+      /(?:^|;)容值:1[uμµ]F;/.test(c.description) &&
+      /(?:^|;)额定电压:16V;/.test(c.description) && (!c.voltage || c.voltage==='16V') &&
+      /(?:^|;)(?:温度系数|材质\(温度系数\)):X7R(?:;|$)/.test(c.description)) return 'filterCap';
   if (c.query===queries[4] && c.footprint==='R0603' &&
       /(?:^|;)阻值:1kΩ;精度:±(?:1|0\.(?:1|25|5))%;功率:(?:62\.5|100)mW;/.test(c.description)) return 'limit';
   if (c.query === queries[1] && c.footprint === 'R0603' &&
@@ -32,7 +36,7 @@ export function classify(c: Candidate) {
   return 'parameter-mismatch';
 }
 
-export function choose(rows: Candidate[], indicator=false) {
+export function choose(rows: Candidate[], indicator=false, filterCap=false) {
   const pick = (role: string) => {
     const hits = rows.filter(c => classify(c) === role);
     // Prefer standard thick film and compact library footprint names, then stable supplier ID.
@@ -44,23 +48,25 @@ export function choose(rows: Candidate[], indicator=false) {
   const usb = pick('usb'), cc1 = pick('resistor'), output = pick('output');
   if (new Set([usb,cc1,output]).size !== 3) throw new Error('Conflicting roles');
   const base = { usb, cc1, cc2: cc1, output };
-  if (!indicator) return base;
-  const parts = {...base,limit:pick('limit'),led:pick('led')};
-  if (new Set(Object.values(parts)).size!==5) throw Error('Conflicting indicator parts');
+  const selected = filterCap ? {...base,filterCap:pick('filterCap')} : base;
+  if (new Set(Object.values(selected)).size!==3+Number(filterCap)) throw Error('Conflicting capacitor');
+  if (!indicator) return selected;
+  const parts = {...selected,limit:pick('limit'),led:pick('led')};
+  if (new Set(Object.values(parts)).size!==5+Number(filterCap)) throw Error('Conflicting indicator parts');
   return parts;
 }
 
-export async function discover(sessionId: string, dir: string, indicator=false) {
+export async function discover(sessionId: string, dir: string, indicator=false, filterCap=false) {
   const result = await invoke<Candidate[]>(sessionId, `
     const rows = [];
-    for (const query of ${JSON.stringify(indicator ? queries : queries.slice(0,3))}) {
+    for (const query of ${JSON.stringify(queries.filter((_,i)=>i<3 || (i>=5 ? filterCap : indicator)))}) {
       for (const d of (await eda.lib_Device.search(query) || []).slice(0,10)) {
         const p = d.otherProperty || {};
         if (p.Supplier !== 'LCSC' || !d.supplierId) continue;
         const pins = {};
         try {
           if (d.footprintUuid && d.symbolUuid && d.description &&
-              /^(TYPE-C-SMD_TYPE-C-6P|HDR-TH_2P-P2[.]54-V-M|R0603|LED0603-)/.test(d.footprintName)) {
+              /^(TYPE-C-SMD_TYPE-C-6P|HDR-TH_2P-P2[.]54-V-M|R0603|C0603|LED0603-)/.test(d.footprintName)) {
             const source = await eda.lib_Symbol.getDocumentSource(d.symbolUuid,d.libraryUuid);
             for (const line of source.split('\\n')) {
               if (!/Pin Number|Pin Name/.test(line)) continue;
@@ -79,9 +85,9 @@ export async function discover(sessionId: string, dir: string, indicator=false) 
   if (!result.ok || !result.value) throw new Error('Library search failed');
   const rows = result.value.map((c: Candidate) => ({ ...c, classification: classify(c) }));
   writeFileSync(join(dir,'candidates.json'), JSON.stringify(rows,null,2), {flag:'wx'});
-  return choose(rows,indicator);
+  return choose(rows,indicator,filterCap);
 }
 
-export function replaySelection(dir: string, indicator=false) {
-  return choose(JSON.parse(readFileSync(join(dir,'candidates.json'),'utf8')),indicator);
+export function replaySelection(dir: string, indicator=false, filterCap=false) {
+  return choose(JSON.parse(readFileSync(join(dir,'candidates.json'),'utf8')),indicator,filterCap);
 }
