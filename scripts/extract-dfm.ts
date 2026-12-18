@@ -179,7 +179,10 @@ function buildRules(site: Site, rows: Row[]): Rule[] {
   return rules;
 }
 
+import { requireSource } from '../src/lib/partlib/data-policy.ts';
 async function fetchRows(site: Site, offline: boolean): Promise<Row[]> {
+  requireSource('dfm-local');
+  if (!offline) requireSource(site.id === 'cn' ? 'jlc-cn' : 'jlcpcb');
   const rawPath = join(RAW_DIR, site.rawFile);
   if (offline) {
     if (!existsSync(rawPath)) throw new Error(`离线模式缺少快照：${rawPath}`);

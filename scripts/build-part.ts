@@ -32,6 +32,7 @@ import { emitSymbolFromShape } from '../src/lib/shape/symbol.ts';
 import { emitFootprintFromShape } from '../src/lib/shape/footprint.ts';
 import { emitDevice } from '../src/lib/shape/device.ts';
 import { fetchPartSource } from '../src/lib/partlib/build.ts';
+import { requireSource } from '../src/lib/partlib/data-policy.ts';
 
 const argv = process.argv.slice(2);
 const codes = argv.filter((a) => /^C\d+$/i.test(a));
@@ -141,6 +142,8 @@ async function buildOne(code: string): Promise<boolean> {
 }
 
 async function main(): Promise<void> {
+  requireSource('easyeda');
+  requireSource('local-parts');
   let ok = 0;
   let fail = 0;
   for (const code of codes) {

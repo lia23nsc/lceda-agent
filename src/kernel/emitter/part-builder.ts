@@ -16,6 +16,7 @@ import { emitFootprintFromShape } from '../../lib/shape/footprint.ts';
 import { emitDevice } from '../../lib/shape/device.ts';
 import type { ShapeCircle, ShapePad, ShapePoly, ShapeTrack } from '../../lib/shape/parser.ts';
 
+import { enabled } from '../../lib/partlib/data-policy.ts';
 export const DEFAULT_LIBRARY_DIR = resolve(import.meta.dirname, '../../../library/parts');
 
 export type BuildPartResult =
@@ -47,6 +48,8 @@ export function partFilePath(code: string, libraryDir = DEFAULT_LIBRARY_DIR): st
 /** 构建一个器件的三件套并写入本地库 */
 export async function buildPartTriad(code: string, opts: BuildPartOptions = {}): Promise<BuildPartResult> {
   const libDir = opts.libraryDir ?? DEFAULT_LIBRARY_DIR;
+  if (resolve(libDir) === DEFAULT_LIBRARY_DIR && !enabled('local-parts'))
+    return {ok:false,code:code.toUpperCase(),error:'local-parts disabled'};
   const outPath = partFilePath(code, libDir);
 
   if (!opts.force && existsSync(outPath)) {

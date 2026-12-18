@@ -17,6 +17,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fetchPartSource } from '../src/lib/partlib/build.ts';
 import { PartCache } from '../src/lib/partlib/cache.ts';
+import { requireSource } from '../src/lib/partlib/data-policy.ts';
 import { hitToQuote } from '../src/lib/partlib/lcsc.ts';
 import type { PriceTier } from '../src/lib/partlib/types.ts';
 
@@ -89,6 +90,9 @@ async function fetchPage(page: number): Promise<{ total: number; list: RawPart[]
 }
 
 async function main(): Promise<void> {
+  requireSource('jlcpcb');
+  requireSource('catalog');
+  if (WITH_GRAPHICS) requireSource('easyeda');
   console.log('▶ 预建立创基础库（第一层）');
   const first = await fetchPage(1);
   const total = first.total;

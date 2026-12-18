@@ -12,6 +12,7 @@
     "wish": "./src/cli.ts"
   },
   "scripts": {
+    "audit:data": "node scripts/audit-data.ts",
     "wish": "node src/cli.ts",
     "m0": "node scripts/m0-minimal.ts",
     "demo": "node src/cli.ts run projects/agent-demo",

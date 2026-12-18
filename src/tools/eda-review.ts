@@ -379,7 +379,7 @@ export async function edaReview(
         if (scope === 'all') {
           const table = loadDfmTable('cn');
           if (!table) {
-            notes.push('没有加载到嘉立创 DFM 规则表（rules/ 目录缺失），跳过工艺检查');
+              notes.push('DFM 规则表未启用或缺失，未验证本地工艺规则');
           } else {
             const dfmCtx = contextFromGeometry(ex.geometry);
             const dfm = runDfm(dfmCtx, table);

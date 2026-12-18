@@ -4,7 +4,7 @@
  * 为什么单独一层（见 README「三层器件库」）：
  *  · 有界：实测 351 个，一次拉完永不追加；
  *  · 免费：基础库器件免 SMT 上料费，直接影响成本模型；
- *  · 轻量：全量元数据仅 ~300KB，可随包分发，不构成可复现性风险。
+ *  · 随仓目录默认不启用，重分发需单独确认授权。
  *
  * 扩展库（733 万）不在这里，走按需拉取 + 工程内冻结。
  */
@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { PriceTier } from './types.ts';
 import { unitPriceAt } from './types.ts';
+import { enabled } from './data-policy.ts';
 
 export type BasePart = {
   lcsc: string;
@@ -40,6 +41,7 @@ export type BaseLibrary = {
 const DEFAULT_PATH = resolve(import.meta.dirname, '../../../library/base-parts.json');
 
 export function loadBaseLibrary(path = DEFAULT_PATH): BaseLibrary | null {
+  if (resolve(path) === DEFAULT_PATH && !enabled('catalog')) return null;
   if (!existsSync(path)) return null;
   try {
     return JSON.parse(readFileSync(path, 'utf-8')) as BaseLibrary;

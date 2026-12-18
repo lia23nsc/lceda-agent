@@ -7,6 +7,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { requireSource } from './data-policy.ts';
 import { dirname, join } from 'node:path';
 import type { PartMeta, PartClass } from './types.ts';
 import {
@@ -101,6 +102,7 @@ function writeGraphicsCache(code: string, src: PartSource, cacheDir?: string): v
 
 /** 拉取并解析一个器件（带本地图形缓存与失败降级） */
 export async function fetchPartSource(code: string, opts: FetchOptions = {}): Promise<PartSource> {
+  requireSource('easyeda');
   const ttl = opts.ttlMs ?? DEFAULT_TTL;
 
   if (!opts.force) {

@@ -11,6 +11,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseRecords } from '../eprj3/record.ts';
 
+import { enabled } from './data-policy.ts';
 const DEFAULT_DIR = resolve(import.meta.dirname, '../../../library/parts');
 
 export type LocalPin = {
@@ -42,11 +43,13 @@ export function localPartPath(code: string, dir = DEFAULT_DIR): string {
 }
 
 export function hasLocalPart(code: string, dir = DEFAULT_DIR): boolean {
+  if (resolve(dir) === DEFAULT_DIR && !enabled('local-parts')) return false;
   return existsSync(localPartPath(code, dir));
 }
 
 /** 读取本地器件库里的三件套；不存在返回 null */
 export function readLocalPart(code: string, dir = DEFAULT_DIR): LocalPart | null {
+  if (resolve(dir) === DEFAULT_DIR && !enabled('local-parts')) return null;
   const p = localPartPath(code, dir);
   if (!existsSync(p)) return null;
 
@@ -132,6 +135,7 @@ export function readLocalPart(code: string, dir = DEFAULT_DIR): LocalPart | null
 
 /** 列出本地库中已有的器件 */
 export function listLocalParts(dir = DEFAULT_DIR): string[] {
+  if (resolve(dir) === DEFAULT_DIR && !enabled('local-parts')) return [];
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith('.part.eprj3'))

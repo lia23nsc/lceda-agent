@@ -32,6 +32,7 @@ export type PooledPart = {
   freeLoading: boolean;
 };
 
+import { enabled } from './data-policy.ts';
 const COMMON_PATH = resolve(import.meta.dirname, '../../../library/common-parts.json');
 
 type CommonFile = {
@@ -65,6 +66,7 @@ function mapBaseCategory(cat: string): string {
 }
 
 export function loadCommonParts(path = COMMON_PATH): CommonFile | null {
+  if (resolve(path) === COMMON_PATH && !enabled('catalog')) return null;
   if (!existsSync(path)) return null;
   try {
     return JSON.parse(readFileSync(path, 'utf-8')) as CommonFile;

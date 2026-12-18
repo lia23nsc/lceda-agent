@@ -1,6 +1,9 @@
 # ---- 运行时与依赖 ----
 node_modules/
 .wish/
+candidates.json
+requirements.json
+**/transcripts/
 *.log
 
 # ---- 生成产物（可重现，不入库）----

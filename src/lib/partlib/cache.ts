@@ -11,6 +11,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { enabled, requireSource } from './data-policy.ts';
 import { join, resolve } from 'node:path';
 import type { PriceQuote, PartMeta } from './types.ts';
 
@@ -41,11 +42,17 @@ export class PartCache {
   }
 
   has(lcsc: string): boolean {
+    if (!this.allowed()) return false;
     return existsSync(this.path(lcsc));
+  }
+
+  private allowed() {
+    return this.dir !== resolve(homedir(), '.wish', 'partlib') || enabled('catalog');
   }
 
   /** 读快照；不存在返回 null。超过 TTL 时 freshness 改为 stale，但仍返回数据。 */
   read(lcsc: string): CachedPart | null {
+    if (!this.allowed()) return null;
     const p = this.path(lcsc);
     if (!existsSync(p)) return null;
     try {
@@ -65,6 +72,7 @@ export class PartCache {
   }
 
   write(lcsc: string, part: Omit<CachedPart, 'cachedAt'>): CachedPart {
+    if (!this.allowed()) requireSource('catalog');
     mkdirSync(this.dir, { recursive: true });
     const record: CachedPart = { ...part, cachedAt: new Date().toISOString() };
     writeFileSync(this.path(lcsc), JSON.stringify(record, null, 2), 'utf-8');
@@ -73,6 +81,7 @@ export class PartCache {
 
   /** 快照年龄（毫秒）；不存在返回 null */
   ageMs(lcsc: string): number | null {
+    if (!this.allowed()) return null;
     const p = this.path(lcsc);
     if (!existsSync(p)) return null;
     try {

@@ -14,6 +14,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { LcscClient, hitToQuote } from '../src/lib/partlib/lcsc.ts';
+import { requireSource } from '../src/lib/partlib/data-policy.ts';
 import type { PriceTier } from '../src/lib/partlib/types.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -113,6 +114,8 @@ function describe(h: RawHit): string {
 }
 
 async function main(): Promise<void> {
+  requireSource('easyeda');
+  requireSource('catalog');
   const client = new LcscClient({ minIntervalMs: 1200, retries: 3 });
   const byLcsc = new Map<string, CommonPart>();
   const failed: Array<{ query: string; error: string }> = [];

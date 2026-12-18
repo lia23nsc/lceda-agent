@@ -13,7 +13,6 @@ import { validateInput } from '../agent/session.ts';
 import { runCli, listSessions, invoke, locateCli, openProject } from '../lceda/cli.ts';
 import { auditCanvas } from '../lceda/canvas-health.ts';
 import { refdesPrefix, nextDesignator } from '../lib/partlib/refdes.ts';
-import { loadPool } from '../lib/partlib/part-pool.ts';
 import { findSpot } from '../kernel/layout/spot.ts';
 import { toolFailure } from './tool-error.ts';
 import {
@@ -118,7 +117,7 @@ export const freshSessionProbe = `
   return 'notLoggedIn';
 `;
 
-async function openFreshSession(cliPath: string): Promise<string> {
+export async function openFreshSession(cliPath: string): Promise<string> {
   const before = await listSessions({cliPath});
   if (!before.ok || !Array.isArray(before.value)) throw Error('Cannot verify existing EDA sessions');
   const opened = await openProject('', { cliPath, retries: 1 });
@@ -442,38 +441,7 @@ export async function edaSearch(
       }
     }
 
-    // ---- 同时查本地库 ----
-    //
-    // 本地库（library/parts/*.part.eprj3）里的器件是 B 路径自己构建出来的，
-    // 官方综合库里查不到。之前 eda_search 只查官方库，于是
-    // 「搜 C1525 返回一堆 UC1525AL / CY7C1525 芯片」——按 C 码搜反而不准，
-    // 而 C1525 明明就在本地库里。
-    const { localPartPath, readLocalPart } = await import('../lib/partlib/local-lib.ts');
-    const { existsSync } = await import('node:fs');
-    const localHits: Array<{ lcsc: string; name: string; package: string }> = [];
-    if (requested.length) {
-      for (const code of requested) {
-        const lp = readLocalPart(code);
-        if (lp) localHits.push({ lcsc: code, name: lp.title, package: lp.package });
-      }
-    } else {
-      // 关键词：在本地库的 26+ 个器件里做个包含匹配
-      try {
-        const { loadPool } = await import('../lib/partlib/part-pool.ts');
-        for (const p of loadPool()) {
-          if (localPartPath(p.lcsc) && existsSync(localPartPath(p.lcsc))) {
-            const hay = `${p.name} ${p.model} ${p.package} ${p.category}`.toLowerCase();
-            if (hay.includes(kw.toLowerCase())) {
-              localHits.push({ lcsc: p.lcsc, name: p.name, package: p.package });
-            }
-          }
-        }
-      } catch {
-        /* 本地库读不到不影响主流程 */
-      }
-    }
-
-    if (hits.length === 0 && localHits.length === 0) {
+    if (hits.length === 0) {
       return {
         ok: true,
         data: {
@@ -490,19 +458,13 @@ export async function edaSearch(
       ok: true,
       data: {
         keyword: kw,
-        count: hits.length + localHits.length,
-        /** 本地库命中（优先用，A 路径可直接放） */
-        ...(localHits.length ? { localDevices: localHits } : {}),
-        /** 官方综合库命中 */
+        count: hits.length,
         devices: hits.map((h) => ({
           lcsc: h.supplierId ?? '',
           name: h.name,
           libraryUuid: h.libraryUuid,
         })),
-        hint:
-          localHits.length > 0
-            ? `本地库命中 ${localHits.length} 个（${localHits.map((x) => x.lcsc).join('/')}），这些可直接 eda_place；其余来自官方综合库`
-            : '**上面 devices[].lcsc 里的 C 码都是从库里搜出来的、真实存在**，直接拿去用就行' +
+        hint: '**上面 devices[].lcsc 里的 C 码都是从库里搜出来的、真实存在**，直接拿去用就行' +
               '——想确认封装能不能放，用 **eda_check_footprint({lcscs:[...]}) 一次批量查**，' +
               '**不要逐个再 eda_search 一遍**（那些结果本来就存在，重搜纯属白烧步数）',
       },
@@ -721,15 +683,9 @@ export async function edaPlace(
     // 位号：显式写入（刚放置时是 U?）
     // **位号按器件类别取前缀**：编辑器对所有器件都给 "U?"，
     // 直接取字母部分会让电容电阻全叫 U1/U2/U3，没法按位号找料，
-    // 也没法用位号做增量修改。类别从器件池查。
+    // 也没法用位号做增量修改。类别由官方器件名称推断。
     await getDesignator({ sessionId: c.sessionId, cliPath: cli }, componentId); // 确保器件已生成默认位号
-    const pooled = loadPool().find((x) => x.lcsc.toUpperCase() === lc);
-    // 池里查不到 category 时（用户给的 C 码常常不在池里），用**编辑器的器件名称**兜底：
-    // 官方库的名字带足类型信息，实测
-    //   C9900014224 → "CAP,MLCC,X7R,100nF,10V,..."
-    //   C9900012741 → "IC,LDO,PT5108-33,3.3V,SOT23-5"
-    // 比 C 码本身有用得多。只用 C 码兜底会把一切都判成 U。
-    const prefix = refdesPrefix(pooled?.category ?? '', pooled?.model ?? pooled?.name ?? dev.name ?? lc);
+    const prefix = refdesPrefix('', dev.name ?? lc);
     const usedDes = Object.values(edaState(ctx).placed ?? {}).map((p) => p.designator);
     const compsNow = await listComponents({ sessionId: c.sessionId, cliPath: cli });
     const name = input.designator?.trim() || nextDesignator(prefix, new Set([...usedDes, ...compsNow.map((x) => x.designator)]));

@@ -507,7 +507,7 @@ async function verifyTool(input: { layers?: string[] }, ctx: ToolContext): Promi
       try {
         const table = loadDfmTable('cn');
         if (!table) {
-          return { id: 'fab', status: 'skip' as const, summary: '规则表缺失（rules/dfm-jlc-cn.yaml）', diagnostics: [] };
+          return { id: 'fab', status: 'skip' as const, summary: 'DFM 规则表未启用或缺失，未验证本地工艺规则', diagnostics: [] };
         }
         const txt = readFileSync(pcbPath, 'utf-8');
         const { diagnostics, checked, skipped } = runDfm(contextFromPcb(txt), table);

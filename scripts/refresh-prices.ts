@@ -10,6 +10,7 @@
 
 import { join, resolve } from 'node:path';
 import { loadWatchlist, refreshPrices } from '../src/lib/partlib/refresh.ts';
+import { requireSource } from '../src/lib/partlib/data-policy.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const argv = process.argv.slice(2);
@@ -21,6 +22,8 @@ function flag(name: string): string | undefined {
 }
 
 async function main(): Promise<void> {
+  requireSource('easyeda');
+  requireSource('catalog');
   const codesArg = flag('codes');
   const watchlistPath = resolve(ROOT, flag('watchlist') ?? join('prices', 'watchlist.json'));
 

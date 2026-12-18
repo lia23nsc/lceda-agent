@@ -10,6 +10,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { enabled } from '../../lib/partlib/data-policy.ts';
 import type { Diagnostic } from '../../lib/eprj3/validate.ts';
 import { extractGeometry, mil2mm } from './geometry.ts';
 import type { PcbGeometry } from './geometry.ts';
@@ -97,6 +98,7 @@ export function parseDfmYaml(text: string): DfmRuleTable {
 }
 
 export function loadDfmTable(site: 'cn' | 'global' = 'cn', dir = RULES_DIR): DfmRuleTable | null {
+  if (resolve(dir) === RULES_DIR && !enabled('dfm-local')) return null;
   const p = join(dir, `dfm-jlc-${site}.yaml`);
   if (!existsSync(p)) return null;
   try {

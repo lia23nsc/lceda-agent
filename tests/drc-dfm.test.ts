@@ -1,4 +1,7 @@
 import { test } from 'node:test';
+import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { runDrc, DEFAULT_DRC } from '../src/kernel/checker/drc.ts';
 import {
@@ -195,9 +198,15 @@ test('DFM：needsReview 的规则不参与判定，只列为跳过', () => {
   assert.ok(skipped.some((s) => s.includes('boardThickness')));
 });
 
-test('DFM：真实规则表可加载且站点正确', () => {
-  const cn = loadDfmTable('cn');
-  const global = loadDfmTable('global');
+test('DFM：合成双站规则表可加载且站点正确', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'wish-dfm-'));
+  t.after(() => rmdirSync(dir));
+  const files = ['cn', 'global'].map(site => join(dir, 'dfm-jlc-'+site+'.yaml'));
+  writeFileSync(files[0]!, SAMPLE_YAML);
+  writeFileSync(files[1]!, SAMPLE_YAML.replace('site: cn','site: global').replace('"max":64','"max":8'));
+  const cn = loadDfmTable('cn',dir);
+  const global = loadDfmTable('global',dir);
+  for(const file of files) unlinkSync(file);
   assert.ok(cn, '应能加载中国站规则表');
   assert.ok(global, '应能加载海外站规则表');
   assert.equal(cn!.site, 'cn');

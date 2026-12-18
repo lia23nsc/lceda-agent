@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync, existsSync } from 'node:fs';
 import { splitPartDocs } from '../src/lceda/import-part.ts';
-import { localPartPath } from '../src/lib/partlib/local-lib.ts';
 
 test('切分：.part.eprj3 能拆成 SYMBOL / FOOTPRINT / DEVICE 三个文档', () => {
-  const p = localPartPath('C1525');
-  if (!existsSync(p)) {
-    console.log('  （本地库没有 C1525，跳过）');
-    return;
-  }
-  const docs = splitPartDocs(readFileSync(p, 'utf-8'));
+  const records=['SYMBOL','FOOTPRINT','DEVICE'].map(docType=>
+    JSON.stringify({type:'DOCHEAD'})+'||'+JSON.stringify({docType,uuid:'test-'+docType})+'|');
+  const docs=splitPartDocs(records.join('\n'));
   const types = docs.map((d) => d.type).sort();
   assert.deepEqual(types, ['DEVICE', 'FOOTPRINT', 'SYMBOL'], `实际：${types.join(',')}`);
   for (const d of docs) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { choose, classify, queries, type Candidate } from '../src/design/recipes/typec-selection.ts';
+import { choose, classify, queries, replayCandidates, type Candidate } from '../src/design/recipes/typec-selection.ts';
 
 const usb: Candidate = {
   code: 'C11', name: 'socket', footprint: 'TYPE-C-SMD_TYPE-C-6P',
@@ -13,6 +13,14 @@ const resistor: Candidate = {
 };
 const output = { ...resistor, code:'C13', name:'header', query:queries[2]!,
   description:'插针结构:1x2P;间距:2.54mm;', footprint:'HDR-TH_2P-P2.54-V-M' };
+
+test('重放保留参与排序的候选并去掉无关记录和额外字段',()=>{
+  const rows=[usb,output,resistor,{...resistor,code:'C98',raw:'private'}, {...usb,code:'C99',pins:[]}];
+  const saved=replayCandidates(rows);
+  assert.equal(saved.length,4);
+  assert.ok(!JSON.stringify(saved).includes('private'));
+  assert.deepEqual(choose(saved),choose(rows));
+});
 
 test('selection is independent of result order and has no fixed code fallback', () => {
   const rows = [usb, output, resistor, {...usb, code:'C99', footprint:usb.footprint+'-1'}];

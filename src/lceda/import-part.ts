@@ -22,9 +22,9 @@
  * `IMPORT_API_UNAVAILABLE`，并提示改走 B 路径 —— 不会假装成功。
  */
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { invoke, locateCli } from '../lceda/cli.ts';
-import { localPartPath, readLocalPart } from '../lib/partlib/local-lib.ts';
+import { hasLocalPart, localPartPath, readLocalPart } from '../lib/partlib/local-lib.ts';
 
 export type PartDoc = { type: 'SYMBOL' | 'FOOTPRINT' | 'DEVICE'; uuid: string; source: string };
 
@@ -92,7 +92,7 @@ export async function importLocalPart(
     return { ok: false, error: { code: 'NO_CLI', message: found.error ?? '找不到嘉立创EDA CLI' } };
   }
   const path = localPartPath(code);
-  if (!existsSync(path)) {
+  if (!hasLocalPart(code)) {
     return {
       ok: false,
       error: {

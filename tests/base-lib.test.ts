@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtempSync,writeFileSync,unlinkSync,rmdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {
   loadBaseLibrary,
+  type BaseLibrary,
   filterByCategory,
   filterByPackage,
   isBasePart,
@@ -11,10 +15,19 @@ import {
   priceAt,
 } from '../src/lib/partlib/base-lib.ts';
 
-const lib = loadBaseLibrary();
+const lib:BaseLibrary={source:'synthetic',fetchedAt:'2026-01-01',total:351,
+  parts:Array.from({length:351},(_,i)=>({
+    lcsc:'C'+(800000000+i),model:'fixture-'+i,name:'test',brand:'mock',package:'0603',
+    category:i<200?'Chip Resistor':'MLCC',stock:i,moq:1,attributes:{},
+    tiers:[1,10].map(qty=>({qty,unit:{amount:1/qty,currency:'USD' as const}}))
+  }))};
 
-test('基础库可加载且总数符合实测', () => {
-  assert.ok(lib, '基础库文件应存在（scripts/build-base-library.ts 生成）');
+test('合成基础库数量一致', () => {
+  const dir=mkdtempSync(join(tmpdir(),'wish-base-'));
+  const file=join(dir,'synthetic.json');
+  writeFileSync(file,JSON.stringify(lib));
+  try { assert.deepEqual(loadBaseLibrary(file),lib); }
+  finally { unlinkSync(file); rmdirSync(dir); }
   assert.equal(lib!.total, 351);
   assert.equal(lib!.parts.length, 351);
 });
@@ -83,6 +96,6 @@ test('价格取值：按数量落档', () => {
 test('覆盖度评估：基础库几乎没有 MCU', () => {
   const report = coverage(lib!, ['Chip Resistor', 'MLCC', 'Microcontroller', 'Voltage Regulators']);
   const mcu = report.find((r) => r.need === 'Microcontroller');
-  assert.ok(mcu && mcu.hits === 0, '基础库不应包含 MCU —— 这是成本模型必须知道的事实');
+  assert.ok(mcu && mcu.hits === 0, '此夹具不含 MCU');
   assert.ok(report.find((r) => r.need === 'Chip Resistor')!.enough);
 });

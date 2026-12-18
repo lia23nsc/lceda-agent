@@ -69,6 +69,12 @@ export function choose(rows: Candidate[], indicator=false, filterCap=false, regu
   return parts;
 }
 
+export function replayCandidates(rows:Candidate[]) {
+  const roles = new Set(['usb','resistor','output','limit','led','filterCap','ldo']);
+  return rows.filter(row=>roles.has(classify(row))).map(({code,name,footprint,description,voltage,pins,query})=>
+    ({code,name,footprint,description,voltage,pins,query}));
+}
+
 export async function discover(sessionId: string, dir: string, indicator=false, filterCap=false, regulated=false, dual=false) {
   const result = await invoke<Candidate[]>(sessionId, `
     const rows = [];
@@ -96,9 +102,10 @@ export async function discover(sessionId: string, dir: string, indicator=false, 
     return rows;
   `);
   if (!result.ok || !result.value) throw new Error('Library search failed');
-  const rows = result.value.map((c: Candidate) => ({ ...c, classification: classify(c) }));
-  writeFileSync(join(dir,'candidates.json'), JSON.stringify(rows,null,2), {flag:'wx'});
-  return choose(rows,indicator,filterCap,regulated,dual);
+  const selected = choose(result.value,indicator,filterCap,regulated,dual);
+  const rows = replayCandidates(result.value);
+  writeFileSync(join(dir,'candidates.json'), JSON.stringify(rows,null,2), {flag:'wx',mode:0o600});
+  return selected;
 }
 
 export function replaySelection(dir: string, indicator=false, filterCap=false, regulated=false, dual=false) {

@@ -36,7 +36,9 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+import { requireSource } from '../src/lib/partlib/data-policy.ts';
 async function fetchText(url: string): Promise<string> {
+  requireSource('oshwhub');
   const res = await fetch(url, { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${url}`);
   return res.text();
@@ -63,6 +65,7 @@ export async function listHomepageProjects(): Promise<Array<{ uuid: string; name
 
 /** 单项目详情 */
 export async function fetchProject(uuid: string): Promise<ProjectMeta | null> {
+  requireSource('oshwhub');
   const res = await fetch(`https://oshwhub.com/api/project/${uuid}`, { headers: { 'User-Agent': UA } });
   if (!res.ok) return null;
   const data = (await res.json()) as {

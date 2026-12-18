@@ -2,24 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { auditPads, type FootprintPad } from '../src/lceda/footprint-audit.ts';
 
-/** 真实的 SOT-23-5 坐标（从 library/parts/C9900012741.part.eprj3 读出来的） */
-const SOT23_POS: Array<[string, number, number]> = [
-  ['1', 32.13, 35.93],
-  ['2', 32.13, -1.46],
-  ['3', 32.13, -38.86],
-  ['4', -54.49, -38.87],
-  ['5', -54.49, 35.93],
-];
+const SOT23_POS: Array<[string, number, number]> =
+  Array.from({length:5},(_,i)=>[String(i+1),i<3?40:-40,((i%3)-1)*36]);
 
 const sot23 = (h: number): FootprintPad[] =>
-  SOT23_POS.map(([num, x, y]) => ({ num, x, y, w: 23.622, h }));
+  SOT23_POS.map(([num, x, y]) => ({ num, x, y, w: 24, h }));
 
-test('封装体检：焊盘高 39.37 > pitch 37.4 → 报重叠', () => {
+test('封装体检：焊盘高 39.37 > pitch 36.0 → 报重叠', () => {
   const r = auditPads(sot23(39.37));
   assert.equal(r.verdict, 'overlap');
   assert.ok(r.overlaps.length > 0, '应报出重叠');
-  // 引脚间距应该是 37.4 左右
-  assert.ok(r.pitch.y !== null && Math.abs(r.pitch.y - 37.4) < 0.1, `pitch.y=${r.pitch.y}`);
+  // 引脚间距应该是 36.0 左右
+  assert.ok(r.pitch.y !== null && Math.abs(r.pitch.y - 36.0) < 0.1, `pitch.y=${r.pitch.y}`);
   assert.match(r.message, /物理重叠/);
   assert.match(r.message, /短路/);
 });
@@ -31,11 +25,11 @@ test('封装体检：修成 34.4 后不再重叠', () => {
   assert.match(r.message, /无重叠/);
 });
 
-test('封装体检：两侧焊盘（x 相差 86.6）不该被误判', () => {
-  // 即使 y 完全相同，x 差 86.6 > 焊盘宽 23.6，就不是重叠
+test('封装体检：两侧焊盘（x 相差 80）不该被误判', () => {
+  // 即使 y 完全相同，x 差 80 > 焊盘宽 23.6，就不是重叠
   const pads: FootprintPad[] = [
-    { num: '1', x: 32.13, y: 0, w: 23.622, h: 34.4 },
-    { num: '4', x: -54.49, y: 0, w: 23.622, h: 34.4 },
+    { num: '1', x: 40, y: 0, w: 24, h: 34.4 },
+    { num: '4', x: -40, y: 0, w: 24, h: 34.4 },
   ];
   const r = auditPads(pads);
   assert.equal(r.verdict, 'ok');
