@@ -64,6 +64,7 @@ function usage(): void {
   wish lceda open <工程>       打开工程并返回 session
   wish lceda api <关键词>      查官方 API 签名
   wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
+  wish agent power-review <已验收目录>
   wish agent power-plan <需求.json> [--budget-only | [--from 已验收目录] [--build 新目录]]
   wish agent typec-reference <新目录> (--reference-parts | --auto-parts) --require-fab [--deterministic] [--goal "需求"] [--max-steps 24]
                                                                         固定 USB-C 参考流程
@@ -1128,6 +1129,12 @@ async function main(): Promise<void> {
       break;
     }
     case 'agent': {
+      if(rest[0]==='power-review'){
+        if(rest.length!==2) throw Error('用法: wish agent power-review <已验收目录>');
+        const {powerReview}=await import('./agents/power-review.ts');
+        console.log(JSON.stringify(await powerReview(resolve(rest[1]!)),null,2));
+        break;
+      }
       if(rest[0]==='power-plan'){
         const {powerCommand}=await import('./agents/power-command.ts');
         await powerCommand(rest.slice(1));
