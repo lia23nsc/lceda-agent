@@ -1,5 +1,5 @@
 import {lineLineDistance,padLineDistance,pointSegmentDistance} from '../checker/geometry.ts';
-type Pad={net:string;layer:number;x:number;y:number;w:number;h:number;angle:number};
+type Pad={net:string;layer:number;x:number;y:number;w:number;h:number;angle:number;pin?:string};
 type Line={net:string;layer:number;x1:number;y1:number;x2:number;y2:number};
 
 // Inspect the segment crossing the pad boundary, including bends inside the pad.

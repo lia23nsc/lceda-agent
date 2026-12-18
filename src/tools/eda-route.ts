@@ -258,12 +258,18 @@ export async function edaPcbRoute(
       const readCopper=async()=>invoke<import('../kernel/layout/pad-exits.ts').RouteGeometry & {remaining:number|null}>(
         copperSession,`
         const pads=await eda.pcb_PrimitivePad.getAll();
+        const owners=await eda.pcb_PrimitiveComponent.getAll().catch(()=>[]);
+        function pinName(p){
+          const match=owners.filter(c=>c.primitiveId && String(p.primitiveId).startsWith(c.primitiveId));
+          return match.length===1 && match[0].designator && p.padNumber!=null
+            ? match[0].designator+'.'+p.padNumber : '';
+        }
         const lines=await eda.pcb_PrimitiveLine.getAll();
         const vias=await eda.pcb_PrimitiveVia.getAll();
         const rats=await eda.pcb_Document.getRatlines();
         return {
           remaining:Array.isArray(rats?.items)?rats.items.length:null,
-          pads:pads.map(p=>({net:p.net,layer:Number(p.layer),x:Number(p.x),y:Number(p.y),
+          pads:pads.map(p=>({pin:pinName(p),net:p.net,layer:Number(p.layer),x:Number(p.x),y:Number(p.y),
             w:Number(p.pad?.[1]),h:Number(p.pad?.[2]),angle:Number(p.rotation||0)})),
           vias:vias.map(v=>({net:v.net,x:Number(v.x),y:Number(v.y),diameter:Number(v.diameter)||30})),
           lines:lines.map(l=>({id:l.primitiveId,width:Number(l.lineWidth),net:l.net,layer:Number(l.layer),
@@ -295,16 +301,16 @@ export async function edaPcbRoute(
         c.ratlines=geom.remaining;
       }
       const padExits=geom?{...inspectExits(geom.pads,geom.lines),corrected}:null;
+      const copper=geom?(await import('../kernel/layout/board-rules.ts')).compactCopper(geom):undefined;
       const remaining = c.ratlines === null ? '飞线数未能读取' : '剩 ' + c.ratlines + ' 条飞线';
-      return {
-        ok: true,
-        data: {
-          engine: 'official',
+      const data = {
+          engine: 'official' as const,
           jobState: v.state,
           progress: v.progress,
           seconds: Number(ms),
           traces: c.lines,
           padExits,
+          copper,
           vias: c.vias,
           ratlinesAfter: c.ratlines,
           complete: v.state === 'completed' && c.ratlines === 0,
@@ -314,8 +320,9 @@ export async function edaPcbRoute(
           hint: c.ratlines===0
             ? '官方布线及回读完成，继续检查出线与官方 DRC。'
             : remaining+'，制造前必须完成剩余连接。',
-        },
       };
+      if(copper && JSON.stringify({ok:true,data}).length>3900) data.copper=undefined;
+      return {ok:true,data};
     }
 
     const style = input.style ?? 'L';
