@@ -1,5 +1,9 @@
 # 许愿式硬件开发 Agent（嘉立创EDA 可接入）
 
+## 许可
+
+本项目自有代码和文档采用 [Apache License 2.0](LICENSE)。第三方材料保留各自的许可。仓库中的 [EasyEDA Format Skill](vendor/easyeda-format-skill-main/LICENSE) 及其压缩包 `vendor/efs.zip` 采用 MIT 许可，版权归 EasyEDA 所有。再分发这些材料时请保留原版权和许可声明。
+
 > **开发接手**　从 [M1 工作流与任务队列](docs/development/ROADMAP.md) 开始。当前代码状态看 [交接记录](HANDOFF.md)。下文的旧版测试计数与部分示例来自早期文件生成路径。
 
 从一句产品构想出发，自动拆解功能指标、选型、成本与结构约束，端到端产出**可编辑**的原理图 / PCB / BOM / 制造文件；
