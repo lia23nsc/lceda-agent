@@ -71,6 +71,15 @@ test('只替换斜出焊盘的铜线，保留端点、网络、层和宽度，�
   assert.equal(straighten({pads:[pad],lines:[{...l,layer:11}],vias:[]}).length,0);
 });
 
+test('短斜线仍检查直角候选，保留端点和线宽',()=>{
+  const pad={net:'V',x:0,y:0,w:20,h:20,angle:0,layer:1};
+  const l={id:'a',net:'V',x1:0,y1:0,x2:24,y2:5,layer:1,width:6};
+  const segments=straighten({pads:[pad],lines:[l],vias:[]})[0]!.segments;
+  assert.equal(inspectExits([pad],segments).diagonal.length,0);
+  assert.ok(segments.every(s=>s.width===6));
+  assert.equal(segments.at(-1)?.y2,5);
+});
+
 test('跨电路功率预检与可执行配方分离',()=>{
   const other={...request,inputMv:12000,connector:'barrel'};
   assert.equal(checkLoads(other).demandUw,315000);

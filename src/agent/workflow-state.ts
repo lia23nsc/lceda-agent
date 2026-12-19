@@ -835,7 +835,7 @@ export function settle(state: FlowState, receipt: Receipt): Check<FlowState> {
       if (data.engine !== 'official' || data.jobState !== 'completed' || routingState(data) !== 'complete') {
         return evidenceMissing('ROUTE 必须由官方引擎完成且明确读到 0 飞线');
       }
-      if(current.spec.regulatedMv && !verifiedExits(data.padExits,current.nets.reduce((n,net)=>n+net.pins.length,0)))
+      if(!verifiedExits(data.padExits,current.nets.reduce((n,net)=>n+net.pins.length,0)))
         return evidenceMissing('焊盘出线检查不完整或仍有斜线，停止制造导出');
       return finish(current, pending, 'PCB_REVIEW');
     }

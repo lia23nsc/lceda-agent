@@ -107,6 +107,24 @@ function dependencies(session: MemorySession) {
   };
 }
 
+test('非稳压板必须启用直出并拒绝缺失、斜出和未知回执', async () => {
+  for(const padExits of [null,{checked:12,unknown:0,diagonal:[{}]},{checked:12,unknown:1,diagonal:[]}]){
+    const harness=dependencies(new MemorySession());
+    const call=harness.deps.call;
+    let enabled=false;
+    harness.deps.call=async(name,input,ctx)=>{
+      const r=await call(name,input,ctx);
+      if(name!=='eda_pcb_route'||!r.ok) return r;
+      enabled=(input as {straightExits?:boolean}).straightExits===true;
+      return {ok:true,data:{...r.data as object,padExits}};
+    };
+    const result=await runWorkflow(initial(24),harness.deps);
+    assert.equal(enabled,true);
+    assert.equal(result.ok,false);
+    assert.equal(harness.counts().callNames.at(-1),'eda_pcb_route');
+  }
+});
+
 test('正常轨迹串行执行 16 步：15 次工具、1 次提案、1 次复核', async () => {
   const session = new MemorySession();
   const harness = dependencies(session);

@@ -62,7 +62,7 @@ export async function powerReview(dir:string,profile?:string){
   const connector=edgeReview(outline.toString(),table);
   const events=TranscriptStore.load(verified.value.transcriptPath).events;
   const route=events.slice().reverse().find(event=>event.ev==='step' && event.tool==='eda_pcb_route');
-  const exits=route?.ev==='step'?(route.result as {padExits?:{checked:number;unknown:number;diagonal:unknown[]}})?.padExits:null;
+  const exits=route?.ev==='step'?(route.result as {padExits?:{checked:number;unknown:number;diagonal:unknown[];corrected?:number}})?.padExits:null;
   const copper=route?.ev==='step'?(route.result as {copper?:CopperEvidence})?.copper:undefined;
   const regulated=verified.value.nets.some(n=>n.name==='3V3');
   const rules:BoardRules=profile?JSON.parse(readFileSync(profile,'utf8')):{
@@ -76,5 +76,5 @@ export async function powerReview(dir:string,profile?:string){
   const checks=auditBoard(parts,copper,rules);
   if(!rules.connectors.length) checks.unshift({check:'J1 overhangMm',status:'unknown',measured:null,reason:'缺少机械约束'});
   return {connector,checks,components:verified.value.placements.length,nets:verified.value.nets.length,
-    padExits:exits?{checked:exits.checked,unknown:exits.unknown,diagonal:exits.diagonal.length}:null};
+    padExits:exits?{checked:exits.checked,unknown:exits.unknown,diagonal:exits.diagonal.length,corrected:exits.corrected}:null};
 }

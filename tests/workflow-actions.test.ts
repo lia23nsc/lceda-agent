@@ -93,7 +93,7 @@ test('所有固定阶段只生成迁移表规定的参数', () => {
   assert.deepEqual(wireInput.nets.map((net) => net.name), ['VBUS_5V', 'GND', 'CC1', 'CC2']);
   assert.deepEqual(wireInput.nets[1]?.pins, ['J1.A12', 'J1.B12', 'P1.2', 'R1.2', 'R2.2']);
   assert.deepEqual(seen[10]?.input, { width: 1150, height: 1100 });
-  assert.deepEqual(seen[12]?.input, { engine: 'official', rulesPreset: 'fine', skipNets: [] });
+  assert.deepEqual(seen[12]?.input, { engine: 'official', rulesPreset: 'fine', skipNets: [], straightExits:true });
   assert.deepEqual(seen[14]?.input, {});
   assert.deepEqual(seen[15]?.input, {});
   assert.equal(state.status, 'done');

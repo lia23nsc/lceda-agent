@@ -32,7 +32,7 @@ const FIXED_ACTIONS: Partial<Record<Action['stage'], Omit<Action, 'stage' | 'too
   SYNC: { input: { resetTraces: true } },
   OUTLINE: { input: { width: 1150, height: 1100 } },
   LAYOUT: { input: { engine: 'cluster', gap: 120 } },
-  ROUTE: { input: { engine: 'official', rulesPreset: 'fine', skipNets: [] } },
+  ROUTE: { input: { engine: 'official', rulesPreset: 'fine', skipNets: [], straightExits:true } },
   PCB_REVIEW: { input: { scope: 'pcb' } },
   FAB: { input: {} },
   VERIFY: { input: {} },
@@ -311,7 +311,6 @@ export function nextAction(state: FlowState, proposal?: unknown): Check<Action> 
       tool: TOOL[current.stage],
       // Reserve clearance around the USB shell through-holes on the regulated board.
       input: current.stage === 'LAYOUT' && current.spec.regulatedMv ? {engine:'cluster',gap:240,regulatorGroup:true} :
-        current.stage === 'ROUTE' && current.spec.regulatedMv ? {...fixed.input,straightExits:true} :
         current.stage === 'SEARCH' ? { keyword: codes.join(' ') } :
         current.stage === 'FOOTPRINT' ? { lcscs: codes } : structuredClone(fixed.input),
     };

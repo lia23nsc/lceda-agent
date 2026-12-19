@@ -20,6 +20,11 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+function editorEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !/^(?:WISH_OPENAI_KEY|DEEPSEEK_API_KEY|QWEN_TOKEN_PLAN_CN_API_KEY|OPENAI_API_KEY|DASHSCOPE_API_KEY)$/i.test(key)));
+}
+
 /** 官方 CLI 的常见安装位置（国内版在前；实测有装到非标准盘的，所以还要查进程） */
 export const CANDIDATE_PATHS = [
   'C:/Program Files/lceda-pro/lceda-pro.exe',
@@ -41,7 +46,7 @@ export function locateCliViaProcess(): string | null {
         '-Command',
         "Get-Process | Where-Object { $_.ProcessName -match '^(lceda|easyeda)' } | Select-Object -ExpandProperty Path -Unique",
       ],
-      { encoding: 'utf-8', timeout: 20_000, windowsHide: true },
+      { encoding: 'utf-8', timeout: 20_000, windowsHide: true, env:editorEnv() },
     );
     for (const line of out.split('\n')) {
       const p = line.trim();
@@ -172,6 +177,7 @@ export async function runCli<T = unknown>(
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       const { stdout } = await execFileAsync(cli, args, {
+        env:editorEnv(),
         timeout: opts.timeoutMs ?? 120_000,
         maxBuffer: 32 * 1024 * 1024,
         windowsHide: true,
@@ -225,7 +231,7 @@ export async function doctor(
   const found = locateCli(opts.cliPath);
   if (!found.found) return { ok: false, detail: found.error ?? '未找到 CLI' };
   try {
-    const { stdout } = await execFileAsync(found.path!, ['--help'], { timeout: 20_000, windowsHide: true });
+    const { stdout } = await execFileAsync(found.path!, ['--help'], { timeout: 20_000, windowsHide: true, env:editorEnv() });
     const firstLine = stdout.split('\n')[0]?.trim() ?? '';
     // 老版本（如 4.1.60）没有内置 CLI：--help 会落到内嵌 node，输出 "Usage: node [options] ..."
     if (/^Usage:\s*node\b/i.test(firstLine)) {

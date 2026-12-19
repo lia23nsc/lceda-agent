@@ -57,7 +57,7 @@ export function straighten({pads,lines,vias}:RouteGeometry) {
         }) && !vias.some(v=>v.net!==net &&
           pointSegmentDistance(v.x,v.y,s.x1,s.y1,s.x2,s.y2)<6+(v.diameter+width)/2);
     };
-    for(let d=Math.min(Math.abs(dx),Math.abs(dy))-width;d>=0;d=Math.max(-1,d-2)){
+    for(let d=Math.max(0,Math.min(Math.abs(dx),Math.abs(dy))-width);d>=0;d=d===0?-1:Math.max(0,d-2)){
       const x=Math.sign(dx)*d,y=Math.sign(dy)*d;
       const variants=[[[x2-x,y1],[x2,y1+y]],[[x1,y2-y],[x1+x,y2]]];
       for(const turns of variants){

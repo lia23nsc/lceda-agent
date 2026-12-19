@@ -179,9 +179,9 @@ export const fixtureSteps: FixtureStep[] = [
     action: {
       stage: 'ROUTE',
       tool: 'eda_pcb_route',
-      input: { engine: 'official', rulesPreset: 'fine', skipNets: [] },
+      input: { engine: 'official', rulesPreset: 'fine', skipNets: [], straightExits:true },
     },
-    data: { engine: 'official', jobState: 'completed', ratlinesAfter: 0, complete: true },
+    data: { engine: 'official', jobState: 'completed', ratlinesAfter: 0, complete: true, padExits:{checked:16,unknown:0,diagonal:[]} },
   },
   {
     action: { stage: 'PCB_REVIEW', tool: 'eda_review', input: { scope: 'pcb' } },
