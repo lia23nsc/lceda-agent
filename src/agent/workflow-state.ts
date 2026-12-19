@@ -642,7 +642,7 @@ function requiredNets(value: unknown): PinNet[] | null {
   return nets.every((net): net is PinNet => net !== null) ? nets : null;
 }
 
-function reviewedSuccessfully(data: Record<string, unknown>, scope: 'sch' | 'pcb', count:number): boolean {
+export function reviewedSuccessfully(data: Record<string, unknown>, scope: 'sch' | 'pcb', count:number): boolean {
   if (data.scope !== scope ||
     (data.verdict !== 'pass' && data.verdict !== 'warn') ||
     !emptyArray(data.mustFix) ||

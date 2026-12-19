@@ -1,0 +1,46 @@
+import {askJson,parsePlan,validateWiring,type PinMap,type DesignPlan} from './open-design.ts';
+import type {LlmProvider} from '../agent/types.ts';
+import {reviewedSuccessfully} from '../agent/workflow-state.ts';
+
+type Call=(stage:string,tool:string,input:Record<string,unknown>)=>Promise<Record<string,any>>;
+type Device={lcsc:string;name:string};
+export async function schematic(goal:string,design:DesignPlan,provider:LlmProvider,call:Call){
+  const {parts,questions}=parsePlan(design);
+  if(questions.length)throw Error('需求尚未确认');
+  const selected=new Map<string,Device>();
+  for(const {query,purpose} of parts){
+    if(selected.has(query))continue;
+    const {devices}=await call('SEARCH','eda_search',{keyword:query,limit:8});
+    const model=query.match(/STM32[A-Z0-9]{6,}/i)?.[0]?.toUpperCase();
+    const choices:Device[]=devices.filter((d:Device)=>/^C\d+$/.test(d.lcsc)&&d.name&&
+      (!model||d.name.toUpperCase()===model)&&(!/^C\d+$/.test(query)||d.lcsc===query))
+      .map(({lcsc,name}:Device)=>({lcsc,name}));
+    if(!choices.length)throw Error('官方库无匹配器件 '+query);
+    const exact=choices.find(d=>d.name===query||d.lcsc===query);
+    selected.set(query,exact??await askJson(provider,'从候选中选择符合规格的一项，返回 {"lcsc":"候选编号"}，不确定返回空字符串。',{query,purpose,choices},v=>{
+      const d=choices.find(c=>c.lcsc===(v as Device)?.lcsc);
+      if(!d)throw Error('未确认候选 '+query);
+      return d;
+    }));
+  }
+  const codes=[...new Set([...selected.values()].map(d=>d.lcsc))];
+  for(let i=0;i<codes.length;i+=12){
+    const lcscs=codes.slice(i,i+12);
+    const r=await call('FOOTPRINT','eda_check_footprint',{lcscs});
+    if(!lcscs.every(c=>r.usable?.includes(c)))throw Error('封装未通过核对');
+  }
+  const pins:PinMap[]=[],placed=[];
+  for(const [i,{query,ref}] of parts.entries()){
+    const {lcsc,name}=selected.get(query)!;
+    const r=await call('PLACE','eda_place',{lcsc,designator:ref,x:160+i%4*400,y:900-Math.floor(i/4)*400});
+    if(!r.componentId||r.lcsc!==lcsc||r.deviceName!==name||r.designator!==ref||!r.pins?.length)throw Error('放置不符 '+ref);
+    pins.push({ref,pins:r.pins.map((p:{number:string;name:string})=>({number:String(p.number),name:p.name}))});
+    placed.push({ref,code:lcsc,name});
+  }
+  const nets=await askJson(provider,'仅使用实际引脚编号生成连接。格式 {"nets":[{"name":"英文网络名","pins":["位号.编号","位号.编号"]}],"unused":[]}，每个引脚必须恰好出现一次，未用信号放 unused，电源地不可悬空。',{goal,design,placed,pins},v=>validateWiring(v,pins));
+  const w=await call('WIRE','eda_wiring',{nets});
+  if(w.wiringVerified!==true||w.issues?.length||w.unresolved?.length||w.singlePinNets?.length)throw Error('原理图网络核对未通过');
+  const review=await call('SCH_REVIEW','eda_review',{scope:'sch'});
+  if(!reviewedSuccessfully(review,'sch',parts.length))throw Error('原理图检查未通过，请复核工程');
+  return {placed,network:nets.map(n=>n.name),stage:'SCH_REVIEW'};
+}
