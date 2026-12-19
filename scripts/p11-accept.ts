@@ -1,0 +1,130 @@
+import {Session} from '../src/agent/session.ts';
+import {createRegistry} from '../src/tools/index.ts';
+import {openFreshSession} from '../src/tools/eda.ts';
+import {listSessions,locateCli,invoke,runCli} from '../src/lceda/cli.ts';
+import {comparePinNets,readSchematicNetlist} from '../src/lceda/schematic-netlist.ts';
+import {parsePlan} from '../src/agents/open-design.ts';
+import {schematic} from '../src/agents/open-schematic.ts';
+import {readdirSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import assert from 'node:assert/strict';
+import {missingWires,verifyParts} from '../src/agents/open-repair.ts';
+import {listComponents} from '../src/lceda/workflow.ts';
+import {reviewedSuccessfully} from '../src/agent/workflow-state.ts';
+
+const [file,output]=process.argv.slice(2);
+assert(file&&output);
+const {design,wiring}=JSON.parse(readFileSync(file,'utf8'));
+assert(wiring&&!parsePlan(design).questions.length);
+assert(process.argv.length===4||process.argv.length===5&&['--resume-empty','--repair-empty','--resume-branches'].includes(process.argv[4]!));
+assert(locateCli().path,'未找到嘉立创 CLI');
+const dir=resolve(output);
+const repair=process.argv[4]==='--repair-empty';
+const resume=process.argv[4]==='--resume-empty';
+const partial=process.argv[4]==='--resume-branches';
+const attempts=partial?readdirSync(dir).filter(f=>/^branches(-\d+)?-start\.json$/.test(f)).length:0;
+const branch=attempts?'branches-'+attempts:'branches';
+const existing=repair||resume||partial;
+if(existing)assert(!readdirSync(dir).includes('pass.json'),'已验收的工程禁止重放');
+if(!existing)mkdirSync(dir);
+const session=existing?Session.open(dir):Session.create(dir),registry=createRegistry(),cli=locateCli().path!;
+let id='',uuid='',seq=0;
+const record=(name:string,data:unknown)=>writeFileSync(join(dir,name+'.json'),JSON.stringify(data,null,2),{flag:'wx'});
+const identity='const p=await eda.dmt_Project.getCurrentProjectInfo();return p?.uuid||p?.projectUuid||"";';
+async function guard(){
+  const p=await invoke(id,identity);
+  assert(uuid&&p.ok&&p.value===uuid,'工程身份不符');
+}
+async function call(stage:string,tool:string,input:Record<string,unknown>){
+  if(id)await guard();
+  console.log(++seq,stage);
+  const r=await registry.call(tool,input,session.context());
+  record(seq+'-'+stage,{input,r});
+  session.save();
+  if(!r.ok)throw Error(r.error.message);
+  return r.data as Record<string,any>;
+}
+async function close(){
+  await guard();
+  const r=await runCli<{status:string}>(['session','close','--session',id,'--destroy','true'],{retries:0});
+  assert(r.ok&&r.value?.status==='closed');
+  const all=await listSessions();
+  assert(all.ok&&Array.isArray(all.value)&&!all.value.some((s:{sessionId:string,status:string})=>s.sessionId===id&&s.status!=='closed'));
+  record('closed-'+seq,{id,uuid});
+  console.log('closed');
+}
+if(!existing)record('input',{design,wiring});
+else assert.deepEqual(JSON.parse(readFileSync(join(dir,'input.json'),'utf8')),{design,wiring});
+const pre=await listSessions();
+assert(pre.ok&&Array.isArray(pre.value));
+const p=existing?JSON.parse(readFileSync(join(dir,'1-PROJECT.json'),'utf8')).r.data:await call('PROJECT','eda_project',{fresh:true});
+if(existing){
+  const e=(session.state.design as any).eda;
+  assert(p.isolated&&!p.reused&&p.projectId&&e.projectId===p.projectId&&e.pageUuid);
+  assert(!pre.value.some((s:{sessionId:string,status:string})=>s.sessionId===e.sessionId&&s.status!=='closed'));
+  record(partial?branch+'-start':resume?'resume-start':'document-start',{uuid:p.projectId});
+  seq=partial?300+attempts*10:resume?50:200;
+  p.sessionId=await openFreshSession(cli);
+}
+assert(p.isolated&&!p.reused&&p.projectId&&p.sessionId&&!pre.value.some((s:{sessionId:string,status:string})=>s.sessionId===p.sessionId));
+id=p.sessionId;uuid=p.projectId;
+const page=(session.state.design as any).eda.pageUuid;
+async function verify(label:string){
+  await guard();
+  const observed=await readSchematicNetlist(id,cli,page);
+  record((repair?'document-':'')+label,observed);
+  assert(observed);
+  assert.deepEqual(comparePinNets(wiring.nets,observed),[]);
+  assert.deepEqual(comparePinNets(observed,wiring.nets),[]);
+}
+try{
+  if(existing){
+    const e=(session.state.design as any).eda;
+    const opened=await invoke(id,'const u='+JSON.stringify(uuid)+';return await eda.dmt_Project.openProject(u)&&await eda.dmt_Project.waitForReady(u,20000)',{retries:0});
+    assert(opened.ok&&opened.value);
+    await guard();
+    const actual=await listComponents({sessionId:id,cliPath:cli,pageUuid:page});
+    const observed=await readSchematicNetlist(id,cli,page);
+    const count=await invoke(id,'return (await eda.sch_PrimitiveWire.getAll()).length');
+    assert(count.ok);
+    if(resume){
+      assert(!e.intent&&!Object.keys(e.placed??{}).length&&!actual.some(c=>c.designator)&&observed?.length===0&&count.value===0);
+      e.sessionId=id;
+    }else{
+      if(partial){
+        assert(!e.intent&&observed?.length&&count.value);
+        verifyParts(Object.values(e.placed),actual);
+        const receipts=readdirSync(dir).filter(f=>/^\d+-WIRE\.json$/.test(f));
+        assert.equal(receipts.length,attempts+1);
+        receipts.sort((a,b)=>parseInt(b)-parseInt(a));
+        if(attempts){
+          const previous=attempts===1?'branches':'branches-'+(attempts-1);
+          const last=JSON.parse(readFileSync(join(dir,previous+'-before.json'),'utf8'));
+          assert(Number(count.value)>last.count,'没有新增支线，禁止重复执行');
+        }
+        const failed=JSON.parse(readFileSync(join(dir,receipts[0]!),'utf8'));
+        assert(!failed.r.ok&&['EDA_WIRING_FAILED','WIRING_DRAW_FAILED'].includes(failed.r.error.code));
+        assert.deepEqual(failed.input.nets,wiring.nets);
+      }
+      const input=partial?{nets:wiring.nets,powerSymbols:false,documentWire:true}:missingWires(wiring.nets,e.intent.nets,observed,Object.values(e.placed),actual,count.value);
+      record(partial?branch+'-before':'document-before',{actual,observed,count:count.value,intent:e.intent??wiring});
+      e.sessionId=id;
+      e.intent=undefined;
+      const w=await call('WIRE','eda_wiring',{...input,resumeBranches:partial});
+      assert(w.wiringVerified===true&&!w.issues?.length&&!w.unresolved&&!w.singlePinNets?.length);
+      assert(reviewedSuccessfully(await call('SCH_REVIEW','eda_review',{scope:'sch'}),'sch',actual.filter(c=>c.designator).length));
+    }
+  }
+  if(!repair&&!partial)await schematic(design.title,design,{id:'structured',complete:async()=>{throw Error('需要明确选型')}},call,wiring);
+  await verify('saved');
+  await new Promise(resolve=>setTimeout(resolve,8000));
+}finally{await close()}
+id=await openFreshSession(cli);
+seq++;
+try{
+  const r=await invoke(id,'const u='+JSON.stringify(uuid)+';return await eda.dmt_Project.openProject(u)===true && await eda.dmt_Project.waitForReady(u,20000)===true;',{retries:0,timeoutMs:45000});
+  assert(r.ok&&r.value);
+  await verify('reopened');
+}finally{await close()}
+record('pass',{uuid,parts:design.parts.length,nets:wiring.nets.length});
+console.log('PASS');

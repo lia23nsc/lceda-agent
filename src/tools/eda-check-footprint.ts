@@ -12,7 +12,7 @@
  */
 
 import { invoke, locateCli } from '../lceda/cli.ts';
-import { searchDevice } from '../lceda/workflow.ts';
+import { findDeviceByLcsc } from '../lceda/workflow.ts';
 import { auditPads, type FootprintPad, type FootprintAudit } from '../lceda/footprint-audit.ts';
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 
@@ -35,7 +35,7 @@ type Ctx = { sessionId: string; cliPath: string };
 /** 查一个器件的封装并体检。 */
 async function checkOne(
   ctx: Ctx,
-  input: { lcsc?: string; footprintUuid?: string; libraryUuid?: string },
+  input: { name?:string; lcsc?: string; footprintUuid?: string; libraryUuid?: string },
 ): Promise<OneResult> {
   const code = (input.lcsc ?? '').trim().toUpperCase();
   let footprintUuid = (input.footprintUuid ?? '').trim();
@@ -47,10 +47,7 @@ async function checkOne(
     if (!/^C\d+$/.test(code)) {
       return { ok: false, lcsc: code, code: 'INVALID_LCSC', message: 'C 码格式不对（要形如 C1234）' };
     }
-    const hits = await searchDevice({ sessionId: ctx.sessionId, cliPath: ctx.cliPath }, code, 10).catch(
-      () => [],
-    );
-    const exact = hits.find((h) => (h.supplierId ?? '').toUpperCase() === code);
+    const exact=await findDeviceByLcsc(ctx,code,input.name);
     if (!exact) {
       return {
         ok: false,
@@ -135,6 +132,7 @@ export async function edaCheckFootprint(
   input: {
     lcsc?: string;
     lcscs?: string[];
+    names?:Record<string,string>;
     footprintUuid?: string;
     libraryUuid?: string;
   },
@@ -156,7 +154,7 @@ export async function edaCheckFootprint(
     // 去重 + 限量（每次都要连编辑器读封装，太多会很慢）
     const uniq = [...new Set(batch)].slice(0, 12);
     const results: OneResult[] = [];
-    for (const code of uniq) results.push(await checkOne(c, { lcsc: code }));
+    for (const code of uniq) results.push(await checkOne(c, { lcsc: code, name:input.names?.[code] }));
 
     const passed = results.filter((r) => r.ok && r.data.verdict === 'ok');
     const failed = results.filter((r) => r.ok && r.data.verdict === 'overlap');

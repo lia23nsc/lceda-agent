@@ -46,9 +46,9 @@ test('原理图调用实际引脚并核对 ERC，拒绝未确认方案及假封�
    steps.push(tool);
    switch(tool){
     case 'eda_search':return {devices:[{name:'HDR 2P',lcsc:'C123'}]};
-    case 'eda_check_footprint':return {usable:['C123']};
-    case 'eda_place':return {componentId:input.designator,designator:input.designator,deviceName:'HDR 2P',lcsc:'C123',pins:pads[0]!.pins};
-    case 'eda_wiring':assert.deepEqual(input.nets,nets);return {wiringVerified:true};
+    case 'eda_check_footprint':assert.deepEqual(input.names,{C123:'HDR 2P'});return {usable:['C123']};
+    case 'eda_place':assert.equal(input.selectedName,'HDR 2P');return {componentId:input.designator,designator:input.designator,deviceName:'HDR 2P',lcsc:'C123',pins:pads[0]!.pins};
+    case 'eda_wiring':assert.equal(input.documentWire,true);assert.deepEqual(input.nets,nets);return {wiringVerified:true};
     default:return {scope:'sch',verdict:'pass',mustFix:[],blocked:[],schematic:{components:2,erc:{errors:0},singlePinNets:[]}};
    }
  };
@@ -59,4 +59,9 @@ test('原理图调用实际引脚并核对 ERC，拒绝未确认方案及假封�
  steps.length=0;
  await assert.rejects(schematic('test',plan,provider,async(s,t,i)=>t==='eda_check_footprint'?{usable:[]}:call(s,t,i)));
  assert.deepEqual(steps,['eda_search']);
+});
+test('结构化网表拒绝错误引脚，不给模型执行机会',async()=>{
+ const p={id:'none',complete:async()=>{throw Error('unexpected')}};
+ const call=async(_:string,t:string,i:Record<string,unknown>)=>t==='eda_search'?{devices:[{name:'HDR 2P',lcsc:'C1'}]}:t==='eda_check_footprint'?{usable:['C1']}:{componentId:'a',lcsc:'C1',deviceName:'HDR 2P',designator:i.designator,pins:pads[0]!.pins};
+ await assert.rejects(schematic('test',plan,p,call,{nets:[{name:'N',pins:['J1.1','J2.9']}],unused:[]}),/不存在/);
 });

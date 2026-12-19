@@ -1,10 +1,11 @@
 import {askJson,parsePlan,validateWiring,type PinMap,type DesignPlan} from './open-design.ts';
 import type {LlmProvider} from '../agent/types.ts';
 import {reviewedSuccessfully} from '../agent/workflow-state.ts';
+import {checkF103,checkF103Pins} from './f103.ts';
 
 type Call=(stage:string,tool:string,input:Record<string,unknown>)=>Promise<Record<string,any>>;
 type Device={lcsc:string;name:string};
-export async function schematic(goal:string,design:DesignPlan,provider:LlmProvider,call:Call){
+export async function schematic(goal:string,design:DesignPlan,provider:LlmProvider,call:Call,wiring?:unknown){
   const {parts,questions}=parsePlan(design);
   if(questions.length)throw Error('需求尚未确认');
   const selected=new Map<string,Device>();
@@ -23,24 +24,28 @@ export async function schematic(goal:string,design:DesignPlan,provider:LlmProvid
       return d;
     }));
   }
+  const names=Object.fromEntries([...selected.values()].map(d=>[d.lcsc,d.name]));
   const codes=[...new Set([...selected.values()].map(d=>d.lcsc))];
   for(let i=0;i<codes.length;i+=12){
     const lcscs=codes.slice(i,i+12);
-    const r=await call('FOOTPRINT','eda_check_footprint',{lcscs});
+    const r=await call('FOOTPRINT','eda_check_footprint',{lcscs,names});
     if(!lcscs.every(c=>r.usable?.includes(c)))throw Error('封装未通过核对');
   }
   const pins:PinMap[]=[],placed=[];
   for(const [i,{query,ref}] of parts.entries()){
     const {lcsc,name}=selected.get(query)!;
-    const r=await call('PLACE','eda_place',{lcsc,designator:ref,x:160+i%4*400,y:900-Math.floor(i/4)*400});
+    const r=await call('PLACE','eda_place',{lcsc,selectedName:name,designator:ref,x:160+i%4*400,y:900-Math.floor(i/4)*400});
     if(!r.componentId||r.lcsc!==lcsc||r.deviceName!==name||r.designator!==ref||!r.pins?.length)throw Error('放置不符 '+ref);
     pins.push({ref,pins:r.pins.map((p:{number:string;name:string})=>({number:String(p.number),name:p.name}))});
+    if(name.toUpperCase()==='STM32F103C8T6')checkF103Pins(pins.at(-1)!.pins);
     placed.push({ref,code:lcsc,name});
   }
-  const nets=await askJson(provider,'仅使用实际引脚编号生成连接。格式 {"nets":[{"name":"英文网络名","pins":["位号.编号","位号.编号"]}],"unused":[]}，每个引脚必须恰好出现一次，未用信号放 unused，电源地不可悬空。',{goal,design,placed,pins},v=>validateWiring(v,pins));
-  const w=await call('WIRE','eda_wiring',{nets});
+  const nets=wiring!==undefined?validateWiring(wiring,pins):await askJson(provider,'仅使用实际引脚编号生成连接。格式 {"nets":[{"name":"英文网络名","pins":["位号.编号","位号.编号"]}],"unused":[]}，每个引脚必须恰好出现一次，未用信号放 unused，电源地不可悬空。',{goal,design,placed,pins},v=>validateWiring(v,pins));
+  for(const part of placed)if(part.name.toUpperCase()==='STM32F103C8T6'&&/SWD/i.test([goal,...design.modules].join(' '))&&/单电源/.test([goal,...design.modules].join(' ')))
+    checkF103(part.ref,pins.find(p=>p.ref===part.ref)!.pins,nets);
+  const w=await call('WIRE','eda_wiring',{nets,documentWire:true,powerSymbols:false});
   if(w.wiringVerified!==true||w.issues?.length||w.unresolved?.length||w.singlePinNets?.length)throw Error('原理图网络核对未通过');
   const review=await call('SCH_REVIEW','eda_review',{scope:'sch'});
   if(!reviewedSuccessfully(review,'sch',parts.length))throw Error('原理图检查未通过，请复核工程');
-  return {placed,network:nets.map(n=>n.name),stage:'SCH_REVIEW'};
+  return {placed,nets,network:nets.map(n=>n.name),stage:'SCH_REVIEW'};
 }

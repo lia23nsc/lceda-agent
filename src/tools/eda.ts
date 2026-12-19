@@ -1,3 +1,4 @@
+import {verifiedBranches} from '../agents/open-repair.ts';
 import { comparePinNets, readSchematicNetlist } from '../lceda/schematic-netlist.ts';
 /**
  * A 路径工具集：让模型能直接操作嘉立创EDA 编辑器。
@@ -612,7 +613,7 @@ export async function edaProject(
 
 /** 按 C 码放一个元件，自动写位号并回读引脚 */
 export async function edaPlace(
-  input: { lcsc: string; x?: number; y?: number; designator?: string; showName?: boolean },
+  input: { lcsc: string; selectedName?:string; x?: number; y?: number; designator?: string; showName?: boolean },
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -623,7 +624,7 @@ export async function edaPlace(
     const c = toCtx(edaState(ctx));
     const cli = cliPath();
 
-    const dev = await findDeviceByLcsc({ sessionId: c.sessionId, cliPath: cli }, lc);
+    const dev = await findDeviceByLcsc({ sessionId: c.sessionId, cliPath: cli }, lc,input.selectedName);
     if (!dev) {
       return {
         ok: false,
@@ -813,7 +814,7 @@ export function coerceNets(input: unknown): Array<{ name: string; pins: string[]
  * 容错：模型有时会直接传数组，或把字段写成 netList / net，这里都接受。
  */
 export async function edaWiring(
-  input: { nets?: unknown; netList?: unknown; powerSymbols?: boolean } | unknown[],
+  input: { nets?: unknown; netList?: unknown; powerSymbols?: boolean; documentWire?:boolean; resumeBranches?:boolean } | unknown[],
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -1013,10 +1014,18 @@ export async function edaWiring(
         },
       };
     }
-    const planned = planSchematicLayout(nets.map(net => ({
+    const existing=await listWires({sessionId:c.sessionId,cliPath:cli});
+    const partial=!Array.isArray(input)&&input.resumeBranches===true;
+    let done=new Set<string>();
+    if(partial){
+      const observed=await readSchematicNetlist(c.sessionId,cli,pageUuid);
+      if(!observed)throw Error('未取得官方网表');
+      done=verifiedBranches(nets,observed,existing,byRef);
+    }
+    const planned = planSchematicLayout(nets.map(n=>({...n,pins:n.pins.filter(p=>!done.has(p))})).filter(n=>n.pins.length).map(net => ({
       name: net.name,
       pins: net.pins.map(ref => byRef.get(ref)!),
-    })), allPins, obstacles, await listWires({ sessionId: c.sessionId, cliPath: cli }));
+    })), allPins, obstacles, existing);
     if (!planned.ok) {
       return { ok: false, error: {
         code: 'WIRING_NO_CLEAR_PATH',
@@ -1029,7 +1038,7 @@ export async function edaWiring(
     const issues = auditLayout(distinctLayouts);
 
     let purgedFlags = 0;
-    try {
+    if(!partial)try {
       const purged = await invoke<{ removed: number; names: string[] }>(
         c.sessionId,
         `
@@ -1099,7 +1108,7 @@ export async function edaWiring(
         ...(l.stub ? [{ ref: 'stub', points: l.stub }] : []),
       ];
       for (const { ref, points } of segments) {
-        const wire = await drawWire(c, points, l.net);
+        const wire = await drawWire(c, points, l.net,!Array.isArray(input)&&input.documentWire===true).catch((err:Error)=>({wireId:"",err:l.net+JSON.stringify(points)+err.message}));
         if (!wire.wireId) {
           return { ok: false, error: {
             code: 'WIRING_DRAW_FAILED',

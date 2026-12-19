@@ -47,8 +47,8 @@ export type DeviceHit = {
 };
 
 /** 执行一段 JS 并取出 value；失败时抛出带 CLI 原文的错误 */
-async function run<T>(ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>, code: string): Promise<T> {
-  const env = await invoke<T>(ctx.sessionId, code, ctx.cliPath ? { cliPath: ctx.cliPath } : {});
+async function run<T>(ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>, code: string, retries?:number): Promise<T> {
+  const env = await invoke<T>(ctx.sessionId, code, {cliPath:ctx.cliPath,retries});
   if (!env.ok) {
     const err = env.error;
     const msg = typeof err === 'string' ? err : (err?.message ?? JSON.stringify(err));
@@ -371,11 +371,15 @@ export async function searchDevice(
 export async function findDeviceByLcsc(
   ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
   lcsc: string,
+  name?:string,
 ): Promise<DeviceHit | null> {
   const code = lcsc.trim().toUpperCase();
   const hits = await searchDevice(ctx, code, 20);
   const exact = hits.find((h) => (h.supplierId ?? '').toUpperCase() === code);
-  return exact ?? null;
+  if(exact&&name&&exact.name!==name)return null;
+  if(exact||!name||typeof name!=='string'||name.length>120||name===code)return exact??null;
+  const byName=await searchDevice(ctx,name,20);
+  return byName.find(h=>h.name===name&&h.supplierId?.toUpperCase()===code)??null;
 }
 
 /** 激活图页（放元件/读引脚前必须做） */
@@ -627,7 +631,29 @@ export async function drawWire(
   ctx: LcedaContext,
   points: Array<[number, number]>,
   net?: string,
+  documentWire=false,
 ): Promise<{ wireId: string; net?: string; err?: string }> {
+  if(documentWire)return run(ctx,`
+    const line=${JSON.stringify(points)}, net=${JSON.stringify(net)};
+    const guard=async()=>{
+      const p=await eda.dmt_Project.getCurrentProjectInfo();
+      if((p?.uuid||p?.projectUuid)!==${JSON.stringify(ctx.projectId)})throw Error('工程已切换');
+    };
+    await guard();
+    const snapshot=async()=>JSON.stringify((await eda.sch_PrimitiveWire.getAll()).map(w=>[w.primitiveId,w.net,w.line]));
+    const before=await snapshot();
+    let wire;
+    try{wire=await eda.sch_PrimitiveWire.create(line.flat(),net)}
+    catch(error){
+      if(!String(error).includes('create failed'))throw error;
+      await eda.sch_Document.waitForAllDocsConsistent();
+      await new Promise(r=>setTimeout(r,400));
+      await guard();
+      if(before!==await snapshot())throw error;
+      wire=await eda.sch_PrimitiveWire.create(line.reverse().flat(),net);
+    }
+    return {wireId:wire?.getState_PrimitiveId?.()||wire?.primitiveId||''};
+  `,0);
   const code = `
     const r = await eda.sch_SourcePrimitiveWire.add({
       projectId: ${JSON.stringify(ctx.projectId)},
