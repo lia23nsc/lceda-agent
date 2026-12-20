@@ -18,3 +18,10 @@ test('structured second vendor',async()=>{
   assert((await discover(b,[{...profile,manufacturer:'Other',format:'json'}],async()=>JSON.stringify([{...b,url:'/data'}]))).ok)
   assert(!(await discover(b,[profile],async()=>{throw Error()})).ok)
 })
+test('TI part details bind exact package and order suffix',async()=>{
+ const p={...profile,manufacturer:'TI',format:'ti' as const,hosts:['www.ti.com'],url:'https://www.ti.com/product/X/part-details/XR'}
+ const query={mpn:'XR',manufacturer:'TI',package:'Demo (P)'}
+ const page='<meta content="XR - example in a Demo (P) package with 8 pins"><a href="https://www.ti.com/lit/gpn/X">PDF</a>'
+ assert((await discover(query,[p],async()=>page)).ok)
+ assert(!(await discover({...query,mpn:'X'},[p],async()=>page)).ok)
+})

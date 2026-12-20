@@ -1,7 +1,7 @@
 import {reject,type Gate} from './fact.ts'
 import {matchIdentity,type Identity} from './device.ts'
 
-export type Profile={manufacturer:string,hosts:string[],url:string,format:'rows'|'json'}
+export type Profile={manufacturer:string,hosts:string[],url:string,format:'rows'|'json'|'ti'}
 export type Candidate={identity:Identity,productPage:string,url:string,locator:string,reason:string}
 
 export function official(url:URL,hosts:string[]){
@@ -14,7 +14,7 @@ export async function discover(want:Identity,profiles:Profile[],readIndex:(url:s
     try{
       if(!official(new URL(p.url),p.hosts))return missing()
       const body=await readIndex(p.url)
-      const rows:unknown=p.format==='json'?JSON.parse(body):body.split(/\r?\n/).map(line=>{
+      const rows:unknown=p.format==='ti'?tiRows(body,p.url):p.format==='json'?JSON.parse(body):body.split(/\r?\n/).map(line=>{
         const [mpn,pkg,url,...rest]=line.split('|')
         return rest.length?null:{manufacturer:p.manufacturer,mpn,package:pkg,url}
       })
@@ -37,4 +37,13 @@ export async function discover(want:Identity,profiles:Profile[],readIndex:(url:s
   if(want.mpn&&want.package&&choices.size>1)return reject('SOURCE_CONFLICT','/target','research','多个文档匹配')
   return {ok:true,value:[...choices.values()],warnings:want.mpn&&want.package?[]:[{
     code:'NEED_INPUT',level:'warn',message:'只列候选，需确认选择',path:'/target',remedy:'user',evidenceIds:[]}]}
+}
+function tiRows(body:string,url:string){
+  const path=/^\/product\/([A-Za-z0-9-]+)\/part-details\/([A-Za-z0-9-]+)$/.exec(new URL(url).pathname)
+  if(!path)return []
+  const [,family,mpn]=path
+  const matches=[...body.matchAll(/content="([^"]+) - [^"]*? in an? ([^"]+?) package with \d+ pins"/g)]
+  const link='https://www.ti.com/lit/gpn/'+family
+  if(!body.includes('href="'+link+'"'))return []
+  return matches.filter(m=>m[1]===mpn).map(m=>({manufacturer:'TI',mpn,package:m[2],url:link}))
 }
