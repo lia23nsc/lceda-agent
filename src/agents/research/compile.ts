@@ -58,3 +58,34 @@ export function bindActual(compiled:Compiled,selection:{ref:string,identity:Iden
   validateWiring(compiled.wiring,maps)
   return {ok:true as const,value:compiled.wiring,warnings:[]}
 }
+
+import {checkBus,type DeviceFacts,type BusLimits} from '../bus.ts'
+import {checkI2cSegment} from './i2c.ts'
+import {checkPower} from './power.ts'
+
+// Reviewed subset of the existing bus catalog. No silent substitution.
+export function compileSensor(raw:unknown,limits:BusLimits,facts:DeviceFacts,address=0x44){
+  if(!Array.isArray(raw))throw Error('缺少元件')
+  const parts:Component[]=raw
+  const checked=checkBus(parts,limits,facts)
+  const railMv=limits.volts*1000
+  const pulls=parts.filter(p=>p.ref.startsWith('R')).map(p=>{
+    const line=Object.values(p.pins).find(v=>v!=='VCC')
+    if(line!=='SDA'&&line!=='SCL')throw Error('上拉接线错误')
+    return {line:line as 'SDA'|'SCL',ohm:parseFloat(p.spec)*1000,tolerancePct:1,railMv}
+  })
+  const bus=checkI2cSegment({capPf:limits.capPf,external:[]},[{id:facts.model,address,railMv,
+    riseNs:limits.riseNs,sinkMa:limits.sinkMa,lowMv:limits.lowV*1000}],pulls)
+  if(!bus.ok)throw Error(bus.issues[0].message)
+  const chip=parts.find(p=>p.spec===facts.model)!
+  const pin=(name:string)=>Object.keys(facts.labels).find(n=>facts.labels[Number(n)]===name)!
+  const caps=parts.filter(p=>p.ref.startsWith('C')).map(p=>{
+    if(p.spec!=='100nF')throw Error('仅已核定的 100nF 电容可用')
+    return {ref:p.ref,rail:'VCC',ground:'GND',nf:100,ratedMv:50000}
+  })
+  const power=checkPower({VCC:railMv},[{ref:chip.ref,pin:pin('VDD'),groundPin:pin('VSS'),rail:'VCC',
+    minMv:facts.minV*1000,maxMv:facts.maxV*1000,bypassNf:facts.bypassNF,count:1}],
+    {pins:Object.fromEntries(Object.entries(chip.pins).map(([n,v])=>[chip.ref+'.'+n,v])),caps})
+  if(!power.ok)throw Error(power.issues[0].message)
+  return {...checked,parts,bus:bus.value,power:power.value}
+}

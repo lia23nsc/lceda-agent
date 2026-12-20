@@ -14,3 +14,13 @@ test('new pin order requires a different assignment',()=>{
  assert(!bindActual(r.value,[],[]).ok)
  assert(!compileProposal({parts,extra:1},context).ok)
 })
+import {compileSensor} from '../src/agents/research/compile.ts'
+import {limits,sensor} from '../src/agents/sht40.ts'
+test('reject incompatible pin order and excessive bus load',()=>{
+ const parts=[{ref:'U1',spec:sensor.model,pins:{1:'SDA',2:'SCL',3:'VCC',4:'GND'}},
+ {ref:'J1',spec:'HDR4',pins:{1:'VCC',2:'GND',3:'SCL',4:'SDA'}},
+ ...['GND','SCL','SDA'].map((net,i)=>({ref:i?'R'+i:'C1',spec:i?'10k':'100nF',pins:{1:'VCC',2:net}}))]
+ assert.throws(()=>compileSensor(parts,{...limits,capPf:500},sensor))
+ assert.throws(()=>compileSensor(parts,limits,{...sensor,labels:{...sensor.labels,1:'SCL'}}))
+ assert.equal(compileSensor(parts,limits,sensor).wiring.nets.length,4)
+})
