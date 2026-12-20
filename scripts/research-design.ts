@@ -14,3 +14,13 @@ const report=await runResearchDesign(input,async(stage)=>{
 })
 if(receipts.length)throw Error('存在未使用回执')
 writeFileSync(join(out,'fixture.json'),JSON.stringify(report),{flag:'wx'})
+import {createHash} from 'node:crypto'
+import {verifyRun} from '../src/agents/research/verify.ts'
+const manifest:Record<string,unknown>={}
+writeFileSync(join(out,'reference.json'),readFileSync(join(folder,'reference.json')),{flag:'wx'})
+for(const name of ['reference.json','fixture.json']){
+ const bytes=readFileSync(join(out,name))
+ manifest[name]={bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}
+}
+writeFileSync(join(out,'manifest.json'),JSON.stringify(manifest),{flag:'wx'})
+console.log(JSON.stringify(verifyRun(out)))
