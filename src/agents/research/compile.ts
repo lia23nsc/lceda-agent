@@ -89,3 +89,44 @@ export function compileSensor(raw:unknown,limits:BusLimits,facts:DeviceFacts,add
   if(!power.ok)throw Error(power.issues[0].message)
   return {...checked,parts,bus:bus.value,power:power.value}
 }
+
+import {checkCanNode} from './can.ts'
+type CanData=Parameters<typeof checkCanNode>
+export type CanContext={
+  request:CanData[0],host:CanData[1],chip:CanData[2],candidates:Candidate[],port:string[],
+  startup:string,bypassNf:number,capacitors:Record<string,{nf:number,ratedMv:number}>,
+  resistors:Record<string,{ohm:number,tolerancePct:number}>
+}
+// Candidate pin roles are normalized from the reviewed package and connector contract.
+export function compileCan(raw:unknown,ctx:CanContext){
+  return compileProposal(raw,{candidates:ctx.candidates,check(parts){
+    const fail=()=>reject('ELECTRICAL','/parts','proposal','检查收发器、接口次序、供电与终端')
+    const devices=parts.filter(p=>p.ref.startsWith('U')),ports=parts.filter(p=>p.ref.startsWith('J'))
+    if(devices.length!==1||ports.length!==1||ctx.chip.vio!==null)return fail()
+    const [u]=devices,[j]=ports
+    const signals=['TX','RX','H','L','VCC','GND']
+    if(ctx.port.length!==signals.length||!signals.every(s=>ctx.port.includes(s))||
+      ctx.port.some((s,i)=>j.pins[i+1]!==s)||Object.keys(j.pins).length!==signals.length)return fail()
+    const chip=ctx.candidates.find(c=>c.id===u.spec)!
+    const pin=(role:string)=>chip.pins.find(p=>p.role===role)?.number
+    if(!signals.every(s=>pin(s)&&u.pins[pin(s)!]===s)||chip.pins.some(p=>!signals.includes(p.role)&&p.policy!=='must-open'))return fail()
+    const caps=[],termination=[]
+    for(const p of parts){
+      if(p===u||p===j)continue
+      const pair=Object.values(p.pins)
+      if(pair.length!==2)return fail()
+      if(p.ref.startsWith('C')&&Object.hasOwn(ctx.capacitors,p.spec)&&pair.includes('GND')&&pair.includes('VCC')){
+        caps.push({...ctx.capacitors[p.spec],ref:p.ref,rail:'VCC',ground:'GND'})
+      }else if(p.ref.startsWith('R')&&Object.hasOwn(ctx.resistors,p.spec)){
+        termination.push({...ctx.resistors[p.spec],a:pair[0],b:pair[1]})
+      }else return fail()
+    }
+    const power=checkPower({VCC:ctx.request.boardMv},[{ref:u.ref,pin:pin('VCC')!,groundPin:pin('GND')!,
+      rail:'VCC',minMv:ctx.chip.minMv,maxMv:ctx.chip.maxMv,bypassNf:ctx.bypassNf,count:1}],
+      {pins:Object.fromEntries(Object.entries(u.pins).map(([k,v])=>[u.ref+'.'+k,v])),caps})
+    if(!power.ok)return power
+    const net=(role:string)=>u.pins[pin(role)!]
+    return checkCanNode(ctx.request,ctx.host,ctx.chip,{txd:net('TX'),rxd:net('RX'),canh:net('H'),canl:net('L'),
+      ground:net('GND'),startup:ctx.startup,termination})
+  }})
+}

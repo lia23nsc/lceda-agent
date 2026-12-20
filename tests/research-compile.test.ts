@@ -24,3 +24,20 @@ test('reject incompatible pin order and excessive bus load',()=>{
  assert.throws(()=>compileSensor(parts,limits,{...sensor,labels:{...sensor.labels,1:'SCL'}}))
  assert.equal(compileSensor(parts,limits,sensor).wiring.nets.length,4)
 })
+import {compileCan} from '../src/agents/research/compile.ts'
+test('two CAN packages are data, changed package with stale wiring fails',()=>{
+ const order=['TX','RX','H','L','VCC','GND']
+ const request={boardMv:3300,logicMv:3300,bitRate:125000,controller:false,fd:false,isolated:false,protection:'none',position:'middle',termination:'none',impedanceOhm:120,allowedDeviationPct:5,onboardTerminationPresentElsewhere:false,startup:'normal'}
+ const host={high:2700,low:400,max:3300,vih:2000,vil:800,limit:3600}
+ const chip={...host,maxRate:1000000,minMv:3000,maxMv:3600,vio:null}
+ const pins=Object.fromEntries(order.map((v,i)=>[i+1,v]))
+ for(const labels of [order,[...order].reverse()]){
+   const ctx={request,host,chip,candidates:[part('X',labels),part('Port',order),part('Cap',['passive','passive'])],
+    port:order,startup:'normal',bypassNf:100,capacitors:{Cap:{nf:100,ratedMv:6000}},resistors:{}}
+   const parts=[{ref:'U1',spec:'X',pins},{ref:'J1',spec:'Port',pins},{ref:'C1',spec:'Cap',pins:{1:'VCC',2:'GND'}}]
+   if(labels!==order)assert(!compileCan({parts},ctx).ok)
+   parts[0].pins=Object.fromEntries(labels.map((v,i)=>[i+1,v]))
+   assert(compileCan({parts},ctx).ok)
+   assert(!compileCan({parts:parts.slice(0,2)},ctx).ok)
+ }
+})
