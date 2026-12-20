@@ -1,0 +1,23 @@
+import {execFileSync} from 'node:child_process';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join,resolve,relative,isAbsolute,sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {resolveProvider} from '../src/agents/key-source.ts';
+import {goal,limits,sensor,sensorSource} from '../src/agents/sht40.ts';
+import {planBus} from '../src/agents/bus.ts';
+
+const root=resolve(process.argv[2]||'.');
+const rel=relative(fileURLToPath(new URL('..',import.meta.url)),root);
+if(!process.argv[2]||(!isAbsolute(rel)&&!rel.startsWith('..'+sep)))throw Error('需要仓库外的新回执目录');
+if(process.argv.length>4||(process.argv[3]&&process.argv[3]!=='--build'))throw Error('只支持可选参数 --build');
+mkdirSync(root);
+const script=(file:string)=>fileURLToPath(new URL(file,import.meta.url));
+const save=(name:string,data:unknown)=>writeFileSync(join(root,name+'.json'),JSON.stringify(data,null,2),{flag:'wx'});
+const model=process.env.WISH_MODEL||'qwen-plus';
+const {provider}=resolveProvider({...process.env,WISH_PROVIDER:process.env.WISH_PROVIDER||'qwen',WISH_MODEL:model,WISH_TOOL_MODE:'native'});
+save('request',{goal,model,limits,sensor,sensorSource,provider:provider.id});
+let attempt=0;
+const result=await planBus(goal,limits,sensor,provider,event=>save('attempt-'+(++attempt),event));
+save('generated',result);
+console.log('Validated',model,attempt,result.design.parts.length,result.wiring.nets.length);
+if(process.argv[3]==='--build')execFileSync(process.execPath,[script('p11-accept.ts'),join(root,'generated.json'),join(root,'eda')],{stdio:'inherit'});

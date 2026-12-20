@@ -9,14 +9,14 @@ import {readdirSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {missingWires,verifyParts} from '../src/agents/open-repair.ts';
-import {listComponents} from '../src/lceda/workflow.ts';
+import {getPinGeometry,listComponents} from '../src/lceda/workflow.ts';
 import {reviewedSuccessfully} from '../src/agent/workflow-state.ts';
 
 const [file,output]=process.argv.slice(2);
 assert(file&&output);
 const {design,wiring}=JSON.parse(readFileSync(file,'utf8'));
 assert(wiring&&!parsePlan(design).questions.length);
-assert(process.argv.length===4||process.argv.length===5&&['--resume-empty','--repair-empty','--resume-branches'].includes(process.argv[4]!));
+assert(process.argv.length===4||process.argv.length===5&&['--resume-placed','--resume-empty','--repair-empty','--resume-branches'].includes(process.argv[4]!));
 assert(locateCli().path,'未找到嘉立创 CLI');
 const dir=resolve(output);
 const repair=process.argv[4]==='--repair-empty';
@@ -24,7 +24,9 @@ const resume=process.argv[4]==='--resume-empty';
 const partial=process.argv[4]==='--resume-branches';
 const attempts=partial?readdirSync(dir).filter(f=>/^branches(-\d+)?-start\.json$/.test(f)).length:0;
 const branch=attempts?'branches-'+attempts:'branches';
-const existing=repair||resume||partial;
+const placed=process.argv[4]==='--resume-placed';
+const retained=new Map<string,Record<string,any>>();
+const existing=repair||resume||partial||placed;
 if(existing)assert(!readdirSync(dir).includes('pass.json'),'已验收的工程禁止重放');
 if(!existing)mkdirSync(dir);
 const session=existing?Session.open(dir):Session.create(dir),registry=createRegistry(),cli=locateCli().path!;
@@ -37,6 +39,11 @@ async function guard(){
 }
 async function call(stage:string,tool:string,input:Record<string,unknown>){
   if(id)await guard();
+  if(tool==='eda_place'&&retained.has(String(input.designator))){
+    const item=retained.get(String(input.designator))!;
+    assert(item.lcsc===input.lcsc&&item.deviceName===input.selectedName);
+    return item;
+  }
   console.log(++seq,stage);
   const r=await registry.call(tool,input,session.context());
   record(seq+'-'+stage,{input,r});
@@ -62,8 +69,8 @@ if(existing){
   const e=(session.state.design as any).eda;
   assert(p.isolated&&!p.reused&&p.projectId&&e.projectId===p.projectId&&e.pageUuid);
   assert(!pre.value.some((s:{sessionId:string,status:string})=>s.sessionId===e.sessionId&&s.status!=='closed'));
-  record(partial?branch+'-start':resume?'resume-start':'document-start',{uuid:p.projectId});
-  seq=partial?300+attempts*10:resume?50:200;
+  record(placed?'placed-start':partial?branch+'-start':resume?'resume-start':'document-start',{uuid:p.projectId});
+  seq=placed?100:partial?300+attempts*10:resume?50:200;
   p.sessionId=await openFreshSession(cli);
 }
 assert(p.isolated&&!p.reused&&p.projectId&&p.sessionId&&!pre.value.some((s:{sessionId:string,status:string})=>s.sessionId===p.sessionId));
@@ -87,7 +94,25 @@ try{
     const observed=await readSchematicNetlist(id,cli,page);
     const count=await invoke(id,'return (await eda.sch_PrimitiveWire.getAll()).length');
     assert(count.ok);
-    if(resume){
+    if(placed){
+      assert(!e.intent&&observed?.length===0&&count.value===0);
+      verifyParts(Object.values(e.placed),actual);
+      const receipts=readdirSync(dir).filter(f=>/^\d+-PLACE\.json$/.test(f));
+      assert.equal(receipts.length,Object.keys(e.placed).length);
+      e.sessionId=id;
+      for(const file of receipts){
+        const r=JSON.parse(readFileSync(join(dir,file),'utf8')).r;
+        const a=r.data;
+        assert(r.ok&&e.placed[a.componentId]?.designator===a.designator);
+        assert(design.parts.some((p:{ref:string})=>p.ref===a.designator));
+        const live=await getPinGeometry({...e,cliPath:cli},a.componentId);
+        const pins=live.map(p=>({number:String(p.pinNumber),name:p.pinName}));
+        assert.deepEqual(pins.map(p=>p.number+':'+p.name).sort(),a.pins.map((p:{number:string;name:string})=>p.number+':'+p.name).sort());
+        retained.set(a.designator,{...a,pins});
+      }
+      assert.equal(retained.size,receipts.length);
+      record('placed-readback',[...retained.values()]);
+    }else if(resume){
       assert(!e.intent&&!Object.keys(e.placed??{}).length&&!actual.some(c=>c.designator)&&observed?.length===0&&count.value===0);
       e.sessionId=id;
     }else{

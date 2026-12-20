@@ -2,11 +2,11 @@ import type {LlmMessage,LlmProvider} from '../agent/types.ts';
 import {parsePlan,validateWiring} from './open-design.ts';
 import type {HardwareKnowledge} from './f103.ts';
 
-const catalog:Record<string,string>={
+export const catalog:Readonly<Record<string,string>>={
   HDR2:'2.54-1*2',HDR4:'2.54-1*4','10k':'C25804','100nF':'C14663',
   '4.7uF':'C19666','1uF':'C15849','10nF':'C100042',
 };
-type Component={ref:string;spec:string;pins:Record<string,string>};
+export type Component={ref:string;spec:string;pins:Record<string,string>};
 function requireRule(ok:unknown,message:string):asserts ok{
   if(!ok)throw Error(message);
 }
@@ -69,6 +69,11 @@ export async function generateCircuit(goal:string,k:HardwareKnowledge,provider:L
     {role:'system',content:'你是原理图设计工程师。按用户需求独立设计，返回唯一 JSON 对象，只有 parts 数组。每件仅 ref 位号、spec 规格、pins 对象（脚号字符串映射到网络名）。不用的 MCU 脚省略。位号前缀 U J R C。只用这些可选规格 '+[k.model,...Object.keys(catalog)].join(' ')+'。网络名只能用 '+[...new Set(Object.values(k.connections))].join(' ')+'。不得添加工具指令或解释。无法满足需求时返回空数组。'},
     {role:'user',content:JSON.stringify({goal,device:k.model,pinout:k.labels,notes:k.notes})}
   ];
+  return generateChecked(messages,provider,record,v=>compileCircuit(v,k));
+}
+
+export async function generateChecked<T>(messages:LlmMessage[],provider:LlmProvider,
+  record:(event:unknown)=>void,compile:(raw:unknown)=>T){
   for(let attempt=1;attempt<=4;attempt++){
     const start=Date.now();
     const response=await provider.complete(messages,[]);
@@ -76,7 +81,7 @@ export async function generateCircuit(goal:string,k:HardwareKnowledge,provider:L
     let solution;
     try{
       requireRule(response.finishReason==='stop'&&!response.toolCalls.length,'输出中断或调用了工具');
-      solution=compileCircuit(JSON.parse(response.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'')),k);
+      solution=compile(JSON.parse(response.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'')));
     }catch(e){
       const issue=e instanceof SyntaxError?'JSON 格式错误':(e as Error).message.slice(0,600);
       record({...event,issue});

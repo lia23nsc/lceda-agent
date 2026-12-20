@@ -2,6 +2,7 @@ import {askJson,parsePlan,validateWiring,type PinMap,type DesignPlan} from './op
 import type {LlmProvider} from '../agent/types.ts';
 import {reviewedSuccessfully} from '../agent/workflow-state.ts';
 import {checkF103,checkF103Pins} from './f103.ts';
+import {sensor,sensorUnused} from './sht40.ts';
 
 type Call=(stage:string,tool:string,input:Record<string,unknown>)=>Promise<Record<string,any>>;
 type Device={lcsc:string;name:string};
@@ -31,18 +32,24 @@ export async function schematic(goal:string,design:DesignPlan,provider:LlmProvid
     const r=await call('FOOTPRINT','eda_check_footprint',{lcscs,names});
     if(!lcscs.every(c=>r.usable?.includes(c)))throw Error('封装未通过核对');
   }
-  const pins:PinMap[]=[],placed=[];
+  const pins:PinMap[]=[],placed=[],isolated:string[]=[];
   for(const [i,{query,ref}] of parts.entries()){
     const {lcsc,name}=selected.get(query)!;
     const r=await call('PLACE','eda_place',{lcsc,selectedName:name,designator:ref,x:160+i%4*400,y:900-Math.floor(i/4)*400});
     if(!r.componentId||r.lcsc!==lcsc||r.deviceName!==name||r.designator!==ref||!r.pins?.length)throw Error('放置不符 '+ref);
     pins.push({ref,pins:r.pins.map((p:{number:string;name:string})=>({number:String(p.number),name:p.name}))});
     if(name.toUpperCase()==='STM32F103C8T6')checkF103Pins(pins.at(-1)!.pins);
+    if(name===sensor.model)isolated.push(...sensorUnused(pins.at(-1)!));
     placed.push({ref,code:lcsc,name});
+  }
+  if(isolated.length&&wiring&&typeof wiring==='object'&&'unused' in wiring&&Array.isArray(wiring.unused)){
+    const unused=wiring.unused;
+    wiring={...wiring,unused:[...unused,...isolated.filter(p=>!unused.includes(p))]};
   }
   const nets=wiring!==undefined?validateWiring(wiring,pins):await askJson(provider,'仅使用实际引脚编号生成连接。格式 {"nets":[{"name":"英文网络名","pins":["位号.编号","位号.编号"]}],"unused":[]}，每个引脚必须恰好出现一次，未用信号放 unused，电源地不可悬空。',{goal,design,placed,pins},v=>validateWiring(v,pins));
   for(const part of placed)if(part.name.toUpperCase()==='STM32F103C8T6'&&/SWD/i.test([goal,...design.modules].join(' '))&&/单电源/.test([goal,...design.modules].join(' ')))
     checkF103(part.ref,pins.find(p=>p.ref===part.ref)!.pins,nets);
+  if(nets.some(n=>n.pins.some(p=>isolated.includes(p))))throw Error('禁止连接独立中心焊盘');
   const w=await call('WIRE','eda_wiring',{nets,documentWire:true,powerSymbols:false});
   if(w.wiringVerified!==true||w.issues?.length||w.unresolved?.length||w.singlePinNets?.length)throw Error('原理图网络核对未通过');
   const review=await call('SCH_REVIEW','eda_review',{scope:'sch'});
