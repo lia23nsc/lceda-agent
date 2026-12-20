@@ -20,7 +20,26 @@ export function auditCanNets(refs:Refs,nets:PinNet[]){
   compare('VCC',[u+'.3',j+'.1',c+(first?'.1':'.2')])
   compare('GND',[u+'.2',u+'.8',j+'.2',c+(first?'.2':'.1')])
 }
-export function auditCanProject(root:string){
+export function auditLogicNets(refs:Refs,nets:PinNet[],labels:string[]){
+  assert.deepEqual([...labels].sort(),['A','B','GND','VCC','Y'])
+  assert.equal(new Set(Object.values(refs)).size,4)
+  const expected=new Map<string,string[]>()
+  function append(ref:string,order:string[]){
+    order.forEach((n,i)=>expected.set(n,[...(expected.get(n)??[]),ref+'.'+(i+1)]))
+  }
+  append(refs.chip,labels)
+  append(refs.host,['VCC','GND','A','B'])
+  append(refs.bus,['Y','GND'])
+  const supply=nets.find(n=>n.name==='VCC')
+  append(refs.cap,supply?.pins.includes(refs.cap+'.1')?['VCC','GND']:['GND','VCC'])
+  assert.equal(nets.length,expected.size)
+  for(const [name,pins] of expected)assert.deepEqual(nets.find(n=>n.name===name)?.pins.slice().sort(),pins.sort())
+}
+export function auditCanProject(root:string){return auditFourParts(root)}
+export function auditLogicProject(root:string,device:{mpn:string,reading:{pins:string[]}}){
+  return auditFourParts(root,device)
+}
+function auditFourParts(root:string,device?:{mpn:string,reading:{pins:string[]}}){
   const read=(name:string)=>{
     const file=join(root,name+'.json')
     assert(lstatSync(file).isFile())
@@ -58,17 +77,21 @@ export function auditCanProject(root:string){
     assert(hits.length===1&&hits[0].pads===pads.length&&hits[0].libraryKind==='official'&&hits[0].footprintUuid)
     return part.designator
   }
-  const refs={chip:ref('SN65HVD230DR','D GND VCC R VREF CANL CANH RS'),cap:ref('CC0603KRX7R9BB104','1 2'),
+  const refs={chip:device?ref(device.mpn,device.reading.pins.join(' ')):ref('SN65HVD230DR','D GND VCC R VREF CANL CANH RS'),cap:ref('CC0603KRX7R9BB104','1 2'),
     host:ref('2.54-1*4','1 2 3 4'),bus:ref('2.54-1*2','1 2')}
   const wire=eda('11-WIRE')
-  for(const nets of [wiring.nets,wire.input.nets,eda('saved'),eda('reopened')])auditCanNets(refs,nets)
-  assert.deepEqual(wiring.unused,[refs.chip+'.5'])
+  for(const nets of [wiring.nets,wire.input.nets,eda('saved'),eda('reopened')]){
+    if(device)auditLogicNets(refs,nets,device.reading.pins)
+    else auditCanNets(refs,nets)
+  }
+  assert.deepEqual(wiring.unused,device?[]:[refs.chip+'.5'])
   assert(wire.r.data.wiringVerified&&!wire.r.data.issues.length)
-  assert.deepEqual(wire.r.data.floatingPins,{total:1,sample:[refs.chip+'.5:VREF']})
+  if(device)assert(!Object.hasOwn(wire.r.data,'floatingPins')||wire.r.data.floatingPins.total===0)
+  else assert.deepEqual(wire.r.data.floatingPins,{total:1,sample:[refs.chip+'.5:VREF']})
   const review=eda('12-SCH_REVIEW').r.data
-  assert(review.verdict==='pass'&&review.schematic.components===4&&review.schematic.nets===6)
+  assert(review.verdict==='pass'&&review.schematic.components===4&&review.schematic.nets===(device?5:6))
   assert(review.schematic.erc.errors===0&&review.schematic.erc.warnings===0&&!review.schematic.singlePinNets.length)
   const a=eda('closed-12'),b=eda('closed-13')
   assert(a.uuid===p.projectId&&b.uuid===a.uuid&&a.id===p.sessionId&&b.id&&b.id!==a.id)
-  return {status:'verified',parts:4,nets:6,closed:2}
+  return {status:'verified',parts:4,nets:device?5:6,closed:2}
 }

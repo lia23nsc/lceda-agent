@@ -55,19 +55,23 @@ const identities=new Map([
   ['SHT40-AD1B-R3','SHT40-AD1B-R3'],['HDR4','2.54-1*4'],['100nF','CC0603KRX7R9BB104'],
   ['2k','0603WAF2001T5E'],['4.7k','0603WAF4701T5E'],['10k','0603WAF1002T5E']
 ])
-function matches(part:Part,code:string,name:string){
+import {checkPinLabels,type Reading} from './cross.ts'
+type PackageEvidence={mpn:string,reading:Reading}
+function matches(part:Part,code:string,name:string,device?:PackageEvidence){
+  if(device&&part.ref.startsWith('U'))return device.mpn===part.query&&part.purpose===name&&name===device.mpn
   return !!name&&identities.get(part.purpose)===name&&(part.query===code||part.query===name)
 }
-export function checkLibrary(parts:Part[],data:Record<string,any>){
+export function checkLibrary(parts:Part[],data:Record<string,any>,device?:PackageEvidence){
   for(const p of parts){
-    const hits=data.details?.filter((d:Record<string,any>)=>matches(p,d.lcsc,d.deviceName))
-    const pads=p.purpose===canModel?8:p.ref.startsWith('U')?5:p.purpose==='HDR4'?4:2
+    const hits=data.details?.filter((d:Record<string,any>)=>matches(p,d.lcsc,d.deviceName,device))
+    const pads=device&&p.ref.startsWith('U')?device.reading.pins.length:p.purpose===canModel?8:p.ref.startsWith('U')?5:p.purpose==='HDR4'?4:2
     if(hits?.length!==1||hits[0].libraryKind!=='official'||!hits[0].footprintUuid||
       hits[0].pads!==pads||!data.usable?.includes(hits[0].lcsc))throw Error('PART_MISMATCH '+p.ref)
   }
 }
-export function checkPlacement(part:Part,r:Record<string,any>){
-  if(!part||r.designator!==part.ref||!r.componentId||!matches(part,r.lcsc,r.deviceName)||!Array.isArray(r.pins))throw Error('PART_MISMATCH')
+export function checkPlacement(part:Part,r:Record<string,any>,device?:PackageEvidence){
+  if(!part||r.designator!==part.ref||!r.componentId||!matches(part,r.lcsc,r.deviceName,device)||!Array.isArray(r.pins))throw Error('PART_MISMATCH')
+  if(device&&part.ref.startsWith('U'))return checkPinLabels(device.reading.pins,r.pins)
   if(part.purpose===canModel)return validateCanPins(r.pins)
   if(part.ref.startsWith('U')){
     if(sensorUnused({ref:part.ref,pins:r.pins}).length!==1)throw Error('PIN_MISMATCH EP')

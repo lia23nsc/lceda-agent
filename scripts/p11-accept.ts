@@ -7,7 +7,7 @@ import {comparePinNets,readSchematicNetlist} from '../src/lceda/schematic-netlis
 import {parsePlan} from '../src/agents/open-design.ts';
 import {schematic} from '../src/agents/open-schematic.ts';
 import {readdirSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {missingWires,verifyParts} from '../src/agents/open-repair.ts';
 import {getPinGeometry,listComponents} from '../src/lceda/workflow.ts';
@@ -20,6 +20,14 @@ assert(wiring&&!parsePlan(design).questions.length);
 assert(process.argv.length===4||process.argv.length===5&&['--resume-placed','--resume-empty','--repair-empty','--resume-branches'].includes(process.argv[4]!));
 assert(locateCli().path,'未找到嘉立创 CLI');
 const dir=resolve(output);
+if(research?.device||research?.rules==='cross-v1'){
+  assert(research.rules==='cross-v1'&&research.device)
+  const root=dirname(resolve(file))
+  assert.equal(resolve(file),join(root,'generated.json'))
+  const {execFileSync}=await import('node:child_process')
+  execFileSync(process.execPath,[join(import.meta.dirname,'research-cross.ts'),'--replay',root],{timeout:120000})
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{design,wiring,research})
+}
 const repair=process.argv[4]==='--repair-empty';
 const resume=process.argv[4]==='--resume-empty';
 const partial=process.argv[4]==='--resume-branches';
@@ -43,7 +51,7 @@ async function call(stage:string,tool:string,input:Record<string,unknown>){
   if(tool==='eda_place'&&retained.has(String(input.designator))){
     const item=retained.get(String(input.designator))!;
     assert(item.lcsc===input.lcsc&&item.deviceName===input.selectedName);
-    if(research)checkPlacement(design.parts.find((p:{ref:string})=>p.ref===input.designator),item);
+    if(research)checkPlacement(design.parts.find((p:{ref:string})=>p.ref===input.designator),item,research.device);
     return item;
   }
   console.log(++seq,stage);
@@ -52,8 +60,8 @@ async function call(stage:string,tool:string,input:Record<string,unknown>){
   record(seq+'-'+stage,{input,r});
   session.save();
   if(!r.ok)throw Error(r.error.message);
-  if(research&&stage==='FOOTPRINT')checkLibrary(design.parts,r.data as Record<string,any>);
-  if(research&&stage==='PLACE')checkPlacement(design.parts.find((p:{ref:string})=>p.ref===input.designator),r.data as Record<string,any>);
+  if(research&&stage==='FOOTPRINT')checkLibrary(design.parts,r.data as Record<string,any>,research.device);
+  if(research&&stage==='PLACE')checkPlacement(design.parts.find((p:{ref:string})=>p.ref===input.designator),r.data as Record<string,any>,research.device);
   return r.data as Record<string,any>;
 }
 async function close(){

@@ -17,7 +17,7 @@ if reader.is_encrypted or not 0 < len(reader.pages) <= 400:
 pages = []
 size = 0
 for number, page in enumerate(reader.pages, 1):
-    text = page.extract_text()
+    text = page.extract_text(extraction_mode='layout' if sys.argv[2:] == ['--layout'] else 'plain')
     size += len(text)
     if size > 2_000_000:
         sys.exit('output too large')
