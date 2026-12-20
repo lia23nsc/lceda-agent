@@ -83,7 +83,8 @@ if(args[0]==='--build'||args[0]==='--resume'){
     flags.push(files.some(f=>f.endsWith('-PLACE.json'))?'--resume-placed':'--resume-empty')
   }
   execFileSync(process.execPath,[join(import.meta.dirname,'p11-accept.ts'),file,eda,...flags],{stdio:'inherit'})
-  console.log('REOPEN')
+  sealRun(dest)
+  console.log(JSON.stringify(verifyRun(dest)))
   process.exit(0)
 }
 
@@ -100,7 +101,7 @@ const report=await runResearchDesign(input,async(stage)=>{
 if(receipts.length)throw Error('存在未使用回执')
 writeFileSync(join(out,'fixture.json'),JSON.stringify(report),{flag:'wx'})
 import {createHash} from 'node:crypto'
-import {verifyRun} from '../src/agents/research/verify.ts'
+import {verifyRun,sealRun} from '../src/agents/research/verify.ts'
 const manifest:Record<string,unknown>={}
 writeFileSync(join(out,'reference.json'),readFileSync(join(folder,'reference.json')),{flag:'wx'})
 for(const name of ['reference.json','fixture.json']){

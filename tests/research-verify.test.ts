@@ -22,3 +22,14 @@ test('missing close and wrong task fail',()=>{
  s.records.pop()
  assert.throws(()=>verifyFixture(s,reference))
 })
+import {auditSensor} from '../src/agents/research/verify.ts'
+test('independent pin and pullup audit catches synchronized changes',()=>{
+ const parts=[{ref:'U1',spec:'SHT40-AD1B-R3',pins:{1:'SDA',2:'SCL',3:'VCC',4:'GND'}},
+ {ref:'J1',spec:'HDR4',pins:{1:'VCC',2:'GND',3:'SCL',4:'SDA'}},
+ ...['GND','SCL','SDA'].map((net,i)=>({ref:i?'R'+i:'C1',spec:i?'10k':'100nF',pins:{1:'VCC',2:net}}))]
+ const limits={volts:3.3,capPf:100,riseNs:1000,sinkMa:3,lowV:0.4}
+ assert.throws(()=>auditSensor(parts,{...limits,capPf:400}))
+ assert.equal(auditSensor(parts,limits).length,4)
+ parts[1].pins[1]='GND'
+ assert.throws(()=>auditSensor(parts,limits))
+})
