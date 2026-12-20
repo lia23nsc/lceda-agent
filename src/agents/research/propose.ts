@@ -80,3 +80,40 @@ export function propose(context:Context,provider:LlmProvider,b:Budget){
   return generate('plan',provider,b,'返回 parts 数组，每项 ref、spec 候选短 ID、pins 脚号到网络名映射。',
     context.candidates.map(({id,purpose,pins})=>({id,purpose,pins})),raw=>compileProposal(raw,context))
 }
+
+import {compileSensor} from './compile.ts'
+import type {parseShtPages} from './review.ts'
+export function sensorGoal(goal:string){
+  const clauses=goal.trim().replace(/。$/,'').split(/[,，]/).map(s=>s.trim())
+  const patterns=[
+    /^(?:请|帮我)?设计\s*(SHT40-AD1B-R3)\s*温湿度(?:模块|采集小板)$/,
+    /^([\d.]+)\s*V\s*单电源$/, /^I[2²]C\s*100\s*kHz$/, /^主机无上拉$/,
+    /^四针顺序为供电、地、时钟、数据$/, /^总电容\s*([\d.]+)\s*pF$/,
+    /^上升时间\s*([\d.]+)\s*ns$/, /^灌电流\s*([\d.]+)\s*mA$/,
+    /^低电平\s*([\d.]+)\s*V$/, /^去耦\s*100\s*nF$/
+  ]
+  if(clauses.length!==patterns.length)throw Error('NEED_INPUT 需要完整的单传感器设计条件')
+  const values=patterns.map(pattern=>{
+    const rows=clauses.map(c=>c.match(pattern)).filter(m=>m!==null)
+    if(rows.length!==1)throw Error('UNSUPPORTED 需求缺失、冲突或超出范围')
+    return rows[0][1]
+  })
+  const limits={volts:Number(values[1]),capPf:Number(values[5]),riseNs:Number(values[6]),sinkMa:Number(values[7]),lowV:Number(values[8])}
+  if(!Object.values(limits).every(v=>Number.isFinite(v)&&v>0)||limits.volts<=2||limits.volts>3.6||
+    limits.riseNs>1000||limits.lowV!==0.4||limits.sinkMa>3||limits.capPf>400)throw Error('UNSUPPORTED 总线工况')
+  return {goal,model:values[0],limits,bypassNF:100,bitRate:100000,external:[],clauses}
+}
+export async function planSensor(goal:string,facts:ReturnType<typeof parseShtPages>,provider:LlmProvider,b:Budget){
+  const spec=sensorGoal(goal)
+  if(spec.model!==facts.model||spec.limits.volts<facts.minV||spec.limits.volts>facts.maxV)
+    return reject('SOURCE_CONFLICT','/target','research','型号或供电不匹配')
+  const {model,labels,minV,maxV,address}=facts
+  const device={model,labels,minV,maxV,bypassNF:spec.bypassNF}
+  return generate<ReturnType<typeof compileSensor>>('plan',provider,b,
+    '独立生成 I2C 传感器电路，仅返回 JSON 对象 parts 数组。每件只含 ref 位号、spec 候选规格、pins 脚号到网络名的对象。位号前缀 U J C R，网络仅用 VCC GND SCL SDA。自行选择数量、上拉及逐脚连接。',
+    {goal,device,address,available:[model,'HDR4','100nF','2k','4.7k','10k']},raw=>{
+      if(!exact(raw,'parts'))return reject('INPUT_INVALID','/parts','proposal','仅允许 parts')
+      try{return {ok:true,value:compileSensor(raw.parts,spec.limits,device,address),warnings:[]}}
+      catch(e){return reject('ELECTRICAL','/parts','proposal',(e as Error).message.slice(0,160))}
+    })
+}

@@ -33,3 +33,10 @@ test('provider transport is counted on both modes',async()=>{
    assert.equal(b.http,1)
  }
 })
+import {sensorGoal} from '../src/agents/research/propose.ts'
+test('reject extra requirements or changed pin sequence',()=>{
+ const goal='设计 SHT40-AD1B-R3 温湿度模块，3.3 V 单电源，I2C 100 kHz，主机无上拉，四针顺序为供电、地、时钟、数据，总电容 100 pF，上升时间 1000 ns，灌电流 3 mA，低电平 0.4 V，去耦 100 nF'
+ assert.throws(()=>sensorGoal(goal+'，加隔离'))
+ assert.throws(()=>sensorGoal(goal.replace('时钟、数据','数据、时钟')))
+ assert.equal(sensorGoal(goal).limits.volts,3.3)
+})
