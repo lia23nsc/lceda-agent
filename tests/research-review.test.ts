@@ -19,3 +19,8 @@ test('missing locator and altered cached values fail even with approved flag',()
  delete d.evidence[1].page
  assert(!check().ready)
 })
+import {parseShtPages} from '../src/agents/research/review.ts'
+test('reject an unverified revision and missing ordering row',()=>{
+ assert.throws(()=>parseShtPages([], 'bad'))
+ assert.throws(()=>parseShtPages([{page:1,text:'Version 7.3'}], '8db4a43f17149b76811cfb504caaeca4ef844ddc710cb9b45905c51c7ddfe3c2'))
+})

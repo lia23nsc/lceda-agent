@@ -7,7 +7,22 @@ import {extractFacts} from '../src/agents/research/extract.ts'
 import {reviewFacts,requiredFields} from '../src/agents/research/review.ts'
 import {cacheDocument} from '../src/agents/research/fetch.ts'
 
+import {readShtDocument} from '../src/agents/research/review.ts'
+import {sensorSource} from '../src/agents/sht40.ts'
+
 const [flag,file,outFlag,out,...extra]=process.argv.slice(2)
+if(flag==='--sht-document'&&file&&outFlag==='--out'&&out&&!extra.length){
+  const facts=readShtDocument(file)
+  mkdirSync(out)
+  writeFileSync(join(out,'source.pdf'),readFileSync(file))
+  writeFileSync(join(out,'research.json'),JSON.stringify({facts,source:sensorSource,mode:'import',manual:['bypassNF'],scope:'standard-mode'}))
+  const manifest=Object.fromEntries(['research.json','source.pdf'].map(name=>{
+    const data=readFileSync(join(out,name))
+    return [name,{bytes:data.length,sha256:createHash('sha256').update(data).digest('hex')}]
+  }))
+  writeFileSync(join(out,'manifest.json'),JSON.stringify(manifest))
+  process.exit(0)
+}
 if(flag!=='--request'||!file||outFlag!=='--out'||!out||(extra.length&&!(extra.length===2&&extra[0]==='--online')))throw Error('参数错误，联网需 --online 系列名')
 const root=dirname(resolve(file))
 const read=(name:string)=>JSON.parse(readFileSync(join(root,name),'utf8'))
