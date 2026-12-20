@@ -1,3 +1,4 @@
+import {checkLibrary,checkPlacement} from '../src/agents/research/execution.ts'
 import {Session} from '../src/agent/session.ts';
 import {createRegistry} from '../src/tools/index.ts';
 import {openFreshSession} from '../src/tools/eda.ts';
@@ -14,7 +15,7 @@ import {reviewedSuccessfully} from '../src/agent/workflow-state.ts';
 
 const [file,output]=process.argv.slice(2);
 assert(file&&output);
-const {design,wiring}=JSON.parse(readFileSync(file,'utf8'));
+const {design,wiring,research}=JSON.parse(readFileSync(file,'utf8'));
 assert(wiring&&!parsePlan(design).questions.length);
 assert(process.argv.length===4||process.argv.length===5&&['--resume-placed','--resume-empty','--repair-empty','--resume-branches'].includes(process.argv[4]!));
 assert(locateCli().path,'未找到嘉立创 CLI');
@@ -42,13 +43,17 @@ async function call(stage:string,tool:string,input:Record<string,unknown>){
   if(tool==='eda_place'&&retained.has(String(input.designator))){
     const item=retained.get(String(input.designator))!;
     assert(item.lcsc===input.lcsc&&item.deviceName===input.selectedName);
+    if(research)checkPlacement(design.parts.find((p:{ref:string})=>p.ref===input.designator),item);
     return item;
   }
   console.log(++seq,stage);
+  if(research)record('intent-'+seq,{research,stage,input,seq,uuid,id,page:(session.state.design as any)?.eda?.pageUuid});
   const r=await registry.call(tool,input,session.context());
   record(seq+'-'+stage,{input,r});
   session.save();
   if(!r.ok)throw Error(r.error.message);
+  if(research&&stage==='FOOTPRINT')checkLibrary(design.parts,r.data as Record<string,any>);
+  if(research&&stage==='PLACE')checkPlacement(design.parts.find((p:{ref:string})=>p.ref===input.designator),r.data as Record<string,any>);
   return r.data as Record<string,any>;
 }
 async function close(){
@@ -59,6 +64,10 @@ async function close(){
   assert(all.ok&&Array.isArray(all.value)&&!all.value.some((s:{sessionId:string,status:string})=>s.sessionId===id&&s.status!=='closed'));
   record('closed-'+seq,{id,uuid});
   console.log('closed');
+}
+if(research){
+  if(!existing)record('research',research);
+  else assert.deepEqual(JSON.parse(readFileSync(join(dir,'research.json'),'utf8')),research);
 }
 if(!existing)record('input',{design,wiring});
 else assert.deepEqual(JSON.parse(readFileSync(join(dir,'input.json'),'utf8')),{design,wiring});

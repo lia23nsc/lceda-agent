@@ -45,3 +45,32 @@ export function persist(file:string,snapshot:Snapshot){
  writeFileSync(temp,JSON.stringify(snapshot),{flag:'wx',flush:true})
  renameSync(temp,file)
 }
+
+import type {DesignPlan} from '../open-design.ts'
+import {sensorUnused} from '../sht40.ts'
+type Part=DesignPlan['parts'][number]
+const identities=new Map([
+  ['SHT40-AD1B-R3','SHT40-AD1B-R3'],['HDR4','2.54-1*4'],['100nF','CC0603KRX7R9BB104'],
+  ['2k','0603WAF2001T5E'],['4.7k','0603WAF4701T5E'],['10k','0603WAF1002T5E']
+])
+function matches(part:Part,code:string,name:string){
+  return !!name&&identities.get(part.purpose)===name&&(part.query===code||part.query===name)
+}
+export function checkLibrary(parts:Part[],data:Record<string,any>){
+  for(const p of parts){
+    const hits=data.details?.filter((d:Record<string,any>)=>matches(p,d.lcsc,d.deviceName))
+    const pads=p.ref.startsWith('U')?5:p.ref.startsWith('J')?4:2
+    if(hits?.length!==1||hits[0].libraryKind!=='official'||!hits[0].footprintUuid||
+      hits[0].pads!==pads||!data.usable?.includes(hits[0].lcsc))throw Error('PART_MISMATCH '+p.ref)
+  }
+}
+export function checkPlacement(part:Part,r:Record<string,any>){
+  if(!part||r.designator!==part.ref||!r.componentId||!matches(part,r.lcsc,r.deviceName)||!Array.isArray(r.pins))throw Error('PART_MISMATCH')
+  if(part.ref.startsWith('U')){
+    if(sensorUnused({ref:part.ref,pins:r.pins}).length!==1)throw Error('PIN_MISMATCH EP')
+  }else{
+    const expected=part.ref.startsWith('J')?'1234':'12'
+    if(r.pins.length!==expected.length||r.pins.map((p:{number:string,name:string})=>p.name===String(p.number)?p.name:'?').sort().join('')!==expected)
+      throw Error('PIN_MISMATCH '+part.ref)
+  }
+}

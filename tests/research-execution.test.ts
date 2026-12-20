@@ -13,3 +13,12 @@ test('lost receipt reconciles once without replay',()=>{
  assert.throws(()=>reconcile(pending,{...pending,pageUuid:'other',receipt}))
  assert.throws(()=>prepare(snapshot,{stage:'WIRE',target:'wire',digest:'z'}))
 })
+import {checkPlacement,checkLibrary} from '../src/agents/research/execution.ts'
+test('reject unverified device, extra pad, wrong official footprint',()=>{
+ const part={ref:'R1',query:'C25804',purpose:'10k'}
+ const response={designator:'R1',lcsc:'C25804',deviceName:'0603WAF1002T5E',componentId:'r',pins:[{number:'2',name:'2'},{number:'1',name:'1'}]}
+ assert.throws(()=>checkPlacement(part,{...response,pins:[]}))
+ assert.throws(()=>checkPlacement(part,{...response,deviceName:'similar'}))
+ assert.throws(()=>checkLibrary([part],{details:[]}))
+ checkPlacement(part,response)
+})
