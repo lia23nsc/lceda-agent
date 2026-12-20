@@ -50,3 +50,15 @@ export function digestPlan(value:unknown){
     ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
   return createHash('sha256').update(json).digest('hex')
 }
+
+import assert from 'node:assert/strict'
+import {sensorGoal} from './propose.ts'
+export function checkFrozenRequest(request:Record<string,any>,compiled:Record<string,any>,usage:Record<string,any>){
+  const {taskId,revision,...spec}=request
+  assert(typeof taskId==='string'&&taskId.length&&revision===1)
+  assert.deepEqual(spec,sensorGoal(spec.goal))
+  const {plan,http,mode,events}=usage.budget
+  assert(['text','native'].includes(mode)&&Number.isInteger(plan)&&plan>0&&plan<=4&&events.length===plan)
+  assert(Number.isInteger(http)&&http>=plan&&http<=(mode==='text'?12:6))
+  assert.deepEqual(JSON.parse(events.at(-1).content),{parts:compiled.parts})
+}

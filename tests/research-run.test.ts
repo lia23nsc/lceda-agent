@@ -31,3 +31,8 @@ test('approval binds values, order and version independent of key order',()=>{
  assert.equal(digestPlan({a:1,b:2}),digestPlan({b:2,a:1}))
  assert.notEqual(digestPlan({pins:[1,2]}),digestPlan({pins:[2,1]}))
 })
+import {checkFrozenRequest} from '../src/agents/research/run.ts'
+test('rehashed changes to frozen goal and model response are blocked',()=>{
+ const request={taskId:'t',revision:1,goal:'未知要求',limits:{volts:3.3}}
+ assert.throws(()=>checkFrozenRequest(request,{parts:[]},{budget:{events:[]}}))
+})

@@ -7,7 +7,7 @@ import {resolve,relative,isAbsolute,sep} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import assert from 'node:assert/strict'
-import {digestPlan} from '../src/agents/research/run.ts'
+import {digestPlan,checkFrozenRequest} from '../src/agents/research/run.ts'
 import {readShtDocument} from '../src/agents/research/review.ts'
 import {sensorGoal,planSensor,researchProvider,type Budget} from '../src/agents/research/propose.ts'
 import {compileSensor} from '../src/agents/research/compile.ts'
@@ -57,6 +57,7 @@ if(args[0]==='--build'||args[0]==='--resume'){
   external(source)
   const plan=load(source,'plan.json')
   assert(plan.rules===rules&&digestPlan(plan)===args[3]&&plan.usage===digestPlan(load(source,'usage.json')))
+  checkFrozenRequest(plan.request,plan.compiled,load(source,'usage.json'))
   const facts=readShtDocument(join(source,'source.pdf'))
   assert.deepEqual(plan.facts,facts)
   const spec=sensorGoal(plan.request.goal)
