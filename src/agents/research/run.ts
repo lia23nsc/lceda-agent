@@ -43,3 +43,10 @@ export async function runResearchDesign(input:Input,tool:(stage:Stage,project?:s
  }finally{await close()}
  return {mode:'fixture' as const,input,records,stage:'REOPEN'}
 }
+
+import {createHash} from 'node:crypto'
+export function digestPlan(value:unknown){
+  const json=JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)
+    ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+  return createHash('sha256').update(json).digest('hex')
+}

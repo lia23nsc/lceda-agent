@@ -26,3 +26,8 @@ test('offline round trip and approval guard',async()=>{
  assert.equal(r.mode,'fixture')
  assert.equal(calls.filter(x=>x==='CLOSE').length,2)
 })
+import {digestPlan} from '../src/agents/research/run.ts'
+test('approval binds values, order and version independent of key order',()=>{
+ assert.equal(digestPlan({a:1,b:2}),digestPlan({b:2,a:1}))
+ assert.notEqual(digestPlan({pins:[1,2]}),digestPlan({pins:[2,1]}))
+})
