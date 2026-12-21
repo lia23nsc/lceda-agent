@@ -4,6 +4,8 @@ English · [简体中文](README.zh-CN.md) · Independent community project · W
 
 # LCEDA Agent
 
+[Beta 2 · Named model profiles for the research CLI](docs/development/MODEL_PROFILES.md) · Windows downloads remain on beta 1.
+
 [Download Desktop 0.5.0 beta · Windows x64](https://github.com/lia23nsc/lceda-agent/releases/tag/v0.5.0-beta.1) · [Verification results](VALIDATION.md)
 
 **Can the agent catch swapped SWDIO and SWCLK pins before a design reaches the editor?**

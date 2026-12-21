@@ -19,8 +19,8 @@ foreach ($name in 'source','checks','lucide') {
 $rt = New-Item -ItemType Directory -Path "$out/runtime"
 $app = New-Item -ItemType Directory -Path "$rt/resources/app"
 $core = New-Item -ItemType Directory -Path "$app/core"
-# Desktop 0.5.0 ships only files tested in the pinned core snapshot.
-foreach ($line in Get-Content -LiteralPath "$PSScriptRoot/core-051b45e.sha256") {
+# Verify the selected core files before packaging.
+foreach ($line in Get-Content -LiteralPath "$PSScriptRoot/core-c8b3da9.sha256") {
   if ($line -notmatch '^([0-9A-F]{64})  (LICENSE|package\.json|src/[a-zA-Z0-9_/.-]+)$' -or $line.Contains('..')) { throw 'Invalid manifest' }
   $digest = $Matches[1]
   $relative = $Matches[2]

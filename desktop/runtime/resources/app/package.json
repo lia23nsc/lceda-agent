@@ -2,7 +2,7 @@
   "name": "lceda-agent-desktop",
   "productName": "LCEDA Agent Desktop",
   "version": "0.5.0",
-  "coreRevision": "051b45e9b3ab8252d66f6e9146d21d64d855999c",
+  "coreRevision": "c8b3da9211596d4ba76a7c1f7d29584275e83ac2",
   "private": true,
   "main": "main.cjs"
 }

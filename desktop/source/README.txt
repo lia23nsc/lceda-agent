@@ -1,6 +1,6 @@
 LCEDA Agent Desktop 0.5.0 • Windows x64 本机测试版
 
-解压整个文件夹，再双击 LCEDA Agent.exe。不要单独移动 exe。已包含 Node.js、Electron 和 Agent 核心 051b45e 所需的源码。
+解压整个文件夹，再双击 LCEDA Agent.exe。不要单独移动 exe。已包含 Node.js、Electron 和 Agent 核心 c8b3da9 所需的源码。
 此版本未经签名，未公开发布。不含模型权重、嘉立创 EDA、账号、私人记录和原始器件库。
 
 首次使用

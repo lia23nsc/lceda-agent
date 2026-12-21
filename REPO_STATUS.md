@@ -1,6 +1,6 @@
 # LCEDA Agent · 公开技术预览
 
-当前版本为 [v0.5.0-beta.1](https://github.com/lia23nsc/lceda-agent/releases/tag/v0.5.0-beta.1)。先看[中文使用指南](README.zh-CN.md)和[验收边界](VALIDATION.md)。研究 CLI 与已验证的桌面内核有版本差异。
+当前版本为 [v0.5.0-beta.2](https://github.com/lia23nsc/lceda-agent/releases/tag/v0.5.0-beta.2)。先看[中文使用指南](README.zh-CN.md)和[验收边界](VALIDATION.md)。研究 CLI 与已验证的桌面内核有版本差异。
 
 ## 开发与许可
 

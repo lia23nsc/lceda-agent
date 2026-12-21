@@ -4,6 +4,8 @@
 
 # LCEDA Agent
 
+[Beta 2 · 研究 CLI 统一模型配置指南](docs/development/MODEL_PROFILES.md) · Windows 下载仍为 Beta 1。
+
 [下载桌面预览版 · Windows x64](https://github.com/lia23nsc/lceda-agent/releases/tag/v0.5.0-beta.1) · [查看验收记录](VALIDATION.md)
 
 **把 STM32 的 SWDIO 和 SWCLK 接反，Agent 能发现吗？**
