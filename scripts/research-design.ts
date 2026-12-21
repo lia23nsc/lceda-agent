@@ -39,11 +39,10 @@ if(args[0]==='--plan'){
   external(resolve(dest,'..'))
   mkdirSync(dest)
   copyFileSync(join(source,'source.pdf'),join(dest,'source.pdf'))
-  const budget:Budget={mode:process.env.WISH_TOOL_MODE==='text'?'text':'native',extract:0,plan:0,http:0,events:[]}
-  const env={...process.env,WISH_PROVIDER:process.env.WISH_PROVIDER||'qwen',WISH_MODEL:process.env.WISH_MODEL||'qwen-plus'}
-  const provider=researchProvider(budget,env)
+  const budget:Budget={mode:'native',extract:0,plan:0,http:0,events:[]}
+  const provider=researchProvider(budget)
   const result=await planSensor(request.goal,facts,provider,budget)
-  save(dest,'usage.json',{provider:provider.id,model:env.WISH_MODEL,budget})
+  save(dest,'usage.json',{provider:provider.id,model:budget.model,budget})
   if(!result.ok)throw Error(result.issues[0].code)
   const plan={rules,request,facts,compiled:result.value,usage:digestPlan(load(dest,'usage.json'))}
   save(dest,'plan.json',plan)

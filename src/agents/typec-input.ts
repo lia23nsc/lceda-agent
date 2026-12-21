@@ -56,7 +56,7 @@ export async function prepareInput(dir:string, goal:string, taskId:string) {
     return res;
   });
   const report = {goal,taskId,workflow:'p4/v1',model:acceptanceModelId(model),
-    mode:env.WISH_TOOL_MODE?.trim().toLowerCase() || 'native',thinking:model.provider.id.startsWith('qwen:')?'disabled':'provider-default',stats};
+    mode:model.toolMode,thinking:model.provider.id.startsWith('qwen:')?'disabled':'provider-default',stats};
   mkdirSync(dir,{recursive:true});
   let result;
   try {

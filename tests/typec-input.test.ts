@@ -10,7 +10,7 @@ for (const mode of ['native','text']) {
     const dir = mkdtempSync(join(tmpdir(),'p4-'));
     const env = process.env;
     t.after(()=>{process.env=env; rmSync(dir,{recursive:true,force:true});});
-    process.env={...env,WISH_PROVIDER:'compatible',WISH_OPENAI_KEY:'test-only',
+    process.env={...env,WISH_PROVIDER:'compatible',WISH_MODEL:'test',WISH_OPENAI_KEY:'test-only',
       WISH_OPENAI_BASE_URL:'https://example.invalid',WISH_TOOL_MODE:mode};
     let calls=0;
     t.mock.method(globalThis,'fetch',async (_url:unknown, init:RequestInit)=>{

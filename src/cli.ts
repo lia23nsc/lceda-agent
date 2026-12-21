@@ -357,7 +357,7 @@ async function askCmd(request: string, dir: string): Promise<void> {
   const provider = resolved.provider;
 
   console.log(`▶ 凭据: ${resolved.source}`);
-  console.log(`▶ 模型: ${resolved.model} @ ${resolved.baseUrl}`);
+  console.log(`▶ 模型: ${acceptanceModelId(resolved)}`);
   console.log(`▶ 需求: ${request}`);
 
   const r = await wishToSpec(provider, request, {

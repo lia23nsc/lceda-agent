@@ -231,6 +231,7 @@ export class DeepSeekProvider implements LlmProvider {
 
       const res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           'Content-Type': 'application/json',
@@ -242,7 +243,7 @@ export class DeepSeekProvider implements LlmProvider {
 
       const text = await res.text();
       if (!res.ok) {
-        throw new Error(`${this.id} HTTP ${res.status}: ${text.slice(0, 300)}`);
+        throw new Error(`${this.id} HTTP ${res.status}${res.status === 401 ? ": authentication failed" : ""}`);
       }
 
       let data: {
@@ -258,7 +259,7 @@ export class DeepSeekProvider implements LlmProvider {
       try {
         data = JSON.parse(text);
       } catch {
-        throw new Error(`${this.id} 返回非 JSON：${text.slice(0, 200)}`);
+        throw new Error(`${this.id} 返回非 JSON`);
       }
 
       const choice = data.choices?.[0];

@@ -22,7 +22,7 @@ const sha=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex')
 const pages=(name:string)=>JSON.parse(execFileSync('uv',['run','--offline','--with','pypdf==7.4.2','python',
   join(import.meta.dirname,'research-pages.py'),join(root,name+'.pdf')],{timeout:35000,maxBuffer:16000000,encoding:'utf8'}))
 const budget:Budget={mode:'native',plan:0,extract:0,http:0,events:[]}
-const provider=replay?null:researchProvider(budget,{...process.env,WISH_PROVIDER:'qwen',WISH_MODEL:'qwen-plus'})
+const provider=replay?null:researchProvider(budget)
 async function ask(key:string,instruction:string,data:unknown){
   if(!replay){
     const start=Date.now()
@@ -43,7 +43,7 @@ const study={goal,prompt,design,request,host}
 if(replay){
   const frozen=read('frozen')
   for(const [k,v] of Object.entries(study))assert.deepEqual(frozen[k],v)
-}else save('frozen',{...study,model:'qwen-plus'})
+}else save('frozen',{...study,model:budget.model,identity:budget.identity,mode:budget.mode})
 const choices=await ask('choice',prompt,goal)
 assert(Array.isArray(choices)&&choices.length>0&&choices.length<=3)
 const hosts=['www.ti.com']

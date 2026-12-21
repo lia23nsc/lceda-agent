@@ -2,7 +2,7 @@
  * 本机模型凭据解析。
  *
  * 优先用显式环境变量；没有则从本机 DSH 凭据库里找可用的 OpenAI 兼容 key。
- * **只读不写，不打印密钥内容**——所有日志只输出来源名称与指纹前缀。
+ * **只读不写，不打印密钥内容**——所有日志只输出来源名称。
  *
  * 支持的来源（按优先级）：
  *  1. DEEPSEEK_API_KEY                      → api.deepseek.com
@@ -10,6 +10,7 @@
  *  3. 本机 ~/.dsh/.credentials.yaml 的 refs 里可映射的 key（如通义千问兼容模式）
  */
 
+import { compatibleEndpoint, profileEnvironment } from './model-profiles.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -19,6 +20,7 @@ import { withTextTools } from './text-tool-provider.ts';
 import type { LlmProvider } from '../agent/types.ts';
 
 export type ProviderResolution = {
+  toolMode: 'native' | 'text';
   provider: LlmProvider;
   /** 来源描述，用于日志（不含密钥） */
   source: string;
@@ -59,10 +61,6 @@ export function loadLocalRefs(): Record<string, string> {
   return out;
 }
 
-/** 密钥指纹：只用于日志辨识，不可逆推 */
-function fingerprint(key: string): string {
-  return `${key.slice(0, 5)}…${key.slice(-4)}`;
-}
 
 /**
  * 解析一个可用的 provider。
@@ -73,6 +71,8 @@ export function resolveProvider(
   getLocalRefs: () => Record<string, string> = loadLocalRefs,
   fetchImpl?: typeof fetch,
 ): ProviderResolution {
+  const profile = env.WISH_PROVIDER?.trim().startsWith('profile:') ? env.WISH_PROVIDER.trim() : undefined;
+  env = profileEnvironment(env);
   const toolMode = env.WISH_TOOL_MODE?.trim().toLowerCase() || 'native';
   if (toolMode !== 'native' && toolMode !== 'text') throw new Error('WISH_TOOL_MODE 只接受 native 或 text');
   const makeProvider = (providerName: 'deepseek' | 'qwen' | 'compatible', apiKey: string, baseUrl: string, model: string): LlmProvider => {
@@ -81,15 +81,16 @@ export function resolveProvider(
   };
   const selected = env.WISH_PROVIDER?.trim().toLowerCase() || 'auto';
   if (!['auto', 'deepseek', 'compatible', 'qwen'].includes(selected)) {
-    throw new Error('WISH_PROVIDER 只接受 auto、deepseek、compatible 或 qwen');
+    throw new Error('WISH_PROVIDER 只接受 auto、deepseek、compatible、qwen 或 profile:<id>');
   }
   // 1. 显式 DeepSeek
   const dk = env.DEEPSEEK_API_KEY;
   if ((selected === 'deepseek' || selected === 'auto') && dk?.trim()) {
     const p = PRESETS.deepseek!;
     return {
+      toolMode,
       provider: makeProvider('deepseek', dk.trim(), p.baseUrl, env.DEEPSEEK_MODEL ?? p.model),
-      source: `env DEEPSEEK_API_KEY (${fingerprint(dk.trim())})`,
+      source: profile ?? `env DEEPSEEK_API_KEY`,
       model: env.DEEPSEEK_MODEL ?? p.model,
       baseUrl: p.baseUrl,
     };
@@ -101,12 +102,15 @@ export function resolveProvider(
   const gk = env.WISH_OPENAI_KEY;
   const gb = env.WISH_OPENAI_BASE_URL;
   if ((selected === 'compatible' || selected === 'auto') && gk?.trim() && gb?.trim()) {
-    const model = env.WISH_MODEL ?? 'qwen-plus';
+    const model = env.WISH_MODEL?.trim();
+    if (!model) throw new Error('兼容端点需要 WISH_MODEL');
+    const endpoint = compatibleEndpoint(gb.trim());
     return {
-      provider: makeProvider('compatible', gk.trim(), gb.trim().replace(/\/$/, ''), model),
-      source: `env WISH_OPENAI_KEY (${fingerprint(gk.trim())})`,
+      toolMode,
+      provider: makeProvider('compatible', gk.trim(), endpoint, model),
+      source: profile ?? `env WISH_OPENAI_KEY`,
       model,
-      baseUrl: gb,
+      baseUrl: endpoint,
     };
   }
 
@@ -119,8 +123,9 @@ export function resolveProvider(
   if (qwen) {
     const p = PRESETS.qwen!;
     return {
+      toolMode,
       provider: makeProvider('qwen', qwen, p.baseUrl, env.WISH_MODEL ?? p.model),
-      source: `本机凭据 QWEN_TOKEN_PLAN_CN_API_KEY (${fingerprint(qwen)})`,
+      source: profile ?? `本机凭据 QWEN_TOKEN_PLAN_CN_API_KEY`,
       model: env.WISH_MODEL ?? p.model,
       baseUrl: p.baseUrl,
     };
@@ -131,7 +136,7 @@ export function resolveProvider(
   throw new Error(
     '找不到可用的模型凭据。三种方式任选：\n' +
       '  1) export DEEPSEEK_API_KEY=sk-...\n' +
-      '  2) export WISH_OPENAI_KEY=sk-... && export WISH_OPENAI_BASE_URL=https://…/v1\n' +
+      '  2) export WISH_OPENAI_KEY=sk-... && export WISH_OPENAI_BASE_URL=https://…/v1 && export WISH_MODEL=…\n' +
       '  3) 在本机 ~/.dsh/.credentials.yaml 的 refs 里配置 QWEN_TOKEN_PLAN_CN_API_KEY',
   );
 }

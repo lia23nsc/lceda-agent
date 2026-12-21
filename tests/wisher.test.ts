@@ -182,11 +182,11 @@ test('DeepSeek：解析 tool_calls 并回填 tool 消息', async () => {
   assert.match(captured.headers?.Authorization ?? '', /^Bearer test-key$/);
 });
 
-test('DeepSeek：HTTP 错误带状态码与响应片段', async () => {
+test('DeepSeek：HTTP 错误带状态码与安全提示，隐藏响应片段', async () => {
   const fakeFetch = (async () =>
     ({ ok: false, status: 401, text: async () => 'invalid api key' }) as unknown as Response) as unknown as typeof fetch;
   const provider = new DeepSeekProvider({ apiKey: 'bad', fetchImpl: fakeFetch });
-  await assert.rejects(() => provider.complete([{ role: 'user', content: 'x' }], []), /401.*invalid api key/);
+  await assert.rejects(() => provider.complete([{ role: 'user', content: 'x' }], []), e => /401.*authentication failed/.test(String(e)) && !String(e).includes('invalid api key'));
 });
 
 test('parseToolArguments：常见畸形输入和代码围栏都能还原', async () => {

@@ -39,12 +39,12 @@ if(creating){
     save('accepted',{attempt:1})
   }else{
     const b:Budget={extract:0,plan:0,mode:'native',http:0,events:[]}
-    const model=researchProvider(b,{...process.env,WISH_PROVIDER:'qwen',WISH_MODEL:'qwen-plus'})
+    const model=researchProvider(b)
     let correction='',previous=''
     for(let i=1;i<=3;i++){
       const start=Date.now()
       const r=await model.complete([{role:'system',content:instruction},{role:'user',content:JSON.stringify({input,previous,correction})}],[])
-      save('attempt-'+i,{content:r.content,elapsed:Date.now()-start,http:b.http,usage:r.usage??null,correction})
+      save('attempt-'+i,{identity:b.identity,mode:b.mode,content:r.content,elapsed:Date.now()-start,http:b.http,usage:r.usage??null,correction})
       assert(r.finishReason==='stop'&&!r.toolCalls.length)
       try{
         const raw=JSON.parse(r.content)

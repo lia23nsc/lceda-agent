@@ -118,8 +118,8 @@ async function runReferenceBatch(): Promise<void> {
         evidence = checked.value;
         if (natural) {
           const data = JSON.parse(readFileSync(resolve(directory,'requirements.json'),'utf8'));
-          verifyProfile(data,acceptanceModelId(resolveProvider()),
-            process.env.WISH_TOOL_MODE?.trim().toLowerCase() || 'native',naturalGoal);
+          const selected = resolveProvider();
+          verifyProfile(data,acceptanceModelId(selected),selected.toolMode,naturalGoal);
           console.log(data.model,data.stats,data.ms);
         }
       } finally {

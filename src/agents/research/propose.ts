@@ -1,7 +1,11 @@
-import {resolveProvider} from '../key-source.ts'
+import {acceptanceModelId,resolveProvider} from '../key-source.ts'
 type Field={path:string,value:number|boolean|string,start:number,end:number,quote:string}
 export function researchProvider(budget:Budget,env=process.env,transport:typeof fetch=fetch){
-  return resolveProvider({...env,WISH_TOOL_MODE:budget.mode},undefined,meter(budget,transport)).provider
+  const selected=resolveProvider({ ...env, WISH_TOOL_MODE:env.WISH_TOOL_MODE ?? budget.mode },undefined,meter(budget,transport))
+  budget.mode=selected.toolMode
+  budget.identity=acceptanceModelId(selected)
+  budget.model=selected.model
+  return selected.provider
 }
 function recognize(text:string):[string,Field['value']]|undefined{
   const fixed=new Map<string,[string,Field['value']]>([
@@ -25,10 +29,11 @@ import type {LlmProvider,LlmMessage} from '../../agent/types.ts'
 import {exact,reject,type Gate} from './fact.ts'
 import {compileProposal,type Context} from './compile.ts'
 import {verifySpan} from './request.ts'
-export type Budget={mode:'native'|'text',extract:number,plan:number,http:number,events:unknown[]}
+export type Budget={identity?:string,model?:string,mode:'native'|'text',extract:number,plan:number,http:number,events:unknown[]}
+export const requestLimit=(mode:Budget['mode'])=>mode==='native'?6:12
 export function meter(b:Budget,transport:typeof fetch):typeof fetch{
   return async(input,init)=>{
-    if(b.http>=(b.mode==='native'?6:12))throw Error('BUDGET_EXHAUSTED')
+    if(b.http>=requestLimit(b.mode))throw Error('BUDGET_EXHAUSTED')
     b.http++
     return transport(input,init)
   }

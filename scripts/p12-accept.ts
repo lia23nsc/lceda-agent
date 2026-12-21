@@ -2,7 +2,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join,resolve,relative,isAbsolute,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {resolveProvider} from '../src/agents/key-source.ts';
+import {acceptanceModelId,resolveProvider} from '../src/agents/key-source.ts';
 import {reviewedKnowledge,f103Goal} from '../src/agents/f103.ts';
 import {generateCircuit} from '../src/agents/circuit.ts';
 
@@ -17,9 +17,9 @@ const facts=JSON.parse(execFileSync('uv',['run','--with','pypdf==7.4.2','python'
 save('facts',facts);
 const k=reviewedKnowledge(facts);
 const goal=f103Goal;
-const model=process.env.WISH_MODEL||'qwen-plus';
-const {provider}=resolveProvider({...process.env,WISH_PROVIDER:process.env.WISH_PROVIDER||'qwen',WISH_MODEL:model,WISH_TOOL_MODE:'native'});
-save('request',{goal,model,provider:provider.id});
+const selected=resolveProvider();
+const {provider,model}=selected;
+save('request',{goal,model,provider:acceptanceModelId(selected)});
 let attempt=0;
 const result=await generateCircuit(goal,k,provider,event=>save('attempt-'+(++attempt),event));
 save('generated',result);
