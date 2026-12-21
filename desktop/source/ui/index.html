@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>LCEDA Agent · 设计工作台</title>
+<link rel="icon" href="@@LOGO">
+<style>@@CSS</style>
+</head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">@@SYMBOLS</svg>
+<div id="app">
+<aside id="sidebar" aria-label="侧边栏">
+<div class="brand"><img src="@@LOGO" alt="" width="35" height="35">LCEDA Agent<button id="smallClose" data-a="collapse" aria-label="关闭菜单"></button></div>
+<div id="nav"></div>
+<div id="foot"></div>
+</aside>
+<div data-a="collapse" class="shade"></div>
+<div class="right">
+  <header id="head"></header>
+  <main id="main" tabindex="-1"></main>
+</div></div>
+<dialog id="sheet" aria-labelledby="dialogTitle"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="ui.js"></script>
+<!-- Lucide 0.468.0 | https://github.com/lucide-icons/lucide
+@@LICENSE
+-->
+</body></html>

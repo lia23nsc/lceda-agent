@@ -4,7 +4,7 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "description": "许愿式硬件开发 Agent：一句话到可下单 PCB，支持增量改版与约束保留",
+  "description": "LCEDA Agent · 受限参考板、原理图验证和器件研究 CLI",
   "engines": {
     "node": ">=22"
   },

@@ -1,31 +1,9 @@
-# 仓库状态：闭源开发中
+# LCEDA Agent · 公开技术预览
 
-**当前状态：私有仓库，暂不开放。**
+当前版本为 [v0.5.0-beta.1](https://github.com/lia23nsc/lceda-agent/releases/tag/v0.5.0-beta.1)。先看[中文使用指南](README.zh-CN.md)和[验收边界](VALIDATION.md)。研究 CLI 与已验证的桌面内核有版本差异。
 
-本项目在完成开发、经所有者确认后才会转为开源。
+## 开发与许可
 
----
+[开发路线](docs/development/ROADMAP.md) · [数据来源](docs/development/P10.md) · [早期 CLI 与架构笔记](https://github.com/lia23nsc/lceda-agent/blob/19299b90d12c95a278cccfd181cd5eda1368b0b3/README.md)
 
-## 阶段说明
-
-| 阶段 | 状态 | 说明 |
-|---|---|---|
-| 闭源开发 | ← **当前** | 私有仓库，逐次提交改动 |
-| 完工确认 | 待定 | 由所有者验收核心能力 |
-| 转为开源 | 待定 | 届时补充 LICENSE 与贡献指南 |
-
-## 第三方资产
-
-| 资产 | 协议 | 位置 | 说明 |
-|---|---|---|---|
-| `easyeda-format-skill` | MIT | `vendor/easyeda-format-skill-main/` | 嘉立创官方设计格式 skill，仅作开发期格式校验；保留原 LICENSE 未修改 |
-
-除此之外，本仓库代码均为自写，未包含任何 GPL 代码。
-
-## 凭据处理
-
-本仓库**不包含任何密钥**。凭据全部在运行时从环境变量或本机凭据库读取：
-
-- `DEEPSEEK_API_KEY`
-- `WISH_OPENAI_KEY` / `WISH_OPENAI_BASE_URL`
-- 本机 `~/.dsh/.credentials.yaml`（只读解析，日志只显示指纹）
+旧文档涉及早期实验与长期目标。当前支持范围以版本说明和实测记录为准。自有代码与文档使用 Apache-2.0，第三方材料依各自许可使用。不要上传凭据、原始回执或个人缓存。

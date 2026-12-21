@@ -1,0 +1,12 @@
+const fs=require('fs')
+const read=name=>fs.readFileSync(name,'utf8').trim()
+const uri=name=>'data:image/svg+xml;base64,'+fs.readFileSync(name).toString('base64')
+const icons='layout-dashboard panel-left folder-open layout-grid scan-line cpu settings circle-help plus arrow-up-right arrow-right arrow-left arrow-up check chevron-down chevron-right chevron-left search x command zap history memory-stick list-checks sliders-horizontal monitor shield-check layers circuit-board clock-3 pencil-line trash-2 ellipsis play pause rotate-ccw download folder git-branch box file-text info circle-check circle-alert circle-minus circle-dashed cloud hard-drive laptop activity clipboard-list circle-stop book-open keyboard chevrons-up-down workflow menu maximize-2 minimize-2 minus sun mouse-pointer-2 move-up-right sparkles badge-check component blocks square-terminal gauge panel-right share-2 panel-left-close panel-left-open board notebook-text wand-sparkles settings-2 eye zoom-in zoom-out expand shrink unplug'.split(' ').filter(i=>i!='board')
+const art=[0,1,2].map(n=>uri('source/art/board'+n+'.svg'))
+const symbols=icons.map(name=>'<symbol viewBox="0 0 24 24" id="i-'+name+'">'+read('lucide/icons/'+name+'.svg').replace(/^[\s\S]*?<svg[^>]*>/,'').replace('</svg>','')+'</symbol>').join('')
+const html=read('source/ui/index.html').replaceAll('@@LOGO',uri('source/art/lceda.svg')).replace('@@SYMBOLS',symbols)
+.replace('@@BOARDS',JSON.stringify(art)).replace('@@CSS',()=>read('source/ui/ui.css')).replace('@@SCRIPT',()=>read('source/ui/ui.js'))
+.replace('@@LICENSE',()=>read('lucide/LICENSE'))
+const dest='runtime/resources/app/'
+fs.writeFileSync(dest+'index.html',html)
+fs.writeFileSync(dest+'ui.js',"'use strict';\nconst art="+JSON.stringify(art)+';\n'+read('source/ui/ui.js')+'\n'+read('source/client.js'))

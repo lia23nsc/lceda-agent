@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "connector": "usb-c",
+  "inputMv": 5000,
+  "sourceMa": 100,
+  "data": false,
+  "pd": false,
+  "outputs": [
+    {
+      "port": "P1",
+      "mv": 3300,
+      "ma": 40
+    },
+    {
+      "port": "P2",
+      "mv": 5000,
+      "ma": 30
+    }
+  ]
+}
