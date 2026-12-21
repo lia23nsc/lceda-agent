@@ -1,3 +1,4 @@
+import {selectionReasons} from '../src/agents/research/reasons.ts'
 import {auditLogicProject} from '../src/agents/research/can-audit.ts'
 import {mkdirSync,readFileSync,writeFileSync,realpathSync} from 'node:fs'
 import {join,relative,resolve,sep,isAbsolute} from 'node:path'
@@ -87,6 +88,9 @@ assert(eligible.length,'no qualified candidates')
 const draft=await ask('proposal',design,{goal,eligible})
 const selected=eligible.find(x=>x.mpn===draft.mpn)
 assert(selected&&typeof draft.reason==='string'&&draft.reason.trim())
+const reasons=selectionReasons(eligible,selected.mpn,3.3,draft.reason)
+if(!replay)save('selection-review',reasons)
+console.log('verified supply comparisons',reasons.comparisons,'model explanation unverified')
 const result=checkGate(draft.parts,selected.mpn,selected.reading)
 const research={rules:'cross-v1',revision:1,taskId:sha(JSON.stringify(read('choices'))).slice(0,20),sources:selected.sha256,
   approval:sha(JSON.stringify(result)),device:selected}

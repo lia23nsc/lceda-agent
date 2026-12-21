@@ -1,3 +1,4 @@
+import {Knowledge} from '../src/agents/research/knowledge.ts'
 import {checkLibrary,checkPlacement} from '../src/agents/research/execution.ts'
 import {Session} from '../src/agent/session.ts';
 import {createRegistry} from '../src/tools/index.ts';
@@ -20,14 +21,17 @@ assert(wiring&&!parsePlan(design).questions.length);
 assert(process.argv.length===4||process.argv.length===5&&['--resume-placed','--resume-empty','--repair-empty','--resume-branches'].includes(process.argv[4]!));
 assert(locateCli().path,'未找到嘉立创 CLI');
 const dir=resolve(output);
-if(research?.device||research?.rules==='cross-v1'){
-  assert(research.rules==='cross-v1'&&research.device)
+const filterStudy=research?.rules==='rc-lowpass-v1'
+if(filterStudy)assert(dir===join(dirname(resolve(file)),'eda'));
+if(research?.device||research?.rules==='cross-v1'||filterStudy){
+  assert(filterStudy?!research.device:research.rules==='cross-v1'&&research.device)
   const root=dirname(resolve(file))
   assert.equal(resolve(file),join(root,'generated.json'))
   const {execFileSync}=await import('node:child_process')
-  execFileSync(process.execPath,[join(import.meta.dirname,'research-cross.ts'),'--replay',root],{timeout:120000})
+  execFileSync(process.execPath,[join(import.meta.dirname,filterStudy?'research-filter.ts':'research-cross.ts'),'--replay',root],{timeout:120000})
   assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{design,wiring,research})
 }
+const knowledge=research?new Knowledge():undefined
 const repair=process.argv[4]==='--repair-empty';
 const resume=process.argv[4]==='--resume-empty';
 const partial=process.argv[4]==='--resume-branches';
@@ -56,7 +60,9 @@ async function call(stage:string,tool:string,input:Record<string,unknown>){
   }
   console.log(++seq,stage);
   if(research)record('intent-'+seq,{research,stage,input,seq,uuid,id,page:(session.state.design as any)?.eda?.pageUuid});
-  const r=await registry.call(tool,input,session.context());
+  const cached=tool==='eda_search'?knowledge?.lookup(String(input.keyword)):undefined
+  const r=cached?{ok:true as const,data:{keyword:input.keyword,count:1,devices:[cached],source:'verified-cache'}}:
+    await registry.call(tool,input,session.context());
   record(seq+'-'+stage,{input,r});
   session.save();
   if(!r.ok)throw Error(r.error.message);
@@ -169,4 +175,7 @@ try{
   await verify('reopened');
 }finally{await close()}
 record('pass',{uuid,parts:design.parts.length,nets:wiring.nets.length});
+if(knowledge&&!existing&&dir===join(dirname(resolve(file)),'eda')&&['rc-lowpass-v1','cross-v1','can-middle-v1'].includes(research.rules)){
+  console.log('verified patterns',knowledge.learn(dirname(resolve(file))))
+}
 console.log('PASS');
