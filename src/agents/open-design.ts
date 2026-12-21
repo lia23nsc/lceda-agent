@@ -1,5 +1,7 @@
 import type {LlmMessage,LlmProvider} from '../agent/types.ts';
 
+export const sheetCapacity=20;
+class IncompletePlan extends Error {}
 export type DesignPlan={title:string; modules:string[]; questions:string[];
   parts:{ref:string;query:string;purpose:string}[]};
 export type PinMap={ref:string;pins:{number:string;name:string}[]};
@@ -15,10 +17,10 @@ function text(s:unknown,max=140):s is string{
   return typeof s==='string'&&!!s.trim()&&s.length<=max&&!/[\x00-\x1f]/.test(s);
 }
 
-export function clarify(goal:string){
-  if(/拓展|扩展|扩展板|底板/.test(goal)&&!/全新|独立|最小系统|已有|现有|底板|从零/.test(goal))
+export function clarify(userGoal:string){
+  if(/拓展|扩展|扩展板|底板/.test(userGoal)&&!/全新|独立|最小系统|已有|现有|底板|从零/.test(userGoal))
     return '要从零做一块独立主控板，还是为已有开发板做扩展底板？请补充供电、需要的外设和接口。';
-  if(/(?:已有|现有).*板|底板/.test(goal)&&!/(?:引脚表|针脚表|排针定义|引脚映射|引脚顺序)[\s\S]*\d/.test(goal))
+  if(/(?:已有|现有).*板|底板/.test(userGoal)&&!/(?:引脚表|针脚表|排针定义|引脚映射|引脚顺序)[\s\S]*\d/.test(userGoal))
     return '请给出底板所接主板的排针定义（编号、信号、电压、间距、朝向），以及要增加的功能。';
 }
 
@@ -27,7 +29,12 @@ export function parsePlan(value:unknown):DesignPlan{
   const p=value as DesignPlan;
   check(text(p.title,48)&&Array.isArray(p.questions)&&p.questions.length<=6&&p.questions.every(q=>text(q,250)),'请返回短标题和问题数组');
   check(Array.isArray(p.modules)&&p.modules.length<=16&&p.modules.every(m=>text(m,250)),'modules 必须是功能说明字符串数组');
-  check(Array.isArray(p.parts)&&p.parts.length<=32&&(p.questions.length||p.modules.length&&p.parts.length>=2),'请列出 2–32 个独立器件或提出待确认问题');
+  check(Array.isArray(p.parts),'parts 必须是数组，每个器件单独一项。待确认时返回空数组和具体 questions');
+  check(p.parts.length<=32,'收到 '+p.parts.length+' 件，超过 32 件规划上限。请在 questions 中询问如何拆分，禁止删减器件');
+  if(!p.questions.length){
+    if(!p.modules.length)throw new IncompletePlan('modules 为空，请用字符串数组说明各模块的功能与连接');
+    if(p.parts.length<2)throw new IncompletePlan('独立器件至少需要 2 件，实际 '+p.parts.length+' 件。请逐件列出，信息不足时用 questions 提问');
+  }
   const refs=new Set<string>();
   for(const part of p.parts){
     fields(part,'purpose,query,ref');
@@ -50,6 +57,7 @@ export async function askJson<T>(provider:LlmProvider,system:string,data:unknown
       check(!r.toolCalls.length&&r.finishReason==='stop','输出不完整');
       return parse(JSON.parse(r.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'')));
     }catch(e){
+      if(i===1&&e instanceof IncompletePlan)throw e;
       detail=' 上次输出需纠正：'+(e instanceof SyntaxError?'JSON 语法错误':(e as Error).message.slice(0,180));
       if(!i)messages.push({role:'assistant',content:r.content.slice(0,9000)||'{}'},
         {role:'user',content:detail+'。保留已经正确的部分，重新返回完整 JSON。'});
@@ -60,24 +68,31 @@ export async function askJson<T>(provider:LlmProvider,system:string,data:unknown
 
 export async function planDesign(goal:string,provider:LlmProvider){
   check(typeof goal==='string'&&goal.trim()&&goal.length<=3000,'需求需在 1–3000 字内');
-  const q=clarify(goal);
+  // Quoted follow-up prompts provide context, never component locks or user requirements.
+  const userGoal=goal.replace(/^待答问题\d+：.*$/gm,'');
+  const q=clarify(userGoal);
   if(q)return {title:'确认设计目标',questions:[q],parts:[],modules:[]};
-  return askJson(provider,'你是硬件工程师。按最后补充修正需求，规划独立低压板卡，不能更改已有工程。'+
+  return askJson(provider,'你是硬件工程师。待答问题仅为上下文，补充回答按编号或行序对应，无法对应时继续提问。按最后补充修正需求，规划独立低压板卡，不能更改已有工程。'+
     '只有四个字段。title 为简短中文名。modules 为字符串数组，每个元素一句话描述功能和连接，不允许对象。questions 为字符串数组，无疑问返回 []。parts 为对象数组，每项仅三个字符串字段 ref 位号、query 实际器件型号或规格封装、purpose 功能。'+
     '全部器件逐个列出，包含必要电源、地、旁路和接口，保留用户指定的精确型号，不虚构料号或数据手册。'+
-    '电源、负载、接口或板间映射有关键缺项时 questions 用中文提问，parts 可为空。超过32件、直接市电、高压或要求改原工程时请说明限制并提出缩小范围的问题。',goal,v=>{
+    '电源、负载、接口或板间映射有关键缺项时 questions 用中文提问，parts 可为空。单页最多'+sheetCapacity+'件，超过时不得省略器件。超量、直接市电、高压或要求改原工程时请说明限制并提出缩小范围的问题。',goal,v=>{
       const p=parsePlan(v);
+      if(!p.questions.length&&p.parts.length>sheetCapacity)
+        return {title:p.title,modules:[],parts:[],questions:['方案需要 '+p.parts.length+' 件，单页最多放置 '+sheetCapacity+' 件。请指定本页要保留的功能模块。']};
       if(!p.questions.length){
-        if(/内部时钟|不用晶振/.test(goal))
+        if(/内部时钟|不用晶振/.test(userGoal))
           check(!p.parts.some(a=>/晶振|crystal|MHz/i.test(a.query+a.purpose)),'内部时钟不要加晶振');
-        if(/两只.*排针.*无其他元件/.test(goal))
+        if(/两只.*排针.*无其他元件/.test(userGoal))
           check(p.parts.length===2&&p.parts.every(a=>/排针|HDR|header/i.test(a.query+a.purpose)),'仅两只排针');
         check(!/直接市电|市电输入|高压输入|220\s*V/i.test(goal),'仅支持低压实验设计');
       }
-      const locked=goal.match(/STM32[A-Z0-9]{6,}/gi)??[];
-      for(const code of locked) if(!p.questions.length&&!/底板/.test(goal))
+      const locked=userGoal.match(/STM32[A-Z0-9]{6,}/gi)??[];
+      for(const code of locked) if(!p.questions.length&&!/底板/.test(userGoal))
         check(p.parts.some(part=>part.query.toUpperCase().includes(code.toUpperCase())),'请保留 '+code);
       return p;
+    }).catch((error:unknown)=>{
+      if(!(error instanceof IncompletePlan))throw error;
+      return {title:'补充方案',modules:[],parts:[],questions:[error.message+' 请补充本页的供电、输入输出和必需模块，或指定需要先设计的部分。']};
     });
 }
 

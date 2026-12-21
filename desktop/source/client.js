@@ -101,10 +101,13 @@ async function start(consent=false){
   let p
   try{p=await api.plan({goal,profile,autonomous})}finally{button.disabled=false;button.textContent=mode?'规划方案':'开始设计'}
   if(mode!==autonomous||page!=='home'||draft.goal.trim()!==goal||profile!==p.profile)return
-  if(p.design?.questions.length)return dialog('补充设计需求','<p>'+p.design.questions.map(h).join('<br>')+'</p><textarea id="answer" class="textField" placeholder="输入补充信息"></textarea>',footer('更新方案'),()=>{
+  if(p.design?.questions.length)return dialog('补充设计需求','<p>'+p.design.questions.map((q,i)=>h((i+1)+'．'+q)).join('<br>')+'</p><textarea id="answer" class="textField" placeholder="按序号逐行回答"></textarea>',footer('更新方案'),()=>{
     const a=$('answer').value.trim()
     if(!a)return $('answer').focus()
-    draft.goal=goal+'\n补充：'+a
+    const prompts=p.design.questions.map((q,i)=>'待答问题'+(i+1)+'：'+q).join('\n')
+    const next=goal+'\n'+prompts+'\n补充：'+a
+    if(next.length>3000)return toast('需求与问答超过 3000 字，请精简需求后重试')
+    draft.goal=next
     close();go('home');return start(consent)
   })
   if(page!=='home'||draft.goal.trim()!==goal)return

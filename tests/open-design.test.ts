@@ -65,3 +65,46 @@ test('结构化网表拒绝错误引脚，不给模型执行机会',async()=>{
  const call=async(_:string,t:string,i:Record<string,unknown>)=>t==='eda_search'?{devices:[{name:'HDR 2P',lcsc:'C1'}]}:t==='eda_check_footprint'?{usable:['C1']}:{componentId:'a',lcsc:'C1',deviceName:'HDR 2P',designator:i.designator,pins:pads[0]!.pins};
  await assert.rejects(schematic('test',plan,p,call,{nets:[{name:'N',pins:['J1.1','J2.9']}],unused:[]}),/不存在/);
 });
+test('规划错误分别报告空模块、缺器件和超量，保留澄清',()=>{
+  assert.throws(()=>parsePlan({...plan,modules:[]}),/modules/)
+  assert.throws(()=>parsePlan({...plan,parts:[]}),/实际 0/)
+  assert.throws(()=>parsePlan({...plan,parts:Array(33).fill(plan.parts[0])}),/33/)
+  assert.deepEqual(parsePlan({...plan,parts:[],modules:[],questions:['输入电压？']}).parts,[])
+})
+test('单页放置在预留区域内，超量在查询前停止',async()=>{
+  const provider={id:'fake',complete:async()=>{throw Error('无模型')}}
+  const parts=Array.from({length:21},(_,i)=>({...plan.parts[0]!,ref:'J'+(i+1)}))
+  const points:number[][]=[]
+  const call=async(stage:string,_:string,input:Record<string,unknown>)=>{
+    if(stage==='SEARCH')return {devices:[{name:'HDR 2P',lcsc:'C123'}]}
+    if(stage==='FOOTPRINT')return {usable:['C123']}
+    const x=Number(input.x),y=Number(input.y)
+    points.push([x,y])
+    return {componentId:input.designator,designator:input.designator,deviceName:'HDR 2P',lcsc:'C123',placement:{x,y},pins:[{number:'1',name:'1',at:[x-20,y]}]}
+  }
+  await assert.rejects(schematic('test',{...plan,parts},provider,async()=>{throw Error('禁止查询')}),/单页/)
+  for(const n of [2,12,13,20]){
+    points.length=0
+    await assert.rejects(schematic('test',{...plan,parts:parts.slice(0,n)},provider,call),/无模型/)
+    assert.equal(points.length,n)
+    for(const [i,[x,y]] of points.entries()){
+      assert(x!>=120&&x!<=1020&&y!>=180&&y!<=680)
+      for(const [a,b] of points.slice(0,i))assert(Math.abs(a!-x!)>=220||Math.abs(b!-y!)>=160)
+    }
+  }
+  await assert.rejects(schematic('test',plan,provider,async(...args:Parameters<typeof call>)=>{
+    const r=await call(...args)
+    if(r.pins)r.pins[0]!.at=[1200,500]
+    return r
+  }),/引脚越界/)
+})
+test('两次为空只追问，不从问题中的示例锁定器件',async()=>{
+  let calls=0
+  const provider={id:'fake',complete:async()=>({content:JSON.stringify(++calls<3?{...plan,parts:[]}:plan),toolCalls:[],finishReason:'stop' as const})}
+  const goal='排针转接板\n待答问题1：需要 STM32F103C8T6 吗？\n补充：不要'
+  const pending=await planDesign(goal,provider)
+  assert.equal(calls,2)
+  assert.equal(pending.parts.length,0)
+  assert(pending.questions.length)
+  assert.deepEqual(await planDesign(goal,provider),plan)
+})
