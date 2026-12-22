@@ -13,13 +13,17 @@ export function compatibleEndpoint(raw: string): string {
   throw new Error('端点须使用 HTTPS 或回环 HTTP，不能包含账号、查询或片段');
 }
 
+export function validModelName(model:unknown):model is string {
+  return typeof model === 'string' && /^[a-zA-Z0-9_.:/@+-]{1,160}$/.test(model);
+}
+
 function parse(raw: unknown) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('模型配置须为对象');
   const row = raw as Record<string, unknown>;
   const { id, provider, model, mode = 'native', keyEnv, baseUrl } = row;
   if (Object.keys(row).some(k => !['id','provider','model','mode','keyEnv','baseUrl'].includes(k)) ||
       typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(id) ||
-      typeof model !== 'string' || !/^[a-zA-Z0-9_.:/@+-]{1,160}$/.test(model) ||
+      !validModelName(model) ||
       (mode !== 'text' && mode !== 'native') ||
       typeof provider !== 'string' || !['deepseek','qwen','openai','ollama','compatible'].includes(provider))
     throw new Error('模型配置字段不合法');

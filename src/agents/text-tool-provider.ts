@@ -7,10 +7,10 @@ function parseAction(content: string, names: Set<string>): TextAction | undefine
   try {
     const raw: unknown = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if ('final' in raw && typeof raw.final === 'string' && !('tool' in raw)) return { final: raw.final };
-    if ('tool' in raw && typeof raw.tool === 'string' && names.has(raw.tool) &&
-        'input' in raw && raw.input && typeof raw.input === 'object' && !Array.isArray(raw.input) &&
-        !('final' in raw)) {
+    const keys = Object.keys(raw);
+    if (keys.length === 1 && 'final' in raw && typeof raw.final === 'string') return { final: raw.final };
+    if (keys.length === 2 && 'tool' in raw && typeof raw.tool === 'string' && names.has(raw.tool) &&
+        'input' in raw && raw.input && typeof raw.input === 'object' && !Array.isArray(raw.input)) {
       return { tool: raw.tool, input: raw.input as Record<string, unknown> };
     }
   } catch {
@@ -50,7 +50,8 @@ export function withTextTools(provider: LlmProvider): LlmProvider {
         : [instruction, ...history];
       for (let attempt = 0; attempt < 2; attempt++) {
         const response = await provider.complete(request, []);
-        const action = parseAction(response.content, names);
+        const action = response.finishReason === 'stop' && !response.toolCalls.length
+          ? parseAction(response.content, names) : undefined;
         if (action && 'final' in action) {
           return { ...response, content: action.final, toolCalls: [], finishReason: 'stop' };
         }
