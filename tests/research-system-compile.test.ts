@@ -71,6 +71,34 @@ if(process.env.LCEDA_ST_REVIEWED_PDF&&process.env.LCEDA_SHT_REVIEWED_PDF){
     assert(compileSystem(a).ok)
   })
 
+  test('PCB 编译复核四盘实物身份与图 17 几何，选型证据、网表和电源均指向该订货号',()=>{
+    const mpn='SHT41-AD1B-R2',input={...fixture(false),requirePcb:true as const},d=input.library[1]
+    const pads=[[-27.56,15.75],[-27.56,-15.75],[27.56,-15.75],[27.56,15.75]]
+      .map(([x,y],i)=>({num:String(i+1),x,y,w:19.685,h:11.811}))
+    const land={mpn,footprintUuid:d.footprintUuid,pads}
+    assert(!compileSystem({...fixture(),requirePcb:true}).ok)
+    assert(!compileSystem(input).ok)
+    Object.assign(d,{mpn,land})
+    const r=compileSystem(input)
+    assert(r.ok,JSON.stringify(r.ok?null:r.issues))
+    const {design,evidence,power}=r.value
+    assert.equal(design.library.get('U2')?.mpn,mpn)
+    assert.equal(design.compiled.plan.parts.find(p=>p.ref==='U2')?.query,mpn)
+    assert.deepEqual(design.compiled.parts.find(p=>p.ref==='U2')?.pins,{1:'SDA',2:'SCL',3:'VCC',4:'GND'})
+    assert.equal(power.tree.loads.find(l=>l.ref==='U2')?.loadMa.fact.value,0.5)
+    for(const page of [3,4,6,9,16,17,22])assert(evidence.some(e=>e.documentId===shtDigest&&e.page===page&&
+      (e.raw.includes(mpn)||e.conditions.includes(mpn))),String(page))
+    assert(evidence.some(e=>e.page===22&&e.raw.includes('3.000.466')&&e.raw.includes('0x44')))
+    assert(!JSON.stringify(evidence).includes(sensor.model))
+    for(const change of [{mpn:sensor.model},{mpn:'SHT41-AD1B-R3'},{manufacturer:'Test'},
+      {footprintUuid:'other'},{land:undefined},{land:{...land,mpn:sensor.model}},{land:{...land,pads:[...pads,pads[0]]}}]){
+      const bad=structuredClone(input.library);Object.assign(bad[1],change)
+      assert(!compileSystem({...input,library:bad}).ok,JSON.stringify(change))
+    }
+    pads[1].w+=1
+    assert(!compileSystem(input).ok)
+  })
+
   test('缺额定值、错脚、身份冲突、错资料、电平不兼容及电流或总线超限均无可写结果',()=>{
     const edits:((x:ReturnType<typeof fixture>)=>unknown)[]=[x=>x.documents.sensor=x.documents.controller,
       x=>x.library.pop(),x=>x.library[0].pins[20].name='ALT',x=>x.library[1].pins[0].name='GND',

@@ -45,6 +45,7 @@ test('fresh waits for the linked default Board without creating pages', async ()
   }, (resume: () => void) => resume());
   assert.equal(result.pageUuid, 'page');
   assert.equal(result.schematicUuid, 'sch');
+  assert.equal(result.pcbUuid, 'pcb');
   assert.equal(result.created, false);
 });
 

@@ -3,11 +3,11 @@ import {ModelFailure} from '../model-session.ts'
 import {askJson,type JsonIssue} from '../open-design.ts'
 import {exact,orderIssues,reject,type Gate} from './fact.ts'
 import {compileSystem,systemSpecs,type SystemRequest} from './system-compile.ts'
-import {systemLibrary} from './system-library.ts'
+import {selectSensor,systemLibrary} from './system-library.ts'
 
 type Locks=Pick<SystemRequest,'pullupOhm'|'bootOhm'>
 export type SystemConditions=Omit<SystemRequest,keyof Locks>&Partial<Locks>
-type Input={goal:string,conditions:SystemConditions,documents:Parameters<typeof systemSpecs>[1]}
+type Input={goal:string,conditions:SystemConditions,documents:Parameters<typeof systemSpecs>[1],requirePcb?:true}
 type Instance=Exclude<SystemRequest['mode']['i2c'],'auto'>
 type Selection={modules:string[],i2c:Instance}
 type Resistance={ohm:number,tolerancePct:number,source:'E24'|'user',reason:string}
@@ -17,12 +17,15 @@ export type SystemPlan=Extract<ReturnType<typeof compileSystem>,{ok:true}>['valu
 }
 
 // This compiler has one reviewed acquisition path. Unrecognised requirements must survive as a blocker.
-function scope(goal:string,q:SystemConditions):Gate<SystemRequest['mode']['i2c']>{
+function scope(goal:string,q:SystemConditions,requirePcb?:true):Gate<SystemRequest['mode']['i2c']>{
   const gap=(detail:string)=>reject('INSUFFICIENT_BASIS','/goal','user',detail)
   const text=typeof goal==='string'&&goal.length<=500?goal.normalize('NFKC').toUpperCase():''
   if(!/温湿度|温度[和与、及]湿度/.test(text)||!/采集|采样|检测|监测|测量|传感/.test(text))
     return gap('请明确是否需要单路温湿度采集')
-  const rest=text.replace(/3V3|\d+(?:\.\d+)?\s*(?:MV|V|KHZ|HZ)/g,v=>{
+  const selected=selectSensor(requirePcb)
+  const locks=text.match(/SHT[A-Z0-9-]+/g)??[]
+  if(locks.some(mpn=>mpn!==selected.mpn))return gap('指定型号与当前已审核的订货号或封装约束不符，不能自动替换')
+  const rest=text.replaceAll(selected.mpn,'').replace(/3V3|\d+(?:\.\d+)?\s*(?:MV|V|KHZ|HZ)/g,v=>{
     if(v.endsWith('HZ'))return parseFloat(v)*(v.endsWith('KHZ')?1000:1)===q.mode?.i2cHz?'':'?'
     const mv=v==='3V3'?3300:parseFloat(v)*(v.endsWith('MV')?1:1000)
     return mv>=q.supply?.minMv&&mv<=q.supply?.maxMv?'':'?'
@@ -69,18 +72,18 @@ const prompt='选择完成任务所需的所有功能和接口，注意控制端
 /** The provider sees functional capabilities only. All physical checks use host documents and a single library session. */
 export async function planSystem(input:Input,provider:LlmProvider,onIssue?:(issue:JsonIssue)=>void,
   lookup=systemLibrary):Promise<Gate<SystemPlan>>{
-  if(!exact(input,'goal,conditions,documents')||!input.conditions?.mode||!input.conditions.supply)
+  if(!exact(input,input?.requirePcb===true?'goal,conditions,documents,requirePcb':'goal,conditions,documents')||!input.conditions?.mode||!input.conditions.supply)
     return reject('INPUT_INVALID','/conditions','user','请提供需求、工作条件和两份已核实的资料')
-  const {goal,documents}=input,q=structuredClone(input.conditions)
-  const scopeResult=scope(goal,q)
+  const {goal,documents,requirePcb}=input,q=structuredClone(input.conditions)
+  const scopeResult=scope(goal,q,requirePcb)
   if(!scopeResult.ok)return scopeResult
-  const checked=systemSpecs({pullupOhm:series[0],bootOhm:series[0],...q},documents)
+  const checked=systemSpecs({pullupOhm:series[0],bootOhm:series[0],...q},documents,requirePcb)
   if(!checked.ok)return checked
   const selected=choose(q)
   if(!selected.ok)return selected
   const i2c=scopeResult.value,instances=i2c==='auto'?['I2C1','I2C2']:[i2c]
   const mode={...q.mode,i2c},request={...q,mode,...selected.value}
-  const specs=systemSpecs(request,documents)
+  const specs=systemSpecs(request,documents,requirePcb)
   if(!specs.ok)return specs
   let choice:Selection|null
   try{
@@ -103,7 +106,7 @@ export async function planSystem(input:Input,provider:LlmProvider,onIssue?:(issu
   if(!choice)return reject('INSUFFICIENT_BASIS','/modules','research','模型判断现有模块无法满足全部需求，请核对工作条件和附加功能')
   const library=await lookup(specs.value)
   if(!library.ok)return library
-  const result=compileSystem({request,documents,library:library.value},i2c==='auto'?choice.i2c:undefined)
+  const result=compileSystem({request,documents,library:library.value,...(requirePcb?{requirePcb}:{})},i2c==='auto'?choice.i2c:undefined)
   if(!result.ok)return result
   const resistor=(key:keyof Locks,reason:string):Resistance=>{
     const ohm=request[key],locked=q[key]!==undefined

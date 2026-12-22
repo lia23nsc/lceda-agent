@@ -8,7 +8,7 @@ import {consistentInstances,frozenIds,verifyInstance,type InstanceBinding} from 
 import {planSheets,verifySheets,type SheetInput,type SheetPage,type SheetPlan,type SheetReadback} from './sheets.ts'
 
 type BoundPage={id:string,pageUuid:string,pageName?:string,intent:SheetIntent,instances?:Record<string,InstanceBinding>}
-export type SheetBinding={projectId:string,schematicUuid:string,schematicName?:string,pages:BoundPage[]}
+export type SheetBinding={projectId:string,schematicUuid:string,schematicName?:string,pcbUuid?:string,pages:BoundPage[]}
 type Wire={id:string,net:string,line:unknown}
 type GlobalWire={pageUuid:string,id:string,globalNetName:string}
 type Receipt={pages:SheetReadback[],global:PinNet[],uniqueIds:Record<string,string>,wires:GlobalWire[],evidence:'tree'|'exports',erc:{errors:number,warnings:number}}
@@ -16,7 +16,7 @@ export type LocalPart=Omit<SheetReadback['parts'][number],'pins'> & {id:string,u
   pins:{number:string,name:string,x:number,y:number,noConnected:boolean}[]}
 
 // Bind the complete authorized page set before selecting any document, and check it again at the end.
-export function sheetScope({projectId,schematicUuid,schematicName,pages}:SheetBinding){return `
+export function sheetScope({projectId,schematicUuid,schematicName,pcbUuid,pages}:SheetBinding){return `
   const sameProject=async()=>{
     const p=await eda.dmt_Project.getCurrentProjectInfo();
     return (p?.uuid||p?.projectUuid)===${JSON.stringify(projectId)};
@@ -26,6 +26,7 @@ export function sheetScope({projectId,schematicUuid,schematicName,pages}:SheetBi
     const boards=await eda.dmt_Board.getAllBoardsInfo(),s=boards?.length===1?boards[0].schematic:null;
     const ids=${JSON.stringify(pages.map(p=>[p.pageUuid,p.pageName]))};
     if(!await sameProject()||s?.uuid!==${JSON.stringify(schematicUuid)}||
+       ${pcbUuid?`boards[0].pcb?.uuid!==${JSON.stringify(pcbUuid)}||`:''}
        ${schematicName?`s.name!==${JSON.stringify(schematicName)}||`:''}
        s.page.length!==ids.length||!ids.every(([uuid,name])=>s.page.some(p=>p.uuid===uuid&&(!name||p.name===name))))throw Error('scope');
   };

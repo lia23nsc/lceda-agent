@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {lstatSync,mkdirSync,realpathSync,writeFileSync} from 'node:fs'
-import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path'
+import {lstatSync,mkdirSync,realpathSync} from 'node:fs'
+import {dirname,isAbsolute,relative,resolve,sep} from 'node:path'
 import {Session} from '../../agent/session.ts'
 import type {LlmProvider,ToolContext,ToolResult} from '../../agent/types.ts'
 import {comparePinNets,parseProtelNetlist,type PinNet} from '../../lceda/schematic-netlist.ts'
 import {auditSheet,sheetProbe,type SheetIntent} from '../../lceda/schematic-sheet.ts'
 import {ensureProject,pageGuard} from '../../lceda/workflow.ts'
-import {freshBoardProbe,freshSessionProbe} from '../../tools/eda.ts'
+import {freshBoardProbe} from '../../tools/eda.ts'
 import {createRegistry} from '../../tools/index.ts'
 import {schematic} from '../open-schematic.ts'
 import {reject,type Gate} from './fact.ts'
 import {cliSession,type LibrarySession} from './library-session.ts'
+import {projectWindow,receipts} from './project-window.ts'
 import {lockDesign,verifyInstance,verifyPlaced,type InstanceBinding,type VerifiedDesign} from './placed.ts'
 import {runSheets,type SavedSheets} from './sheet-run.ts'
 import {activateSheet} from './sheet-readback.ts'
@@ -23,7 +24,7 @@ export type DrawSession=LibrarySession & {
   create:(id:string)=>Promise<{projectId:string,reused:boolean}>
   call:(tool:string,input:Record<string,unknown>,ctx:ToolContext)=>Promise<ToolResult>
 }
-type Board={schematicUuid:string,pageUuid:string,schematicName:string,pageName:string,boardName:string}
+type Board={schematicUuid:string,pcbUuid:string,pageUuid:string,schematicName:string,pageName:string,boardName:string}
 
 function desktop():DrawSession{
   const registry=createRegistry()
@@ -50,14 +51,6 @@ function newDirectory(path:string){
   return dir
 }
 
-async function sessions(io:DrawSession){
-  const rows=await io.list()
-  assert(Array.isArray(rows)&&[...rows].every(s=>typeof s?.sessionId==='string'&&s.sessionId.trim()&&s.status))
-  return rows as {sessionId:string,status:string}[]
-}
-
-const blank=`return await eda.dmt_Project.getCurrentProjectInfo()==null&&await eda.dmt_Project.getReadyState()==='notLoaded';`
-
 type Request=Omit<SheetInput,'frame'>
 type Pair<T>=Gate<{saved:T,reopened:T}> & {projectWritten:boolean|'unknown'}
 type DrawingSession=DrawSession & Pick<SheetIO,'geometry'|'wire'|'label'>
@@ -76,10 +69,6 @@ function drawProject(request:Request,dir:string,io?:DrawingSession):Promise<Pair
 async function drawProject(request:Single|Request,outputDir:string,offline?:DrawingSession):Promise<Pair<Readback|SavedSheets>>{
   let stage='input',cleanup=false,dir=''
   let projectWritten:boolean|'unknown'=false
-  const record=(name:string,data:unknown)=>{
-    assert.equal(realpathSync(dir),dir)
-    writeFileSync(join(dir,name+'.json'),JSON.stringify(data,null,2),{flag:'wx',mode:0o600})
-  }
   try{
     const verified=lockDesign(request.design),{plan,wiring}=verified.compiled
     const multi='modules' in request?structuredClone({...request,design:verified}):undefined
@@ -92,6 +81,7 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
       assert(!refs.size)
     }else assert('goal' in request&&request.goal.trim())
     dir=newDirectory(outputDir)
+    const record=receipts(dir)
     record('input',{plan,wiring,library:[...verified.library],modules:multi?.modules})
     stage='session'
     const session=Session.create(dir),io=offline??desktop(),seen=new Set<string>()
@@ -100,15 +90,12 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
     const ownedPages=new Set<string>()
     async function run(label:'saved'|'reopened',previous?:Readback|SavedSheets):Promise<Readback|SavedSheets>{
       stage=label+'/open'
-      for(const row of await sessions(io))seen.add(row.sessionId)
-      cleanup=true
-      const sessionId=await io.open()
-      assert(typeof sessionId==='string'&&sessionId.trim()&&!seen.has(sessionId))
-      seen.add(sessionId)
-      const read=(code:string)=>io.invoke(sessionId,code)
-      let owner=()=>blank
-      try{
-        assert(await read(blank)===true&&await read(freshSessionProbe)==='ready'&&await read(blank)===true)
+      let active=''
+      return projectWindow(io,seen,pending=>{
+        cleanup=pending
+        if(!pending)record('closed-'+label,{projectId,sessionId:active})
+      },async({read,sessionId,bind,reopen,watch})=>{
+        active=sessionId
         if(label==='saved'){
           stage='create'
           record('intent-create',{sessionId})
@@ -120,36 +107,33 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
           record('created',{sessionId,projectId})
         }else{
           stage='reopen'
-          const code=`const u=${JSON.stringify(projectId)};return await eda.dmt_Project.openProject(u)===true&&await eda.dmt_Project.waitForReady(u,20000)===true;`
-          assert(await read(code)===true)
         }
-        const projectGuard=`const p=await eda.dmt_Project.getCurrentProjectInfo();return (p?.uuid||p?.projectUuid)===${JSON.stringify(projectId)};`
-        owner=()=>projectGuard
-        assert(await read(owner())===true)
+        const projectGuard=await (label==='saved'?bind:reopen)(projectId)
         stage=label+'/page'
         const actual=multi&&previous?board:await read(freshBoardProbe) as Board
-        assert(actual?.pageUuid&&actual.schematicUuid&&actual.pageName&&actual.schematicName)
+        assert(actual?.pageUuid&&actual.schematicUuid&&actual.pageName&&actual.schematicName&&actual.pcbUuid?.trim())
         board??=actual
         assert.equal(actual.schematicUuid,board.schematicUuid)
         assert.equal(actual.pageUuid,board.pageUuid)
+        assert.equal(actual.pcbUuid,board.pcbUuid)
         const {pageUuid}=board,ctx={sessionId,projectId,pageUuid}
-        record(label+'-project',{...ctx,schematicUuid:board.schematicUuid})
+        record(label+'-project',{...ctx,schematicUuid:board.schematicUuid,pcbUuid:board.pcbUuid})
         if(multi&&previous){
           assert('binding' in previous)
           assert(await read(activateSheet(previous.binding,pageUuid))===true)
         }else{
           assert(await read(`const u=${JSON.stringify(pageUuid)},boards=await eda.dmt_Board.getAllBoardsInfo();
             const s=boards?.length===1?boards[0].schematic:null;
-            if(s?.uuid!==${JSON.stringify(board.schematicUuid)}||s.page?.length!==1||s.page[0].uuid!==u)return false;
+            if(s?.uuid!==${JSON.stringify(board.schematicUuid)}||boards[0].pcb?.uuid!==${JSON.stringify(board.pcbUuid)}||s.page?.length!==1||s.page[0].uuid!==u)return false;
             if(!await (async()=>{${projectGuard}})())return false;
             await eda.dmt_EditorControl.openDocument(u);
             return await eda.dmt_EditorControl.waitForDocumentReady(u,20000);`)===true)
         }
         if(multi){
           ownedPages.add(pageUuid)
-          owner=()=>`if(!await (async()=>{${projectGuard}})())return false;
+          watch(()=>`if(!await (async()=>{${projectGuard}})())return false;
             const doc=await eda.dmt_SelectControl.getCurrentDocumentInfo();
-            return ${JSON.stringify([...ownedPages])}.includes(doc?.uuid)&&(!doc.parentProjectUuid||doc.parentProjectUuid===${JSON.stringify(projectId)});`
+            return ${JSON.stringify([...ownedPages])}.includes(doc?.uuid)&&(!doc.parentProjectUuid||doc.parentProjectUuid===${JSON.stringify(projectId)});`)
           const states=new Map<string,object>()
           const place=async(page:SheetContext,args:Record<string,unknown>)=>{
             assert(!previous&&page.projectId===projectId&&page.sessionId===sessionId&&ownedPages.has(page.pageUuid))
@@ -171,7 +155,8 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
         assert('goal' in request)
         const {goal,provider}=request
         const guard=pageGuard(ctx)+'await guard();'
-        owner=()=>guard+'return true;'
+        const owner=()=>guard+'return true;'
+        watch(owner)
         const guarded=async(code:string)=>read(guard+code)
         assert(await read(owner())===true)
         if(label==='saved'){
@@ -228,20 +213,13 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
         record(label,receipt)
         if(!offline&&label==='saved')await new Promise(resolve=>setTimeout(resolve,8000))
         return receipt
-      }finally{
-        assert(await read(owner())===true)
-        const closed=await io.close(sessionId) as {status?:string,sessionId?:string}
-        assert(closed?.status==='closed'&&(closed.sessionId===undefined||closed.sessionId===sessionId))
-        assert(!(await sessions(io)).some(s=>s.sessionId===sessionId&&s.status!=='closed'))
-        cleanup=false
-        record('closed-'+label,{projectId,sessionId})
-      }
+      })
     }
     const saved=await run('saved'),reopened=await run('reopened',saved)
     record('pass',{projectId,...('summary' in saved?saved.summary:{parts:saved.parts.length,nets:saved.nets.length})})
     return {ok:true,value:{saved,reopened},warnings:[],projectWritten:true}
   }catch{
-    if(dir)try{record('stopped',{stage,cleanup,projectWritten})}catch{}
+    if(dir)try{receipts(dir)('stopped',{stage,cleanup,projectWritten})}catch{}
     const path='/draw/'+stage
     const issue=cleanup?reject('CLEANUP_PENDING',path,'operator','无法确认独立窗口安全关闭，请核对会话后再继续'):
       stage==='input'?reject('INPUT_INVALID',path,'operator','请检查核准设计和仓外新目录'):

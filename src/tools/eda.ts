@@ -103,7 +103,7 @@ export const freshBoardProbe = `
     const sch = b?.schematic;
     const page = sch?.page?.[0];
     if (b?.pcb?.uuid && sch?.uuid && page?.uuid) {
-      return { schematicUuid: sch.uuid, pageUuid: page.uuid, schematicName: sch.name,
+      return { schematicUuid: sch.uuid, pcbUuid: b.pcb.uuid, pageUuid: page.uuid, schematicName: sch.name,
         pageName: page.name, boardName: b.name, created: false };
     }
     if (attempt < 40) await new Promise(resolve => setTimeout(resolve, 500));

@@ -56,6 +56,20 @@ test('无可核实资料、未知或互相冲突的用途及额外条件在模�
 if(process.env.LCEDA_ST_REVIEWED_PDF&&process.env.LCEDA_SHT_REVIEWED_PDF){
   const documents={controller:readFileSync(process.env.LCEDA_ST_REVIEWED_PDF),sensor:readFileSync(process.env.LCEDA_SHT_REVIEWED_PDF)}
   const input={goal,conditions:fixture(),documents}
+  test('制造约束只传给宿主，同族不能替换用户锁定或未审核的订货号',async()=>{
+    for(const suffix of ['使用 SHT40-AD1B-R3','使用 SHT41-AD1B-R3','使用 SHT41','使用 SHT41-AD1B-R2 和 SHT40-AD1B-R3']){
+      const f=observe(),r=await f.run({...input,requirePcb:true,goal:goal+suffix})
+      assert(!r.ok&&r.issues[0].path==='/goal',suffix)
+      assert.equal(f.prompts.length+f.queries.length,0)
+    }
+    for(const suffix of ['', '采用 SHT41-AD1B-R2']){
+      const f=observe(),r=await f.run({...input,requirePcb:true,goal:goal+suffix})
+      assert(!r.ok&&r.issues[0].code==='PART_MISMATCH')
+      assert.equal(f.queries.length,1)
+      assert.deepEqual(f.queries[0].find(s=>s.kind==='sensor'),{kind:'sensor',pdf:documents.sensor,requirePcb:true})
+      if(!suffix)assert.doesNotMatch(f.prompts.join(''),/SHT4|requirePcb/)
+    }
+  })
   test('遗漏总线控制端时，改稿提示定位具体功能依赖，不提供物料或连线',async()=>{
     const f=observe([{...choice,modules:choice.modules.slice(1)},choice])
     await f.run(input)

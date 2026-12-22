@@ -99,6 +99,49 @@ test('一个窗口顺序查全批，等值元件只读一次且结果互不影�
   assert.deepEqual(r.warnings.map(w=>w.path),['/library/0','/library/2','/library/5'])
 })
 
+test('辅助件只读回执丢失仅在原窗口重试一次，保留首次失败记录',async()=>{
+  for(const always of [true,false]){
+    const {io,log}=fixture(),invoke=io.invoke
+    let calls=0
+    io.invoke=async(id,code)=>{
+      if(code.includes('eda.lib_Device.search')&&(++calls===1||always))throw Error('missing')
+      return invoke(id,code)
+    }
+    const r=await query([bypass],io)
+    assert.equal(calls,2);assert.equal(r.ok,!always)
+    assert((r.ok?r.warnings:r.issues).some(w=>w.code==='LIBRARY_READ_RETRIED'))
+    assert.deepEqual(log.filter(k=>/open|close/.test(k)),['open','close new'])
+  }
+})
+
+test('启动结果未知或登录未确认，不能借辅助件重试再次打开窗口或查库',async()=>{
+  for(const fault of ['open','login']){
+    const {io,log}=fixture(),invoke=io.invoke
+    if(fault==='open')io.open=async()=>{log.push('open');throw Error('unknown')}
+    else io.invoke=async(id,code)=>code.includes('getUserInfo')?'notLoggedIn':invoke(id,code)
+    assert(!(await query([bypass],io)).ok)
+    assert.deepEqual(log,fault==='open'?['list','open']:['list','open','close new','list'])
+  }
+})
+
+test('已取得的辅助件身份或额定值冲突不得重查后放行',async()=>{
+  for(const fault of ['identity','rating','empty']){
+    const {io}=fixture(),invoke=io.invoke
+    let searches=0
+    io.invoke=async(id,code)=>{
+      const raw=await invoke(id,code) as Record<string,unknown>
+      if(code.includes('eda.lib_Device.search')&&++searches===1&&fault==='empty')raw.rows=[]
+      if(code.includes('eda.lib_Device.get(')&&searches===1){
+        if(fault==='identity')raw.supplierId='C99999'
+        if(fault==='rating')raw.description='额定电压:2V;'
+      }
+      return raw
+    }
+    const r=await query([bypass],io)
+    assert(!r.ok&&searches===1,fault)
+  }
+})
+
 test('身份丢失、清理失败、重复料号冲突或后续器件未命中均不交付部分结果',async()=>{
   for(const mode of ['lost','close','conflict','miss']){
     const c=cap(),p=chip()
@@ -133,6 +176,13 @@ function sht(){
     [...Object.values(sensor.labels),'EP'],[...pads,pad(4,0,0,0.28,0.65)])
 }
 
+function fourPads(rotate=false){
+  const mpn='SHT41-AD1B-R2'
+  const pads=[[-27.56,15.75],[-27.56,-15.75],[27.56,-15.75],[27.56,15.75]].map(([x,y],i)=>
+    rotate?pad(i,-y*0.0254,x*0.0254,0.3,0.5):pad(i,x*0.0254,y*0.0254,0.5,0.3))
+  return part(mpn,'Sensirion(盛思锐)','DFN-4_L1.5-W1.5-'+mpn,'','C103',Object.values(sensor.labels),pads.reverse())
+}
+
 test('厂商仅允许核准的完整别名，拒绝混用地域或别家名称',()=>{
   assert(sameManufacturer('STMicroelectronics','ST(意法半导体)'))
   for(const name of ['Sensirion','Sensirion(盛思锐)','Sensirion(瑞士盛思锐)'])assert(sameManufacturer('Sensirion',name))
@@ -144,6 +194,35 @@ test('厂商仅允许核准的完整别名，拒绝混用地域或别家名称',
 if(process.env.LCEDA_ST_REVIEWED_PDF&&process.env.LCEDA_SHT_REVIEWED_PDF){
   const controller={kind:'controller',pdf:readFileSync(process.env.LCEDA_ST_REVIEWED_PDF)} as const
   const sensorDoc={kind:'sensor',pdf:readFileSync(process.env.LCEDA_SHT_REVIEWED_PDF)} as const
+  test('制造约束使用同版手册核准四盘候选，按编号和旋转复核图 17、18',async()=>{
+    const spec={...sensorDoc,requirePcb:true} as const
+    for(const rotate of [false,true]){
+      const p=fourPads(rotate),{io,keys}=fixture([sht(),p])
+      const r=await query([sensorDoc,spec,spec],io)
+      assert(r.ok,JSON.stringify(r.ok?null:r.issues))
+      assert.deepEqual(keys,[sensor.model,p.hit.name])
+      const d=r.value[1]
+      assert('kind' in d&&d.kind==='sensor'&&d.land?.pads.length===4)
+      assert.equal(d.land.footprintUuid,p.hit.footprintUuid)
+      assert.equal(d.mpn,p.hit.name);assert.equal(d.pads,4)
+      assert.deepEqual(r.warnings.map(w=>w.path),['/library/0'])
+    }
+    const edits:((p:ReturnType<typeof fourPads>)=>unknown)[]=[
+      p=>{p.pins.push({pinName:'EP',pinNumber:'5'});p.pads.push(pad(4,0,0,0.4,1.1))},
+      p=>p.pads[0]=pad(3,0.7,0.4,0.52,0.3),p=>p.pads[1]=pad(2,0.7,-0.4,0.5,0.32),
+      p=>p.pads[0]=pad(3,0.72,0.4,0.5,0.3),p=>p.pads[0]=pad(3,0.7,0.42,0.5,0.3),
+      p=>p.pads.forEach(x=>x.padNumber=String(5-Number(x.padNumber))),p=>p.pads[2].layerIds=[2],
+      p=>{p.device.association.footprint.name=p.hit.footprintName=p.hit.footprint.name=
+        p.hit.otherProperty.Package=p.device.property.otherProperty.Package='DFN-4_L1.5-W1.5-P0.80-BL-ep'},
+      p=>p.pins[0].pinName='SCL',p=>p.hit.otherProperty.Manufacturer='Other',
+      p=>p.device.property.manufacturerId=sensor.model,p=>p.hit.footprintName='DFN-4_L1.5-W1.5-'+sensor.model]
+    for(const edit of edits){
+      const p=fourPads();edit(p)
+      const {io,keys}=fixture([sht(),p])
+      assert(!(await query([spec],io)).ok,String(edit))
+      assert.deepEqual(keys,[p.hit.name])
+    }
+  })
   test('只读查库回执缺失仅重试一次，身份冲突和窗口切换均不得继续',async()=>{
     for(const fault of ['first','always','changed','wrong']){
       const {io,state,log}=fixture([mcu()]),invoke=io.invoke

@@ -25,6 +25,7 @@ function checkSaved(request:Omit<SheetInput,'frame'>,first:SheetContext,saved:Sa
   assert.deepEqual({...request,frame:input.frame},input)
   const {projectId,schematicUuid,schematicName,pages}=binding
   assert(first.projectId===projectId&&first.schematicUuid===schematicUuid&&first.schematicName===schematicName)
+  assert.equal(first.pcbUuid,binding.pcbUuid)
   assert(first.pageUuid===pages[0].pageUuid&&first.pageName===pages[0].pageName)
   assert.deepEqual(pages.map(p=>p.id),plan.pages.map(p=>p.id))
   assert(verifySheets(input,plan,receipt.pages,receipt.global).ok)

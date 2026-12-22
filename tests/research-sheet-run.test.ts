@@ -33,7 +33,7 @@ function fixture(){
     sys_Environment:{getUserInfo:()=>({ok:true})},
     dmt_Project:{getCurrentProjectInfo:()=>state.project?{uuid:state.project}:null,waitForReady:()=>true,
       getReadyState:()=>state.project?'ready':'notLoaded',openProject:(id:string)=>{state.project=id;return true}},
-    dmt_Board:{getAllBoardsInfo:()=>[{name:'Board1',pcb:{uuid:'pcb'},schematic:{uuid:'sch',name:'S',page:pages}}]},
+    dmt_Board:{getAllBoardsInfo:()=>[{name:'Board1',pcb:{uuid:state.fault==='pcb'?'replaced':'pcb'},schematic:{uuid:'sch',name:'S',page:pages}}]},
     dmt_Schematic:{createSchematicPage:()=>{events.push('create');pages.push(entry('b'));return 'b'},getSchematicPageInfo:entry},
     dmt_EditorControl:{openDocument:(id:string)=>{events.push('activate:'+id);state.page=id},waitForDocumentReady:()=>true},
     dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:state.page,parentProjectUuid:state.project})},
@@ -78,7 +78,7 @@ test('多页工程仅接管新窗口，跨页独立放置，重开不要求首�
   const {drawModules}=await import('../src/agents/research/draw.ts')
   const root=mkdtempSync(join(realpathSync(tmpdir()),'sheets-test-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  for(const fault of ['modules','dirty','unowned','extra','uid','ok']){
+  for(const fault of ['modules','dirty','unowned','extra','uid','pcb','ok']){
     const {input,ctx,state,pages,saves}=fixture(),closed:string[]=[],placed:string[]=[]
     let round=0,active=''
     const io:DrawSession={list:async()=>[{sessionId:'user',status:'alive'},...(active?[{sessionId:active,status:'alive'}]:[])],
@@ -87,7 +87,7 @@ test('多页工程仅接管新窗口，跨页独立放置，重开不要求首�
         if(++round===2){
           pages.reverse()
           if(fault==='extra')pages.push({...pages[0],uuid:'extra'})
-          if(fault==='uid')state.fault=fault
+          if(fault==='uid'||fault==='pcb')state.fault=fault
         }
         return active='s'+round
       },
@@ -112,7 +112,10 @@ test('多页工程仅接管新窗口，跨页独立放置，重开不要求首�
     if(fault==='unowned'){assert.deepEqual(closed,[]);assert.equal(placed.length,1);continue}
     assert.deepEqual(placed,['a','b']);assert.deepEqual(saves(),['save:a','save:b'])
     assert.deepEqual(closed,fault==='dirty'?['s1']:['s1','s2'])
-    if(result.ok){assert.equal(result.value.reopened.summary.pages,2);assert.equal(result.value.saved.summary.parts,2)}
+    if(result.ok){
+      assert.equal(result.value.reopened.summary.pages,2);assert.equal(result.value.saved.summary.parts,2)
+      assert.equal(result.value.reopened.binding.pcbUuid,'pcb')
+    }
   }
 })
 

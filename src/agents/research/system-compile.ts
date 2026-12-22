@@ -9,7 +9,7 @@ import type {PinAllocation} from './pin-resources.ts'
 import type {VerifiedDesign} from './placed.ts'
 import {controllerResources} from './resource-evidence.ts'
 import {shtDigest} from './review.ts'
-import type {SystemMatch,SystemSpec} from './system-library.ts'
+import {matchesSensor,type SystemMatch,type SystemSpec} from './system-library.ts'
 import {checkSystemPower,type SystemPowerInput} from './system-power.ts'
 
 type Levels={lowMv:number,highMv:number,maxMv:number}
@@ -21,7 +21,7 @@ export type SystemRequest={
   ports:{pitchMm:number,power:string[],debug:string[],reset:string[]}
 }
 type Documents={controller:Buffer,sensor:Buffer}
-type Input={request:SystemRequest,documents:Documents,library:readonly SystemMatch[]}
+type Input={request:SystemRequest,documents:Documents,library:readonly SystemMatch[],requirePcb?:true}
 type I2c=Exclude<SystemRequest['mode']['i2c'],'auto'>
 type System={design:VerifiedDesign,modules:{id:string,refs:string[]}[],allocation:PinAllocation,evidence:EvidenceV1[],
   power:Extract<ReturnType<typeof checkSystemPower>,{ok:true}>['value']}
@@ -33,7 +33,8 @@ const invalid=(path:string)=>reject('INPUT_INVALID',path,'user','请明确单电
 const bad=(path:string)=>reject('PART_MISMATCH',path,'research','核对本次查库的唯一身份、完整脚表和额定参数')
 
 /** Preflight the high-level contract before opening a library session. */
-export function systemSpecs(q:SystemRequest,docs:Documents):Gate<SystemSpec[]>{
+export function systemSpecs(q:SystemRequest,docs:Documents,requirePcb?:true):Gate<SystemSpec[]>{
+  if(requirePcb!==undefined&&requirePcb!==true)return invalid('/requirePcb')
   if(!exact(q,'supply,controllerMa,mode,debug,pullupOhm,bootOhm,ports'))return invalid('/request')
   const {ports,mode,debug,supply}=q
   if(!exact(ports,'pitchMm,power,debug,reset')||!positive(ports.pitchMm)||!order(ports.power,['VCC','GND'])||
@@ -47,7 +48,7 @@ export function systemSpecs(q:SystemRequest,docs:Documents):Gate<SystemSpec[]>{
   if(!exact(docs,'controller,sensor')||digest(docs.controller)!==st.sha256||digest(docs.sensor)!==shtDigest)
     return reject('SOURCE_UNVERIFIED','/documents','research','需核对主控与传感器的原厂资料和版本')
   const supplyV=supply.maxMv/1000
-  const value:SystemSpec[]=[{kind:'controller',pdf:docs.controller},{kind:'sensor',pdf:docs.sensor}]
+  const value:SystemSpec[]=[{kind:'controller',pdf:docs.controller},{kind:'sensor',pdf:docs.sensor,...(requirePcb?{requirePcb}:{})}]
   for(const count of new Set([ports.power.length,ports.debug.length,ports.reset.length]))value.push({kind:'header',count,pitchMm:ports.pitchMm})
   // DS5319 Figures 14 and 31, SHT4x Figure 1. Board quantities follow actual power pins below.
   for(const nf of new Set([10,100,1000,4700,sensor.bypassNF]))value.push({kind:'bypass',nf,supplyV})
@@ -56,8 +57,8 @@ export function systemSpecs(q:SystemRequest,docs:Documents):Gate<SystemSpec[]>{
 }
 
 function identify(s:SystemSpec,device:SystemMatch){
-  if(s.kind==='controller'||s.kind==='sensor')return !('rating' in device)&&device.kind===s.kind&&
-    device.sha256===(s.kind==='controller'?st.sha256:shtDigest)
+  if(s.kind==='sensor')return matchesSensor(device,s.requirePcb)
+  if(s.kind==='controller')return !('rating' in device)&&device.kind===s.kind&&device.sha256===st.sha256
   if(!('rating' in device))return false
   const r=device.rating
   if(r.source!=='library'||!r.description?.trim()||device.pads!==(s.kind==='header'?s.count:2)||
@@ -149,7 +150,7 @@ function build({request:q,documents,library}:Input,specs:SystemSpec[],proposedI2
   const meta={conditions:[],inputs:[],unit:null}
   const evidence:EvidenceV1[]=[...controller.value.evidence,...power.value.evidence,
     {...meta,id:sensorIo,kind:'manufacturer',field:'io',raw:'VIL 0.3 VDD, VIH 0.7 VDD, VOL ≤ 400 mV',
-      documentId:shtDigest,page:9,locator:'Table 4',conditions:['VDD > 2 V','Rp > 390 Ω']},
+      documentId:shtDigest,page:9,locator:'Table 4',conditions:[probe.mpn,'VDD > 2 V','Rp > 390 Ω']},
     proposedI2c?{...meta,id:lock,kind:'derived',field:'i2c',raw:instance,ruleId:'MODEL_INSTANCE_VERIFIED',
       inputs:allocation.assignments.find(a=>a.kind==='I2C')!.evidenceIds.filter(id=>id!==lock)}:
       {...meta,id:lock,kind:'user',field:'i2c',raw:mode.i2c},
@@ -164,8 +165,8 @@ function build({request:q,documents,library}:Input,specs:SystemSpec[],proposedI2
 
 /** Only host-owned systemLibrary results may supply physical pins and ratings. */
 export function compileSystem(input:Input,proposedI2c?:I2c):Gate<System>{
-  if(!exact(input,'request,documents,library'))return invalid('/input')
-  const specs=systemSpecs(input.request,input.documents)
+  if(!exact(input,input?.requirePcb===true?'request,documents,library,requirePcb':'request,documents,library'))return invalid('/input')
+  const specs=systemSpecs(input.request,input.documents,input.requirePcb)
   if(!specs.ok)return specs
   if(proposedI2c!==undefined&&(input.request.mode.i2c!=='auto'||!['I2C1','I2C2'].includes(proposedI2c)))
     return invalid('/request/mode/i2c')

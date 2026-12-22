@@ -74,6 +74,7 @@ export async function withLibrary<T>(work:(batch:Batch,lookup:Lookup,invokeRead:
   const block=(code:string,message:string)=>reject(code,'/library/session','operator',message)
   const changed=()=>block('IDENTITY_MISMATCH','无法确认新空白窗口身份，已停止操作')
   let id='',owned=false,ended=false
+  let opening:Promise<void>|undefined
   const verify=async()=>await io!.invoke(id,blank).catch(()=>false)===true
   const lost=Error('session changed')
   async function start(){
@@ -101,7 +102,7 @@ export async function withLibrary<T>(work:(batch:Batch,lookup:Lookup,invokeRead:
     if(!size||![...sources].every(valid))return Array.from({length:size||1},()=>
       reject('INPUT_INVALID','/library/session','research','需 1–4 份完整且已核对的原厂资料'))
     const copy=sources.map(s=>({...s,identity:{...s.identity},order:{...s.order}}))
-    if(!id&&!ended)await start()
+    if(!ended)await (opening??=start())
     const results:Gate<LibraryMatch>[]=[]
     for(const source of copy){
       const result=await readPartOnceMore(()=>matchLibrary(source,read))
@@ -112,7 +113,8 @@ export async function withLibrary<T>(work:(batch:Batch,lookup:Lookup,invokeRead:
   }
   let result:Gate<T>
   try{result=await work(batch,spec=>findSupport(spec,read),async code=>{
-    if(!id&&!ended)await start()
+    // Cache even a failed launch/login. A read retry must never repeat window creation or skip login.
+    if(!ended)await (opening??=start())
     return read(code)
   })}
   catch(e){result=e===lost?changed():block('SOURCE_UNVERIFIED','无法建立已登录的空白查询会话')}

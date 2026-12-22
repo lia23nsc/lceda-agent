@@ -10,7 +10,7 @@ import {checkPowerDesign,type PowerReview} from './power-design.ts'
 import type {PowerBudget,PowerTree} from './power-tree.ts'
 import {controllerIdentity,reviewedControllerPins} from './resource-evidence.ts'
 import {shtDigest} from './review.ts'
-import type {SystemMatch} from './system-library.ts'
+import {sensorOrders,type SystemMatch} from './system-library.ts'
 
 export type SystemPowerInput={
   design:VerifiedDesign,controllerPdf:Buffer,sensorPdf:Buffer,allocation:PinAllocation,
@@ -34,6 +34,10 @@ function audit({design,controllerPdf,sensorPdf,allocation,supply,mode,budgetByRe
   if(mode.clock!=='HSI'||mode.heater!==false||mode.i2cHz!==100000||mode.swd!==true||
     busCapPf!==undefined&&!(Number.isFinite(busCapPf)&&busCapPf>0))return need('/mode')
   if(![minMv,maxMv,limitMa].every(Number.isFinite)||minMv>maxMv||limitMa<=0)return need('/supply')
+  const {compiled,library}=lockDesign(design),controller=allocation.part.ref
+  const probe=[...library.values()].find(d=>'kind' in d&&d.kind==='sensor')
+  const order=sensorOrders.find(row=>row.mpn===probe?.mpn)
+  if(!order)return bad('/sensor')
   const index=new Map<string,EvidenceKind>(),evidence:EvidenceV1[]=[],warnings:Issue[]=[]
   function record(id:string,kind:EvidenceKind,field:string,raw:string,unit:string|null,details:Partial<EvidenceV1>={}){
     const entry={id,kind,field,raw,unit,conditions:[],inputs:[],...details}
@@ -43,7 +47,7 @@ function audit({design,controllerPdf,sensorPdf,allocation,supply,mode,budgetByRe
     return id
   }
   function spec(documentId:string,field:string,page:number,locator:string,raw:string){
-    const conditions=documentId===st.sha256?[st.revision,controllerIdentity.package]:['SHT4x v7.3',sensor.model]
+    const conditions=documentId===st.sha256?[st.revision,controllerIdentity.package]:['SHT4x v7.3',order!.mpn]
     return record(documentId+'/'+field,'manufacturer',field,raw,null,{documentId,page,locator,conditions})
   }
   const user=(field:string,value:number,unit:string)=>d(value,record('user/'+field,'user',field,String(value),unit))
@@ -57,12 +61,15 @@ function audit({design,controllerPdf,sensorPdf,allocation,supply,mode,budgetByRe
   const hsi=spec(st.sha256,'power/hsi',47,'Table 17','HSI 8 MHz, all peripherals, typical only')
   const sink=spec(st.sha256,'power/sink',64,'Table 37','2700 < VDD < 3600 mV, CMOS 8 mA, VOL ≤ 400 mV')
   const timing=spec(st.sha256,'power/i2c',68,'Table 41','Standard mode 1000 ns, 400 pF, PCLK1 ≥ 2 MHz')
-  const sht=spec(shtDigest,'power/range',9,'Table 4','1080–3600 mV, heater off measurement ≤ 0.5 mA, VOL ≤ 400 mV at VDD > 2 V, Rp > 390 Ω')
+  spec(shtDigest,'order',22,'Table 12',`${order.mpn} ${order.order}, ${order.accuracy} accuracy, 0x44`)
+  spec(shtDigest,'accuracy/rh',4,'Table 1','RH typ. ±1.8 %RH')
+  spec(shtDigest,'accuracy/t',6,'Table 2','T typ. ±0.2 °C')
+  if(order.fourPads)spec(shtDigest,'land',16,'Figure 17','Four 0.5 × 0.3 mm pads on 1.4 × 0.8 mm centers, no other copper underneath')
+  const sht=spec(shtDigest,'power/range',9,'Table 4','1080–3600 mV, heater off measurement ≤ 0.5 mA, idle ≤ 1 µA at 25 °C / 3.4 µA at 125 °C, VOL ≤ 400 mV at VDD > 2 V, Rp > 390 Ω')
   const decouple=spec(shtDigest,'power/caps',3,'Figure 1','VDD to VSS 100 nF')
   if(minMv<=2700||maxMv>=3600)return electrical('/supply','同源供电不满足输出电平工作条件',[sink])
   const tree:PowerTree={ambientC:{fact:{source:'unknown',value:null},evidenceIds:[]},pins:{},sources:[],regulators:[],loads:[],caps:[]}
   const reviewed:PowerReview[]=[],usedBudgets=new Set<string>()
-  const {compiled,library}=lockDesign(design),controller=allocation.part.ref
   const mcu=compiled.mapping.get(controller),plan=compiled.parts.find(p=>p.ref===controller)
   if(!mcu||!isDeepStrictEqual(plan,allocation.part)||!isDeepStrictEqual(mcu,allocation.candidate)||
     !matchIdentity(mcu.identity,controllerIdentity))return bad('/allocation')
@@ -107,7 +114,7 @@ function audit({design,controllerPdf,sensorPdf,allocation,supply,mode,budgetByRe
         tree.loads.push(row);reviewed.push({...bind,group:'loads',row})
         warn(path,'HSI 仅有典型值，须实测稳态上限和上电瞬态。PCB 需复核 VDD3 和 VDDA 去耦位置',hsi,bypass,...row.loadMa.evidenceIds)
       }else{
-        if(!matchIdentity(candidate.identity,{manufacturer:'Sensirion',mpn:sensor.model,package:'DFN'}))return bad(path)
+        if(!matchIdentity(candidate.identity,{manufacturer:'Sensirion',mpn:order.mpn,package:'DFN'}))return bad(path)
         const ep=sensorUnused({ref,pins:device.pins})
         if(ep.some(k=>!compiled.wiring.unused.includes(k))||device.pins.some(p=>{
           const name=p.name.toUpperCase()

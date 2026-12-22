@@ -149,13 +149,15 @@ export function validSupport(spec:SupportSpec){
 }
 
 /** A bounded read-only search for vertical single-row male headers, chip resistors or MLCCs. */
-export async function findSupport(spec:SupportSpec,invokeRead:(code:string)=>Promise<unknown>):Promise<Gate<SupportMatch>>{
+export async function findSupport(spec:SupportSpec,invokeRead:(code:string)=>Promise<unknown>,
+  unmatched:'SOURCE_UNVERIFIED'|'PART_MISMATCH'='SOURCE_UNVERIFIED'):Promise<Gate<SupportMatch>>{
   const path='/library/support'
   if(!validSupport(spec))return reject('INPUT_INVALID',path,'research','需核对排针间距和针数，或供电电压及电容、电阻参数')
   const fail=(message:string)=>reject('SOURCE_UNVERIFIED',path,'research',message)
   try{
     const {lib,rows}=await invokeRead(search(spec)) as {lib:string,rows:Row[]}
-    if(!lib||lib==='project'||!Array.isArray(rows)||rows.length>48)return fail('系统库身份或搜索回执无效')
+    if(lib==='project')return reject('IDENTITY_MISMATCH',path,'research','系统库身份不符')
+    if(!lib||!Array.isArray(rows)||rows.length>48)return fail('系统库身份或搜索回执无效')
     const candidates=rows.filter(h=>h.libraryUuid===lib&&/^C[1-9]\d+$/.test(h.supplierId)&&
       [h.name,h.libraryUuid,h.deviceUuid,h.symbolUuid,h.footprintUuid,h.footprint,h.description].every(v=>typeof v==='string'&&v.trim())&&
       !rows.some(r=>(r.name===h.name||r.supplierId===h.supplierId||r.deviceUuid===h.deviceUuid)&&JSON.stringify(r)!==JSON.stringify(h))&&
@@ -171,7 +173,7 @@ export async function findSupport(spec:SupportSpec,invokeRead:(code:string)=>Pro
         package:h.footprint,pads:pins.length,pins,rating:evidence},warnings:evidence.ratedMv===null?
         [{code:'SOURCE_UNVERIFIED',level:'warn',path,remedy:'research',message:(spec.kind==='header'?'排针':'电阻')+'额定电压缺失，仍需核对耐压',evidenceIds:[deviceUuid]}]:[]}
     }
-    return fail(distinct.size?'辅助器件身份、额定值或引脚几何未通过核对':spec.kind==='header'?
+    return reject(unmatched,path,'research',distinct.size?'辅助器件身份、额定值或引脚几何未通过核对':spec.kind==='header'?
       '未找到针数、间距及额定电流可核实的单排直插公针':spec.kind==='resistor'?
       '未找到阻值、精度及功率可核实的贴片电阻':'未找到容量、介质、精度及耐压可核实的去耦电容')
   }catch{return fail('系统库只读查询失败或回执不完整')}

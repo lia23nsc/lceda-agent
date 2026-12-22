@@ -20,7 +20,13 @@ test('系统规划与逻辑目录互斥，资料或条件有误时不得调用�
   await assert.rejects(researchCommand(args.slice(0,-1)),/用法/)
   const draw=['--draw',join(dir,'new')]
   await assert.rejects(researchCommand([...args,...draw]),/用法/)
+  const pcb=['--pcb',join(dir,'private-board.json')]
+  for(const invalid of [[...args,...pcb],[goal,'--online',...draw,...pcb],[...args.slice(0,-1),...draw,...pcb,...pcb]])
+    await assert.rejects(researchCommand(invalid),/用法/)
   assert.equal(reports.length,0)
+  await researchCommand([...args.slice(0,-1),...draw,...pcb])
+  const r=JSON.parse(reports.pop()!)
+  assert.deepEqual([r.issues[0].path,r.projectWritten,r.http],['/pcb/input',false,0])
   for(const file of ['source.pdf','sensor.pdf'])writeFileSync(join(dir,file),'private-content')
   const input={version:1,conditions:{},documents:{controller:'source.pdf',sensor:'sensor.pdf'}}
   for(const [raw,code] of [[{...input,version:2},'INPUT_INVALID'],[{...input,mpn:'private-name'},'INPUT_INVALID'],

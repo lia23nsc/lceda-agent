@@ -8,7 +8,7 @@ import {bindPins,frozenIds,lockDesign,verifyInstance,type InstanceBinding} from 
 import {activateSheet,checkInstances,checkPageParts,pageParts,sheetScope,type LocalPart,type SheetBinding} from './sheet-readback.ts'
 import {planSheets,type SheetInput,type SheetPage,type SheetPlan} from './sheets.ts'
 
-export type SheetContext=LcedaContext & {pageUuid:string,schematicUuid:string}
+export type SheetContext=LcedaContext & {pageUuid:string,schematicUuid:string,pcbUuid?:string}
 export type SheetIO={
   read:(code:string)=>Promise<unknown>
   place:(page:SheetContext,args:Record<string,unknown>)=>Promise<unknown>
@@ -78,7 +78,7 @@ export async function drawSheets(request:Omit<SheetInput,'frame'>,first:SheetCon
     const {sessionId,projectId,schematicUuid,schematicName}=first
     assert([sessionId,projectId,schematicUuid,schematicName,first.pageUuid,first.pageName].every(s=>s.trim()))
     const design=lockDesign(request.design)
-    const binding:SheetBinding={projectId,schematicUuid,schematicName,pages:[]}
+    const binding:SheetBinding={projectId,schematicUuid,schematicName,pcbUuid:first.pcbUuid,pages:[]}
     const pending=(ctx:SheetContext)=>({id:'',pageUuid:ctx.pageUuid,pageName:ctx.pageName,instances:{},
       intent:{area:{minX:0,minY:0,maxX:0,maxY:0},partCount:0,expectedLabels:[],expectedRoutes:[]}})
     binding.pages.push(pending(first))
