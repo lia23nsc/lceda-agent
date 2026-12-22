@@ -1,14 +1,18 @@
 import {modelSession} from '../model-session.ts'
 import {designBrief} from '../design-brief.ts'
 import type {JsonIssue} from '../open-design.ts'
-import {rankExperience} from './experience.ts'
-import {importSources} from './import-sources.ts'
+import {drawDirectory,drawVerified,type Readback} from './draw.ts'
+import {rankExperience,rememberExperience} from './experience.ts'
+import type {VerifiedDesign} from './placed.ts'
+import {importSources,readExternalJson} from './import-sources.ts'
 import {withLibrary} from './library-session.ts'
+import {validateTable,type TruthTable} from './logic-graph.ts'
+import {planLogic} from './logic-plan.ts'
 import {compileLogic,headerRequest} from './netlist.ts'
 import {researchParts,sourceSummary,type ResearchPlan} from './plan.ts'
 import {readEvidence} from './readings.ts'
-import {logicRequest,selectPart,type Selection} from './selection.ts'
-import type {Gate} from './fact.ts'
+import {logicRequest,selectPart,staticRequest,type Selection} from './selection.ts'
+import {reject,type Gate} from './fact.ts'
 import type {SupportMatch,SupportSpec} from './support-library.ts'
 
 type Verified={choice:Selection,design?:Extract<ReturnType<typeof compileLogic>,{ok:true}>['value']}
@@ -36,9 +40,9 @@ async function verifyParts(plan:ResearchPlan,read:Parameters<typeof selectPart>[
 }
 
 export async function researchCommand([goal,...args]:string[]){
-  const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist]，需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口只读核对。')
+  const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]，需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口。仅 --draw 创建独立工程并重开核查。')
   const seen=new Set<string>()
-  let ref:string|undefined,cacheDir:string|undefined,index:string|undefined
+  let ref:string|undefined,cacheDir:string|undefined,index:string|undefined,output:string|undefined,tablePath:string|undefined
   while(args.length){
     const flag=args.shift()!
     if(seen.has(flag))throw usage()
@@ -49,12 +53,16 @@ export async function researchCommand([goal,...args]:string[]){
     if(flag==='--ref'&&/^[A-Z]+[1-9]\d*$/.test(value))ref=value
     else if(flag==='--cache')cacheDir=value
     else if(flag==='--catalog')index=value
+    else if(flag==='--draw')output=value
+    else if(flag==='--table')tablePath=value
     else throw usage()
   }
   const name=process.env.WISH_PROVIDER?.trim().toLowerCase()
   if(!goal?.trim()||goal.startsWith('--')||!seen.has('--online')||!name||name==='auto')throw usage()
   if(index&&!cacheDir)throw usage()
-  const netlist=seen.has('--netlist'),blind=seen.has('--blind')
+  if(output&&(seen.has('--verify')||seen.has('--netlist')))throw usage()
+  const netlist=!!output||seen.has('--netlist'),blind=seen.has('--blind')
+  if(tablePath&&(!netlist||!index||ref||seen.has('--verify')))throw usage()
   const start=Date.now(),issues:JsonIssue[]=[],verify=seen.has('--verify')||netlist
   const limits=verify?{calls:20,http:20,tokens:60000}:{calls:4,http:4,tokens:12000}
   let session:ReturnType<typeof modelSession>
@@ -66,15 +74,47 @@ export async function researchCommand([goal,...args]:string[]){
       ms:Date.now()-start,corrections:issues,...detail},null,2))
     if(status==='BLOCKED')process.exitCode=1
   }
+  if(output){
+    const dir=drawDirectory(output)
+    if(!dir.ok)return report('BLOCKED',{issues:dir.issues})
+    output=dir.value
+  }
+  async function finish(design:VerifiedDesign,detail:object,remember?:(r:{saved:Readback,reopened:Readback})=>boolean){
+    if(!output)return report('NETLIST_COMPILED',{...detail,pending:[],parts:Object.fromEntries(design.library),wiring:design.compiled.wiring})
+    const drawing=await drawVerified(goal,design,session.provider,output)
+    const {projectWritten}=drawing
+    if(!drawing.ok)return report('BLOCKED',{...detail,projectWritten,issues:drawing.issues})
+    const {saved,reopened}=drawing.value
+    report('SCHEMATIC_VERIFIED',{...detail,projectWritten,experienceStored:remember?.(drawing.value)??false,
+      schematic:{parts:saved.parts.length,pins:saved.parts.reduce((n,p)=>n+p.pins.length,0),nets:saved.nets.length,
+        unused:design.compiled.wiring.unused.length,erc:saved.erc,reopenedErc:reopened.erc,windowsClosed:true}})
+  }
+  const brief=designBrief(goal)
+  let table:TruthTable|undefined
+  if(tablePath){
+    let checked:Gate<TruthTable>
+    try{checked=validateTable(readExternalJson(tablePath))}
+    catch{checked=reject('INPUT_INVALID','/table','user','请提供仓外的真值表 JSON 文件')}
+    if(!checked.ok)return report('BLOCKED',{issues:checked.issues})
+    table=checked.value
+  }
   if(verify){
-    const brief=designBrief(goal),req=logicRequest(brief)
+    const req=table?staticRequest(brief):logicRequest(brief)
     if(!req.ok)return report('BLOCKED',{issues:req.issues})
-    const ports=netlist&&headerRequest(brief)
+    const ports=netlist&&headerRequest(brief,table)
     if(ports&&!ports.ok)return report('BLOCKED',{issues:ports.issues})
   }
   const onIssue=(i:JsonIssue)=>issues.push(i)
   const imported=index&&cacheDir?await importSources(index,cacheDir):undefined
   if(imported&&!imported.ok)return report('BLOCKED',{issues:imported.issues})
+  if(table){
+    if(!imported||!cacheDir)throw usage()
+    const plan=await planLogic(brief,table,{queries:imported.value.queries,cacheDir,description:brief.userGoal},session.provider,onIssue)
+    if(!plan.ok)return report('BLOCKED',{issues:plan.issues})
+    const {design,graph,choices,candidates}=plan.value
+    return finish(design,{electrical:'STATIC_COMBINATIONAL',sourceFetchedAt:imported.value.fetchedAt,
+      rowsVerified:table.rows.length,graph,candidates,choices:choices.map(({ref,reasons})=>({ref,reasons})),warnings:plan.warnings})
+  }
   const result=await researchParts(goal,session.provider,{ref,cacheDir,onIssue,catalog:imported?.value.queries})
   if(!result.ok)return report('BLOCKED',{issues:result.issues})
   const plan=rankExperience(result.value,{dir:cacheDir,blind})
@@ -85,5 +125,5 @@ export async function researchCommand([goal,...args]:string[]){
   const {choice,design}=selection.value
   const detail={...summary,electrical:'STATIC_LOGIC',...choice,warnings:selection.warnings}
   if(!design)return report('PART_VERIFIED',detail)
-  report('NETLIST_COMPILED',{...detail,pending:[],parts:Object.fromEntries(design.library),wiring:design.compiled.wiring})
+  return finish(design,{...detail,pending:[]},r=>rememberExperience(plan,choice,design,r,{dir:cacheDir,blind}))
 }

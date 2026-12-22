@@ -172,7 +172,7 @@ export async function ensureProject(
     }
     return { projectId: '', reused: false, state: 'projectIdentityMismatch' };
   `;
-  const r = await run<{ projectId: string; reused: boolean; state: string }>({ sessionId, ...opts }, code);
+  const r = await run<{ projectId: string; reused: boolean; state: string }>({ sessionId, ...opts }, code, 0);
   if (!r.projectId) {
     if (r.state === 'notLoggedIn') {
       throw new Error(
@@ -413,21 +413,79 @@ export async function activatePage(
   `);
 }
 
-/** 放置元件，返回 primitiveId */
+export type FrozenDevice = { libraryUuid: string; deviceUuid: string; symbolUuid: string; footprintUuid: string };
+type FrozenSelection = { frozen: FrozenDevice; name?: string; supplierId: string };
+
+// Resolve only the approved device. Check the active page again after the asynchronous library read.
+function frozenDeviceProbe(ctx: PageTarget, {frozen, name, supplierId}: FrozenSelection) {
+  const ids = ['libraryUuid','deviceUuid','symbolUuid','footprintUuid'] as const;
+  if (!frozen || Array.isArray(frozen) || Object.keys(frozen).length !== ids.length || frozen.libraryUuid === 'project' ||
+      !ids.every(k => Object.hasOwn(frozen,k) && typeof frozen[k] === 'string' && frozen[k].trim()) ||
+      typeof name !== 'string' || !name.trim() || !/^C[1-9]\d*$/.test(supplierId)) {
+    throw Object.assign(Error('缺少核准的系统库身份、订货号或立创编号'), {code:'IDENTITY_MISMATCH'});
+  }
+  return `
+    ${pageGuard(ctx)}
+    await guard();
+    const expected = ${JSON.stringify(frozen)}, name = ${JSON.stringify(name)}, lcsc = ${JSON.stringify(supplierId)};
+    const refused = {componentId:'', mismatch:true};
+    const lib = await eda.lib_LibrariesList.getSystemLibraryUuid();
+    if (lib !== expected.libraryUuid) return refused;
+    const d = await eda.lib_Device.get(expected.deviceUuid, lib);
+    const a = d?.association, p = d?.property, extra = p?.otherProperty || {};
+    if (!a || d.uuid !== expected.deviceUuid || d.libraryUuid !== lib || d.name !== name ||
+        p?.manufacturerId !== name || p.supplier !== 'LCSC' || p.supplierId !== lcsc ||
+        (extra['Manufacturer Part'] ?? name) !== name || (extra.Supplier ?? 'LCSC') !== 'LCSC' ||
+        (extra['Supplier Part'] ?? lcsc) !== lcsc) return refused;
+    for (const field of ['symbol','footprint']) {
+      const id = expected[field+'Uuid'];
+      const matches = item => item?.uuid === id && item.libraryUuid === lib;
+      if (a[field+'Uuid'] !== id || !matches(a[field])) return refused;
+      const items = a[field+'s'];
+      if (items !== undefined) {
+        const primary = Array.isArray(items) && items.filter(x => x?.isPrimary === true);
+        if (primary.length !== 1 || !matches(primary[0])) return refused;
+      }
+    }
+    const frozen = {libraryUuid:lib, deviceUuid:d.uuid, symbolUuid:a.symbol.uuid, footprintUuid:a.footprint.uuid};
+    const target = {libraryType:'DEVICE', libraryUuid:lib, uuid:d.uuid};
+    await guard();
+  `;
+}
+
+/** 放置元件，返回 primitiveId 和可选的系统库身份回执 */
 export async function placeComponent(
   ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'> & PageTarget,
-  device: { uuid: string; libraryUuid: string },
+  device: { uuid: string; libraryUuid: string } | FrozenSelection,
   x: number,
   y: number,
-): Promise<{ componentId: string }> {
-  const code = `
+): Promise<{ componentId: string; frozen?: FrozenDevice; instance?: FrozenDevice; mismatch?: boolean }> {
+  const probe = 'frozen' in device ? frozenDeviceProbe(ctx, device) : `
     ${checkBoundPage(ctx)}
-    const comp = await eda.sch_PrimitiveComponent.create(
-      { libraryType: 'DEVICE', libraryUuid: ${JSON.stringify(device.libraryUuid)}, uuid: ${JSON.stringify(device.uuid)} },
-      ${x}, ${y}
-    );
+    const target = { libraryType: 'DEVICE', libraryUuid: ${JSON.stringify(device.libraryUuid)}, uuid: ${JSON.stringify(device.uuid)} };
+  `;
+  const code = `
+    ${probe}
+    const comp = await eda.sch_PrimitiveComponent.create(target, ${x}, ${y});
     if (!comp) return { componentId: '' };
-    return { componentId: typeof comp.getState_PrimitiveId === 'function' ? comp.getState_PrimitiveId() : String(comp) };
+    const componentId = typeof comp.getState_PrimitiveId === 'function' ? comp.getState_PrimitiveId() : String(comp);
+    ${'frozen' in device ? `
+      await guard();
+      const found = (await eda.sch_PrimitiveComponent.getAll('part')).filter(c =>
+        (c.getState_PrimitiveId?.() ?? c.primitiveId) === componentId);
+      await guard();
+      if (!componentId || found.length !== 1) return refused;
+      const [created] = found;
+      const links = [created.getState_Component?.() ?? created.component,
+        created.getState_Symbol?.() ?? created.symbol, created.getState_Footprint?.() ?? created.footprint];
+      if (links.some(link => link?.libraryUuid !== lib || !link.uuid)) return refused;
+      const instance = {libraryUuid:lib, deviceUuid:links[0].uuid, symbolUuid:links[1].uuid, footprintUuid:links[2].uuid};
+      // Pro may allocate project-local IDs for all three links, keeping the system library UUID.
+      const keys = ['deviceUuid','symbolUuid','footprintUuid'];
+      if (!keys.every(k => frozen[k] === instance[k]) &&
+          !(keys.every(k => /^[0-9a-f]{32}$/i.test(frozen[k]) && /^[0-9a-f]{16}$/i.test(instance[k])) &&
+            new Set(links.map(link => link.uuid)).size === 3)) return refused;
+      return {componentId, frozen, instance};` : 'return {componentId};'}
   `;
   return run(ctx, code, 0);
 }

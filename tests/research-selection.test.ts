@@ -6,7 +6,7 @@ import {reject,type Gate} from '../src/agents/research/fact.ts'
 import type {LibraryMatch} from '../src/agents/research/library-match.ts'
 import type {ResearchPlan} from '../src/agents/research/plan.ts'
 import type {OfficialSource} from '../src/agents/research/sources.ts'
-import {selectPart,logicRequest} from '../src/agents/research/selection.ts'
+import {selectPart,logicRequest,staticRequest} from '../src/agents/research/selection.ts'
 
 const goal='单个双输入正逻辑异或门，2.8V 供电，同电源域静态 CMOS 轻载，推挽输出，SOT-23-5 封装'
 const good=<T>(value:T):Gate<T>=>({ok:true,value,warnings:[]})
@@ -26,6 +26,16 @@ function lib({identity,family}:OfficialSource):LibraryMatch{
     symbolUuid:'symbol',footprintUuid:'footprint',pads:5,pins:reading.pins.map((name,i)=>({name,number:String(i+1)}))}
 }
 const library=async(s:OfficialSource[])=>s.map(x=>good(lib(x)))
+
+test('组合逻辑沿用静态供电限制，不能伪装成单个门',()=>{
+  const text=goal.replace('单个双输入正逻辑异或门','采样许可逻辑板')
+  const req=staticRequest(designBrief(text))
+  assert(req.ok)
+  assert.deepEqual(req.value,{supplyV:2.8,package:'SOT-23-5'})
+  assert(!logicRequest(designBrief(text)).ok)
+  for(const bad of ['跨电源域','5V 供电','开漏输出','500mA','高速','SOT-23-6','稳压','非静态'])
+    assert(!staticRequest(designBrief(text+'，'+bad)).ok,bad)
+})
 
 test('CLI --verify 明确启用库核对，超范围目标在任何请求前拦截',()=>{
   const r=spawnSync(process.execPath,['src/cli.ts','agent','research','跨域高速逻辑，3V 供电','--online','--verify'],{

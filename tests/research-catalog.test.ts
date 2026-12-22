@@ -147,3 +147,17 @@ test('an extra bypass for one static supply triggers a bounded repair, never sil
   assert(!malformed.result.ok)
   assert.equal(malformed.prompts.length,2)
 })
+
+test('ambiguous and inconsistent header roles fail while a correction is still possible',async t=>{
+  const run=await fixture(t)
+  const text='设计 TI 单个双输入正逻辑与门，3.3V 供电，同域静态 CMOS 轻载，推挽输出，SOT-23-5 封装。2.54mm 四针输入排针按 B、A、VCC、GND 排列，2.54mm 双针输出排针按 GND、Y 排列。按手册去耦。'
+  const complete={...plan,parts:[chip,port,output,bypass]}
+  for(const bad of [{...port,purpose:'输入输出排针'},{...port,query:'2.54mm 3P 排针'},{...port,purpose:'输出排针'}]){
+    const r=await run([a,b],text,[{...complete,parts:[chip,bad,output,bypass]},complete])
+    assert(r.result.ok)
+    assert.equal(r.prompts.length,2)
+    assert.match(JSON.parse(r.prompts[1]).at(-1).content,/输入排针/)
+    assert.doesNotMatch(r.prompts[1],/X123|Y456/)
+    assert.deepEqual(r.result.value.design,complete)
+  }
+})

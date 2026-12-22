@@ -121,3 +121,45 @@ test('针序与目标封装不符时，纠正提示要求按物理编号重排�
   assert.match(detail,/pins.*封装.*脚号/)
   assert.doesNotMatch(detail,/GND|VCC|conflicting pin/)
 })
+
+test('模型摘录跳过通用测试图和绝对额定值，原文出现器件开漏声明仍阻塞',async()=>{
+  const extract=()=>[...pages(),{page:2,text:['Absolute Maximum Ratings','Supply voltage 0 8 V',
+    '6 Parameter Measurement Information','Open Drain','3-STATE AND OPEN-DRAIN OUTPUTS'].join('\n')}]
+  const {provider,calls}=model()
+  const ok=await readEvidence(source,provider,undefined,extract)
+  assert(ok.ok)
+  for(const call of calls){
+    const {rows}=JSON.parse(JSON.parse(call)[1].content)
+    assert.doesNotMatch(rows.join('\n'),/open.drain|0 8 V/i)
+    assert.match(rows.join('\n'),/VOH.*\n.*VOL/)
+  }
+  const invalid=await readEvidence(source,provider,undefined,()=>[...extract(),{page:3,text:'Device uses open-drain outputs'}])
+  assert(!invalid.ok&&invalid.issues[0].code==='READING_UNVERIFIED')
+})
+
+test('低推理模型混入脚号、相邻空脚、逻辑修饰或测试图驱动时纠正具体字段，不提示答案',async()=>{
+  for(const [bad,expected] of [
+    [{pins:['A 1','GND 2','B 3','NC 5','VCC 5','Y 4']},/pins.*脚名/],
+    [{logic:'POS-NAND'},/logic.*修饰/],
+    [{drive:'open-drain'},/drive.*VOH.*VOL/]
+  ] as const){
+    const {provider,calls}=model({...reading,...bad},reading,reading)
+    const r=await readEvidence(source,provider,undefined,pages)
+    assert(r.ok&&calls.length===3)
+    const detail=JSON.parse(calls[1]).at(-1).content
+    assert.match(detail,expected)
+    assert.doesNotMatch(detail,/GND|VCC|NAND|push-pull|open-drain|47/)
+    assert.doesNotMatch(JSON.parse(calls[0])[0].content,/NAND|push-pull|open-drain/)
+  }
+})
+
+test('显式脚号映射可无损转换，缺号、越界、前导零及错号均拒绝',async()=>{
+  const pins=Object.fromEntries(reading.pins.map((name,i)=>[i+1,name]))
+  const {provider,calls}=model({...reading,pins},reading)
+  const good=await readEvidence(source,provider,undefined,pages)
+  assert(good.ok&&Array.isArray(good.value.reading.pins)&&calls.length===2)
+  for(const invalid of [{...pins,6:'NC'},{...pins,'01':'A'},{...pins,1:'Y',4:'A'},{...pins,3:undefined}]){
+    const wrong={...reading,pins:invalid}
+    assert(!(await readEvidence(source,model(wrong,wrong).provider,undefined,pages)).ok)
+  }
+})

@@ -1,7 +1,7 @@
 import type {DesignBrief} from '../design-brief.ts'
 import type {DesignPlan} from '../open-design.ts'
 import {reject,type Gate} from './fact.ts'
-import {headerRequest} from './netlist.ts'
+import {fitsPort,headerRequest} from './netlist.ts'
 import {logicRequest} from './selection.ts'
 import {collectSources,matchesPackage,validQuery,type OfficialSource,type SourceOptions,type SourceQuery} from './sources.ts'
 
@@ -38,7 +38,7 @@ export async function catalogCandidates(rows:readonly SourceQuery[],brief:Design
 export function catalogPolicy(brief:DesignBrief){
   const logic=logicRequest(brief).ok&&headerRequest(brief).ok
   const hint='使用原厂目录选型。用户未指定具体型号时 query 只写功能和规格，禁止猜测型号。'+
-    (logic?'单电源静态逻辑按芯片电源脚规划去耦，每脚一只。排针不另配电容，容值待手册核验。':'')
+    (logic?'单电源静态逻辑按芯片电源脚规划去耦，每脚一只。排针不另配电容，容值待手册核验。排针按用户指定的间距和针数填写规格，purpose 分别写输入排针或输出排针。':'')
   return {hint,review:planIssue}
 }
 
@@ -54,9 +54,12 @@ function planIssue(brief:DesignBrief,{parts}:DesignPlan){
   if(headers>parts.filter(p=>/排针|HDR|header/i.test(p.query+p.purpose)).length)missing.push('用户明确要求的排针接口')
   if(/去耦|旁路/.test(goal)&&!parts.some(p=>/^C\d+$/.test(p.ref)))missing.push('去耦或旁路器件')
   if(missing.length)return '缺少'+missing.join('、')
-  if(logicRequest(brief).ok&&headerRequest(brief).ok){
+  const ports=headerRequest(brief)
+  if(logicRequest(brief).ok&&ports.ok){
     const caps=parts.filter(p=>/^C\d+$/.test(p.ref))
     if(caps.length>1)return `单电源静态逻辑的去耦重复，请移除 ${caps.slice(1).map(c=>c.ref).join('、')}，只保留 ${caps[0].ref} 一只去耦。排针不另配。规格待查手册`
     if(parts.length!==4)return '仅保留需求定义的芯片、接口及必要去耦，若有其他要求请追问。'
+    for(const [i,port] of ports.value.entries())if(parts.filter(p=>fitsPort(p,port,i===0)).length!==1)
+      return `请单独列出${port.pitchMm}mm ${port.count}P ${i===0?'输入排针':'输出排针'}，用 J 位号，标明单一方向，核对间距和针数。`
   }
 }

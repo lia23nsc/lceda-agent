@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import type {LlmProvider} from '../../agent/types.ts'
 import {ModelFailure} from '../model-session.ts'
 import {askJson,type JsonIssue} from '../open-design.ts'
-import {compareReadings,evidenceRows,locateProof,type Reading} from './cross.ts'
+import {compareReadings,evidenceRows,locateProof,type Reading,type Row} from './cross.ts'
 import {reject,type Gate} from './fact.ts'
 import {matchesPackage,validQuery,type OfficialSource} from './sources.ts'
 
@@ -20,21 +20,43 @@ function extractPages(pdf:Buffer,format:Format):Page[]{
   return JSON.parse(output)
 }
 
+// Shorten only the model's view. locateProof still inspects every line of the original extraction.
+function excerpt(rows:Row[]){
+  const tables=new Set(rows.filter(r=>/\bpin (functions?|descriptions?|attributes?)\b/i.test(r.text)).map(r=>r.page))
+  const include=new Set<number>()
+  let skip=false
+  for(const [i,{page,text}] of rows.entries()){
+    if(page!==rows[i-1]?.page)skip=false
+    if(/\.{4}/.test(text))continue
+    const heading=text.match(/^(?:[\d.]+ )?(absolute maximum ratings|parameter measurement information|test circuit and voltage waveforms|recommended operating conditions|electrical characteristics)\b/i)
+    if(heading)skip=/^(absolute|parameter|test)/i.test(heading[1])
+    if(skip)continue
+    if(tables.has(page)||heading||/\bgate\b|push.pull|open.(drain|collector)|\b[IV]O[HL]\b|(?:high|low).level output/i.test(text))include.add(i)
+    if(/supply voltage\s*(?:operating|\d|$)|^operating \d|\d\s*-?\s*[µμun]F\b/i.test(text)){
+      for(const j of [i-1,i,i+1])if(rows[j]?.page===page)include.add(j)
+    }
+  }
+  return rows.filter((_,i)=>include.has(i)).map(({page,line,text})=>`[${page}:${line}] ${text}`)
+}
+
 function review(pages:Page[],family:string){
   if(!Array.isArray(pages)||!pages.length||pages.length>400||pages.reduce((n,p)=>n+p.text.length,0)>2_000_000||
     !pages.slice(0,3).some(p=>p.text.toUpperCase().split(/[^A-Z0-9-]+/).includes(family)))throw Error()
-  const rows=evidenceRows(pages,family,'review').map(r=>`[${r.page}:${r.line}] ${r.text}`)
-  if(!rows.length||rows.some(r=>r.length>1024)||rows.join('\n').length>24000)throw Error()
+  const rows=excerpt(evidenceRows(pages,family,'review'))
+  if(!rows.length||rows.some(r=>r.length>1024)||rows.join('\n').length>12000)throw Error()
   return {pages,rows}
 }
 
+const pinHint='pins 逐脚抄录 Pin Functions 表。以目标封装 code 列中物理脚号为键，英文脚名为值。必须覆盖 1 至 count，排除相邻封装独有的脚位'
+const logicHint='logic (string) 只写逻辑门英文大写缩写，去掉 Positive、输入数量等修饰词'
+const driveHint='drive (string) 判断输出级结构。分别检查 VOH/IOH 主动输出高电平能力、VOL/IOL 主动输出低电平能力。用小写英文连字符术语，勿写电流值或工艺'
 const task=`只读原厂手册 [页:行]，输出六个顶层字段。缺证据填 null。禁止抄通用测试图和应用举例。
-pins (string[]) 从 Pin Functions 表读 code 对应列，将 count 个英文脚名按物理脚号 1 至 count 排序，排除其他封装和球位。
+${pinHint}
 minV, maxV (number) 只取 Recommended Operating Conditions 下 Supply voltage 的最小值和最大值，单位 V。禁用绝对最大值。
 nf (number) 取单电源单个 bypass capacitor 建议值，µF 乘 1000 换成 nF。数字不附单位。
-logic (string) 芯片标题中逻辑门的英文大写缩写。
-drive (string) 据器件声明或 VOH/VOL、IOH/IOL 源电流与灌电流判断输出电路类型，使用小写英文标准术语和连字符，勿写电流值或工艺。
-只返回 {"pins":string[],"minV":number,"maxV":number,"nf":number,"logic":string,"drive":string} 对应 JSON。`
+${logicHint}
+${driveHint}
+只返回 {"pins":{"脚号":"脚名"},"minV":number,"maxV":number,"nf":number,"logic":string,"drive":string} 对应 JSON。`
 
 export async function readEvidence(source:OfficialSource,provider:LlmProvider,onIssue?:(issue:JsonIssue)=>void,
   extract:(pdf:Buffer,format:Format)=>Page[]=extractPages):Promise<Gate<Evidence>>{
@@ -59,17 +81,24 @@ export async function readEvidence(source:OfficialSource,provider:LlmProvider,on
     try{
       const result=await askJson(provider,prompt,{mpn:identity.mpn,package:identity.package,code,count,rows},raw=>{
         const reading=raw as Reading
-        if(!Array.isArray(reading?.pins)||reading.pins.length!==count)throw Error('请核对目标封装的物理脚数')
+        if(reading?.pins&&typeof reading.pins==='object'&&!Array.isArray(reading.pins)){
+          const pins=reading.pins as Record<string,string>,keys=Object.keys(pins)
+          if(keys.length!==count||keys.some((k,i)=>k!==String(i+1)))throw Error(pinHint)
+          reading.pins=keys.map(k=>pins[k])
+        }
+        if(!Array.isArray(reading?.pins)||reading.pins.length!==count||reading.pins.some(p=>typeof p!=='string'||!/^[A-Z0-9]+$/.test(p)))throw Error(pinHint)
         if(!Number.isFinite(reading.nf))throw Error('nf 必须是旁路电容换算到 nF 的数字')
         if(![reading.minV,reading.maxV].every(Number.isFinite))throw Error('minV 和 maxV 必须是推荐工作区间的 V 数字')
-        if(typeof reading.drive!=='string'||!/^([a-z]+-)+[a-z]+$/.test(reading.drive))throw Error('drive 请据源电流和灌电流判断输出结构，使用小写英文和连字符')
+        if(typeof reading.logic!=='string'||!/^[A-Z]+$/.test(reading.logic))throw Error(logicHint)
+        if(typeof reading.drive!=='string'||!/^([a-z]+-)+[a-z]+$/.test(reading.drive))throw Error(driveHint)
         try{
           const {pins,voltage,bypass,fn,high,low}=locateProof(reading,pages,code)
           const points=[...pins,voltage,bypass,fn,high,low].map(({page,line})=>({page,line}))
           return {reading,points}
         }catch(e){
-          if(e instanceof Error&&/^(?:conflicting pin |missing pin column|incomplete pin table)/.test(e.message))
-            throw Error('pins 请重新读取目标封装列，按数字脚号从小到大排列脚名，勿按表格行序或相邻球位列排列')
+          if(e instanceof Error&&/^(?:conflicting pin |missing pin column|incomplete pin table)/.test(e.message))throw Error(pinHint)
+          if(e instanceof Error&&/^conflicting gate functions/.test(e.message))throw Error(logicHint)
+          if(reading.drive!=='push-pull')throw Error(driveHint)
           throw Error('请核对六字段、物理脚序、推荐供电范围、旁路单位和门功能及输出类型')
         }
       },onIssue)

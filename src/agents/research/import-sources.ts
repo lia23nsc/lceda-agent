@@ -30,11 +30,15 @@ function readSibling(root:string,file:unknown,max:number){
   }finally{closeSync(fd)}
 }
 
+export function readExternalJson(path:string):unknown{
+  return JSON.parse(readSibling(outside(dirname(path)),basename(path),65536).toString().replace(/^\uFEFF/,''))
+}
+
 /** Replay an operator-supplied TI bundle. SHA checks consistency, not the publisher's identity. */
 export async function importSources(indexPath:string,cacheDir:string,clock:()=>number=Date.now):Promise<Gate<Imported>>{
   try{
     const root=outside(dirname(indexPath)),cache=outside(cacheDir)
-    const raw:unknown=JSON.parse(readSibling(root,basename(indexPath),65536).toString().replace(/^\uFEFF/,''))
+    const raw=readExternalJson(indexPath)
     assert(exact(raw,'version,fetchedAt,items')&&raw.version===1&&Array.isArray(raw.items)&&raw.items.length>=1&&raw.items.length<=4)
     const {fetchedAt}=raw,now=clock()
     assert(typeof fetchedAt==='string'&&Number.isFinite(now))

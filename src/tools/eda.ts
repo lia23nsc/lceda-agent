@@ -34,6 +34,7 @@ import {
   layoutSilkscreen,
   listComponents,
   listWires,
+  type FrozenDevice,
   type LcedaContext,
 } from '../lceda/workflow.ts';
 import { auditLayout, isPowerNet, isGroundNet } from '../lceda/schematic-layout.ts';
@@ -618,7 +619,7 @@ export async function edaProject(
 
 /** 按 C 码放一个元件，自动写位号并回读引脚 */
 export async function edaPlace(
-  input: { lcsc: string; selectedName?:string; x?: number; y?: number; designator?: string; showName?: boolean },
+  input: { lcsc: string; selectedName?:string; frozen?: FrozenDevice; x?: number; y?: number; designator?: string; showName?: boolean },
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -629,7 +630,9 @@ export async function edaPlace(
     const c = toCtx(edaState(ctx));
     const cli = cliPath();
 
-    const dev = await findDeviceByLcsc({ sessionId: c.sessionId, cliPath: cli }, lc,input.selectedName);
+    const dev = input.frozen !== undefined
+      ? { frozen:input.frozen, name:input.selectedName, supplierId:lc }
+      : await findDeviceByLcsc({ sessionId: c.sessionId, cliPath: cli }, lc,input.selectedName);
     if (!dev) {
       return {
         ok: false,
@@ -660,7 +663,10 @@ export async function edaPlace(
       };
     }
     const { x, y } = spot;
-    const { componentId } = await placeComponent(c, dev, x, y);
+    const { componentId, frozen, instance, mismatch } = await placeComponent(c, dev, x, y);
+    if (mismatch) {
+      return { ok:false, error:{code:'IDENTITY_MISMATCH', message:'系统库器件、订货号、立创编号或关联符号与封装不符，已停止放置'} };
+    }
     if (!componentId) {
       return { ok: false, error: { code: 'PLACE_FAILED', message: 'placeComponent 返回空 id' } };
     }
@@ -729,6 +735,7 @@ export async function edaPlace(
       data: {
         lcsc: lc,
         deviceName: dev.name,
+        ...(frozen ? {frozen,instance} : {}),
         designator: name,
         designatorWritten: wrote,
         componentId,
