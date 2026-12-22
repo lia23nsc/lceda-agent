@@ -227,7 +227,7 @@ export function runDrcOnGeometry(geom: PcbGeometry, rules: Partial<DrcRules> = {
             'DRC_VIA_PAD',
             'error',
             `过孔 ${v.netName || '(无名)'} 压在焊盘 ${p.num}(${p.netName || '无名'}) 上——短路`,
-            { refdes: ownerOf(p.num), net: v.netName, layer: String(v.layerId) },
+            { refdes: ownerOf(p.num), net: v.netName, layer: v.copperSpan?.join('→') ?? String(v.layerId ?? '未知') },
             { other: p.num, otherNet: p.netName },
             '把过孔挪到焊盘禁布区之外；如果是换层布线自动打的孔，说明该引脚被包死了，需要调整器件位置',
           ),

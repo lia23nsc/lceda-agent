@@ -63,7 +63,10 @@ export async function edaPcbPour(
       return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project' } };
     }
     const nets = (input.nets?.length ? input.nets : ['GND']).map((n) => n.trim()).filter(Boolean);
-    const layers = (input.layers?.length ? input.layers : [1]).map(Number).filter((n) => Number.isFinite(n));
+    const layers = input.layers?.length ? input.layers : [1];
+    if (layers.some(id => id !== 1 && id !== 2)) {
+      return { ok:false, error:{code:'INVALID_INPUT',message:'当前铺铜仅支持双铜层板的顶层、底层'} };
+    }
     const inset = Math.max(0, Number(input.inset ?? 20));
     const rebuild = input.rebuild !== false;
     // 默认替换同网络同层的旧铺铜：不替换的话每调用一次就多一层铺铜，
@@ -86,7 +89,7 @@ export async function edaPcbPour(
     }>(st.sessionId, POUR_JS, {
       cliPath: cli,
       timeoutMs: 120_000,
-      // 参数走官方 --args，脚本里用 __CLI__.args 读；脚本本身不含任何插值
+      // 参数走官方 --args，脚本里用 __CLI__.args 读。
       cliArgs: { nets, layers, inset, replace, rebuild },
     });
 

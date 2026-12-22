@@ -10,7 +10,16 @@ import { judgeGate, GATE_COLLECT_JS } from '../src/lceda/fab-gate.ts';
  */
 
 const good = [{ name: 'VIN', pins: ['J1.1', 'U1.1'] }, { name: 'GND', pins: ['J1.2', 'U1.2'] }];
-const pass = { declaredNets: good, schematicNets: good, pcbNets: good, pcbFound: true, drcAvailable: true, drcPassed: true, violations: [], ratlines: 0 };
+const layers = {count:2,layers:[1,2].map(id=>({type:'SIGNAL',id,layerStatus:1}))};
+const pass = { layers, declaredNets: good, schematicNets: good, pcbNets: good, pcbFound: true, drcAvailable: true, drcPassed: true, violations: [], ratlines: 0 };
+
+test('官方 DRC 和飞线通过也不能用双层制造证据验收未知层或多层板',()=>{
+  for (const layers of [undefined,{count:2},{count:4,layers:[1,2,15,16].map(id=>({type:'SIGNAL',id,layerStatus:1}))}]) {
+    const result = judgeGate({...pass,layers});
+    assert.equal(result.ok,false);
+    assert.ok(result.issues.some(i=>i.code==='PCB_LAYERS_BLOCKED'));
+  }
+});
 
 test('全部通过才放行', () => {
   const r = judgeGate(pass);

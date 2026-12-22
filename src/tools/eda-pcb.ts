@@ -19,6 +19,7 @@
 
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
+import { TWO_LAYER_GUARD_JS } from '../lceda/pcb-layers.ts';
 import { pickBoard, BOARD_LIST_JS } from '../lceda/pcb-resolve.ts';
 
 type EdaState = {
@@ -174,18 +175,19 @@ export async function edaPcbSync(
       await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
       const ready = await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
       if (!ready) return { ok: false, reason: 'PCB 文档未就绪（waitForDocumentReady 超时）' };
+      ${TWO_LAYER_GUARD_JS}
 
       const before = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])).length;
 
       // 清掉上次同步/布线留下的走线。
       // 不清的话每轮都会往上叠加：实测同一个 PCB 连跑三次 e2e，
       // DRC 间距违规从 83 → 133 → 198 一路涨，因为旧走线一直在。
-      // 只删走线（layer≠11），保留元件与板框。
+      // 只删启用铜层上的走线，保留板框和丝印。
       let removedTraces = 0;
       if (${resetTraces}) {
         try {
           const oldLines = (await eda.pcb_PrimitiveLine.getAll()) || [];
-          const ids = oldLines.filter(l => Number(l.layer) !== 11).map(l => l.primitiveId);
+          const ids = oldLines.filter(l => layerEvidence.activeCopper.includes(Number(l.layer))).map(l => l.primitiveId);
           if (ids.length > 0) {
             await eda.pcb_PrimitiveLine.delete(ids);
             removedTraces = ids.length;
@@ -352,7 +354,8 @@ export async function edaPcbLayout(
         const board = (boards || []).find(b => b.pcb && b.schematic);
         if (!board) return { ok: false, err: '没有可用的 Board/PCB', comps: [], pads: [] };
         await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
-        await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
+        if (!await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000)) return {ok:false,err:'PCB 未就绪'};
+        ${TWO_LAYER_GUARD_JS}
         const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
         const ps = (await eda.pcb_PrimitivePad.getAll().catch(() => [])) || [];
         return {
@@ -465,6 +468,7 @@ export async function edaPcbLayout(
       });
 
       const apply = await invoke<{ ok: boolean; done: number; actual?:typeof moves; err?: string; clearedTraces?: number }>(st.sessionId, `
+        ${TWO_LAYER_GUARD_JS}
         const moves = ${JSON.stringify(moves)};
         const cs = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
         const byDes = new Map(cs.map(c => [String(c.designator || ''), String(c.primitiveId || '')]));
@@ -487,7 +491,7 @@ export async function edaPcbLayout(
         if (done > 0) {
           try {
             const oldLines = (await eda.pcb_PrimitiveLine.getAll().catch(() => [])) || [];
-            const ids = oldLines.filter(l => Number(l.layer) !== 11).map(l => l.primitiveId).filter(Boolean);
+            const ids = oldLines.filter(l => layerEvidence.activeCopper.includes(Number(l.layer))).map(l => l.primitiveId).filter(Boolean);
             if (ids.length > 0) { await eda.pcb_PrimitiveLine.delete(ids); clearedTraces += ids.length; }
           } catch (e) {}
           try {
@@ -502,6 +506,7 @@ export async function edaPcbLayout(
         })) : undefined;
         return { ok: true, done, clearedTraces, actual };
       `, { cliPath: cli, timeoutMs: budget });
+      if (!apply.ok || !apply.value?.ok) return {ok:false,error:{code:'PCB_LAYOUT_FAILED',message:apply.value?.err ?? '布局写入失败'}};
 
       const warnings: string[] = [];
 
@@ -719,6 +724,7 @@ export async function edaPcbLayout(
       await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
       const ready = await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
       if (!ready) return { ok: false, err: 'PCB 未就绪' };
+      ${TWO_LAYER_GUARD_JS}
 
       const snap = async () => ((await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [])
         .map(c => ({ d: c.designator, x: Math.round(c.x), y: Math.round(c.y) }));

@@ -13,8 +13,9 @@
  */
 
 import type { Netlist, Net, PinRef } from '../kernel/netlist/index.ts';
-import type { PcbGeometry, GeomPad, GeomLine, GeomBoard } from '../kernel/checker/geometry.ts';
+import type { PcbGeometry, GeomPad, GeomLine, GeomBoard, GeomVia } from '../kernel/checker/geometry.ts';
 import { invoke, locateCli } from './cli.ts';
+import { analyzeLayers, READ_LAYERS_JS, type LayerEvidence, type LayerReadback } from './pcb-layers.ts';
 import type { LcedaContext } from './workflow.ts';
 
 function cliPath(): string {
@@ -278,7 +279,8 @@ function toPinRef(
  */
 export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Promise<{
   geometry: PcbGeometry;
-  layerCount: number;
+  layerCount: number | null;
+  layers: LayerEvidence;
   outlineSegments: number;
   /** 诊断用：模板内部各步骤拿到的数量 */
   debug?: { geomRaw: number; compCount: number; matched: number; keys: string[]; docReady?: boolean };
@@ -291,12 +293,15 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
     ok: boolean;
     pads: GeomPad[];
     lines: GeomLine[];
+    vias: Array<GeomVia & { through: boolean }>;
     outline: Array<{ x1: number; y1: number; x2: number; y2: number }>;
-    layerCount: number;
+    layers: LayerReadback;
   }>(ctx.sessionId, `
     // 必须在同一个 invoke 里先激活再读，否则文档状态丢失、getAll 全空
     await eda.dmt_EditorControl.openDocument(${JSON.stringify(pcbUuid)});
     const docReady = await eda.dmt_EditorControl.waitForDocumentReady(${JSON.stringify(pcbUuid)}, 20000);
+    if (!docReady || (await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== ${JSON.stringify(pcbUuid)}) return {ok:false};
+    const layers = ${READ_LAYERS_JS};
 
     const pads = [];
     // 焊盘归属的真相（实测）：焊盘 primitiveId = 父元件 id（16 位）+ 3 位后缀，
@@ -309,7 +314,7 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
       for (let i = 0; i < got.length; i++) allGeom.push(got[i]);
     } catch (e) {}
 
-    // 过孔：双面板才有。DRC 需要它来查「过孔压焊盘」这类短路。
+    // DRC 需要过孔来查「过孔压焊盘」这类短路。
     const vias = [];
     try {
       const got = (await eda.pcb_PrimitiveVia.getAll()) || [];
@@ -317,13 +322,20 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
         const v = got[i];
         const hole = Number(v.holeDiameter ?? v.holeSize ?? 0) || 0;
         const dia = Number(v.diameter ?? v.viaDiameter ?? 0) || 0;
+        let through = false;
+        try {
+          const type = v.getState_ViaType?.() ?? v.viaType;
+          const rule = v.getState_DesignRuleBlindViaName?.() ?? v.designRuleBlindViaName;
+          through = type === 0 && !rule;
+        } catch {} // 缺少类型证据仍保留过孔几何
         vias.push({
           netName: String(v.net || ''),
           x: Number(v.x) || 0,
           y: Number(v.y) || 0,
           diameter: dia,
           hole,
-          layerId: 1,
+          layerId: null,
+          through,
         });
       }
     } catch (e) {}
@@ -423,22 +435,27 @@ export async function extractPcbGeometry(ctx: LcedaContext, pcbUuid: string): Pr
       }
     } catch (e) {}
 
-    return { ok: true, pads, lines, vias, outline, layerCount: 2, docReady, debug };
+    if ((await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== ${JSON.stringify(pcbUuid)}) return {ok:false};
+    return { ok: true, pads, lines, vias, outline, layers, docReady, debug };
   `, { cliPath: cli, timeoutMs: 120_000 });
 
   const v = raw.value;
   if (!raw.ok || !v?.ok) throw new Error('读取 PCB 失败');
 
   const board = buildBoard(v.outline ?? []);
+  const layers = analyzeLayers(v.layers ?? {});
   return {
     geometry: {
       pads: v.pads ?? [],
       lines: v.lines ?? [],
       board,
-      layerCount: v.layerCount ?? 2,
-      vias: (v as { vias?: unknown[] }).vias as never[] ?? [],
+      layerCount: layers.layerCount,
+      vias: (v.vias ?? []).map(({ through, ...via }: GeomVia & { through: boolean }) => ({
+        ...via, copperSpan: through ? layers.copperOrder : null,
+      })),
     },
-    layerCount: v.layerCount ?? 2,
+    layerCount: layers.layerCount,
+    layers,
     outlineSegments: (v.outline ?? []).length,
     ...((v as { debug?: unknown }).debug ? { debug: (v as { debug: never }).debug } : {}),
   };

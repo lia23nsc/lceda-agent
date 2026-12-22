@@ -110,6 +110,7 @@ export async function edaFab(
     ).catch(() => null);
     const facts = collected?.ok ? collected.value : undefined;
     const gate = judgeGate({
+      layers: facts?.layers,
       pcbFound: Boolean(facts?.pcbFound),
       drcAvailable: Boolean(facts?.drcAvailable),
       drcPassed: facts?.drcPassed ?? null,

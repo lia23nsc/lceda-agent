@@ -17,6 +17,7 @@
 
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
+import { TWO_LAYER_GUARD_JS } from '../lceda/pcb-layers.ts';
 import { routeOnGrid } from '../lceda/router.ts';
 import { toolFailure } from './tool-error.ts';
 
@@ -177,6 +178,9 @@ export async function edaPcbRoute(
       return { ok: false, error: { code: 'NO_CONTEXT', message: '先调用 eda_project' } };
     }
     const cli = cliPath();
+    if ([input.layer ?? 1, ...(input.layers ?? [])].some(id => id !== 1 && id !== 2)) {
+      return { ok:false, error:{code:'INVALID_INPUT',message:'当前布线仅支持双铜层板的顶层、底层'} };
+    }
 
     // ======================= 官方极速引擎分支 =======================
     //
@@ -200,16 +204,16 @@ export async function edaPcbRoute(
         applied = ((rr.data as { label?: string }).label) ?? preset;
       }
       const t0 = Date.now();
-      const run = await invoke<{ state: string; progress: number; error?: unknown; widthMil: number | null; nets: number; skipped: string[] }>(
+      const run = await invoke<{ state: string; progress: number; error?: unknown; widthMil: number | null; nets: number; skipped: string[]; layerIssue?: string }>(
         st.sessionId,
-        `const rc = await eda.pcb_Drc.getCurrentRuleConfiguration();
+        `${TWO_LAYER_GUARD_JS}
+         const rc = await eda.pcb_Drc.getCurrentRuleConfiguration();
          const tr = rc && rc.config && rc.config.Physics && rc.config.Physics.Track && rc.config.Physics.Track.copperThickness1oz;
          const wMm = tr && tr.form && tr.form.data && tr.form.data['1'] ? tr.form.data['1'].defaultValue : null;
          // 引擎线宽 = 板规线宽（mm -> mil），保证布出来的线 DRC 认可
          const wMil = wMm === null ? 10 : wMm / 0.0254;
          const skip = ${JSON.stringify(input.skipNets ?? [])};
-         const layers = await eda.pcb_Layer.getAllLayers();
-         const sig = layers.filter(l => l.type === 'SIGNAL' && l.layerStatus === 1);
+         const sig = layerReadback.layers.filter(l => l.type === 'SIGNAL' && l.layerStatus === 1);
          const job = await eda.pcb_Document.startAutoRouting({
            optimization: EPCB_AutoRoutingOptimization.ULTRA_FAST,
            existingPrimitiveMode: EPCB_AutoRoutingExistingPrimitiveMode.REMOVE,
@@ -242,6 +246,7 @@ export async function edaPcbRoute(
         };
       }
       const v = run.value!;
+      if (v.layerIssue) return {ok:false,error:{code:'PCB_LAYERS_BLOCKED',message:v.layerIssue}};
       // 读结果
       const cnt = await invoke<{ lines: number; vias: number; ratlines: number | null }>(
         st.sessionId,
@@ -282,6 +287,7 @@ export async function edaPcbRoute(
         const edits=straighten(geom);
         if(edits.length){
           const appliedLines=await invoke<number>(copperSession,`
+            ${TWO_LAYER_GUARD_JS}
             const edits=${JSON.stringify(edits)};
             const ids=new Set((await eda.pcb_PrimitiveLine.getAll()).map(l=>l.primitiveId));
             if(edits.some(e=>!ids.has(e.id))) throw Error('Copper changed');
@@ -336,11 +342,7 @@ export async function edaPcbRoute(
     const viaHole = Math.max(6, input.viaHoleMil ?? 12);
     const viaDia = Math.max(viaHole + 6, input.viaDiaMil ?? 24);
     // 要布几层：默认只布主层；传 [1,2] 就走双面板（布不通的自动换到底层 + 过孔）
-    const routeLayers = (() => {
-      const raw = input.layers?.length ? input.layers : [layer];
-      const clean = [...new Set(raw.map((x) => Number(x)))].filter((x) => x === 1 || x === 2);
-      return clean.length > 0 ? clean : [1];
-    })();
+    const routeLayers = [...new Set(input.layers?.length ? input.layers : [layer])];
     const dualLayer = routeLayers.length > 1;
     // 跳过的网络（典型用途：GND 不拉走线，靠铺铜连接）
     const skipSet = new Set((input.skipNets ?? []).map((n) => n.trim()).filter(Boolean));
@@ -354,6 +356,7 @@ export async function edaPcbRoute(
       await eda.dmt_EditorControl.openDocument(board.pcb.uuid);
       const ready = await eda.dmt_EditorControl.waitForDocumentReady(board.pcb.uuid, 20000);
       if (!ready) return { ok: false, err: 'PCB 未就绪', ratlines: [], geom: { pads: [], lines: [] } };
+      ${TWO_LAYER_GUARD_JS}
       try { await eda.pcb_Document.startCalculatingRatline(); } catch (e) {}
       await new Promise(r => setTimeout(r, 1500));
 
@@ -466,13 +469,15 @@ export async function edaPcbRoute(
       wOverride?: number,
     ): Promise<boolean> => {
       if (Math.abs(x2 - x1) < 0.01 && Math.abs(y2 - y1) < 0.01) return true;
-      const r = await invoke<{ ok: boolean }>(sessionId, `
+      const r = await invoke<{ ok: boolean; layerIssue?: string }>(sessionId, `
+        ${TWO_LAYER_GUARD_JS}
         try {
           await eda.pcb_PrimitiveLine.create(${JSON.stringify(net)}, ${onLayer},
             ${x1}, ${y1}, ${x2}, ${y2}, ${wOverride ?? width});
           return { ok: true };
         } catch (e) { return { ok: false }; }
-      `, { cliPath: cli, timeoutMs: 60_000 });
+      `, { cliPath: cli, timeoutMs: 60_000, retries: 0 });
+      if (r.value?.layerIssue) throw Error(r.value.layerIssue);
       if (r.value?.ok) {
         // 立刻并入本地几何，让后续飞线的评分看到它。
         // 字段名对齐内部 `Geom` 类型：net / layer / width（**不是** GeomLine 的 netName/layerId）
@@ -564,12 +569,14 @@ export async function edaPcbRoute(
         viaConflicts.push(`${net}@(${Math.round(x)},${Math.round(y)}) 撞上 ${conflict}`);
         return false;
       }
-      const r = await invoke<{ ok: boolean }>(sessionId, `
+      const r = await invoke<{ ok: boolean; layerIssue?: string }>(sessionId, `
+        ${TWO_LAYER_GUARD_JS}
         try {
           await eda.pcb_PrimitiveVia.create(${JSON.stringify(net)}, ${x}, ${y}, ${viaHole}, ${viaDia});
           return { ok: true };
         } catch (e) { return { ok: false }; }
-      `, { cliPath: cli, timeoutMs: 60_000 });
+      `, { cliPath: cli, timeoutMs: 60_000, retries: 0 });
+      if (r.value?.layerIssue) throw Error(r.value.layerIssue);
       if (r.value?.ok) {
         vias++;
         placedVias.push({ net, x, y }); // 记下来，后面打孔要避开

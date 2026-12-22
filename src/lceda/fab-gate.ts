@@ -1,4 +1,5 @@
 import { comparePinNets, type PinNet } from './schematic-netlist.ts';
+import { analyzeLayers, twoLayerIssue, READ_LAYERS_JS, type LayerReadback } from './pcb-layers.ts';
 
 /**
  * 制造闸门（manufacturing gate）。
@@ -23,7 +24,7 @@ import { comparePinNets, type PinNet } from './schematic-netlist.ts';
  */
 
 export type GateIssue = {
-  code: 'DRC_FAILED' | 'DRC_UNAVAILABLE' | 'RATLINES' | 'NO_PCB' | 'NETLIST_INCOMPLETE' | 'NETLIST_UNAVAILABLE' | 'RATLINES_UNAVAILABLE' | 'PCB_NETLIST_UNAVAILABLE' | 'PCB_NETLIST_MISMATCH';
+  code: 'DRC_FAILED' | 'DRC_UNAVAILABLE' | 'RATLINES' | 'NO_PCB' | 'NETLIST_INCOMPLETE' | 'NETLIST_UNAVAILABLE' | 'RATLINES_UNAVAILABLE' | 'PCB_NETLIST_UNAVAILABLE' | 'PCB_NETLIST_MISMATCH' | 'PCB_LAYERS_BLOCKED';
   message: string;
   fixHint: string;
   /** 违规分类计数，仅 DRC_FAILED 有 */
@@ -38,6 +39,7 @@ export type GateResult = {
 };
 
 export type GateRaw = {
+  layers?: LayerReadback;
   pcbFound: boolean;
   drcAvailable: boolean;
   drcPassed: boolean | null;
@@ -61,6 +63,9 @@ export function judgeGate(raw: GateRaw): GateResult {
     });
     return { ok: false, issues, summary: '没有 PCB，不能导出制造文件' };
   }
+
+  const layerIssue = twoLayerIssue(analyzeLayers(raw.layers ?? {}));
+  if (layerIssue) issues.push({ code:'PCB_LAYERS_BLOCKED', message:layerIssue, fixHint:'请单独核验叠层、内层铜和过孔跨度' });
 
   // **官方 DRC 不可用时拒绝，而不是放行。**
   // 「检查不了」不等于「没问题」——以前自研 DRC 在这里兜底，
@@ -145,7 +150,10 @@ export function judgeGate(raw: GateRaw): GateResult {
 export const GATE_COLLECT_JS = `
 await eda.dmt_EditorControl.openDocument(pcbUuid);
 const ready = await eda.dmt_EditorControl.waitForDocumentReady(pcbUuid, 20000);
-if (!ready) return { pcbFound: true, drcAvailable: false, drcPassed: null, violations: [], ratlines: null };
+if (!ready || (await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== pcbUuid) {
+  return { pcbFound: true, drcAvailable: false, drcPassed: null, violations: [], ratlines: null };
+}
+const layers = ${READ_LAYERS_JS};
 
 try { await eda.pcb_Document.save(); } catch (e) {}
 
@@ -193,5 +201,5 @@ try {
   pcbNets = [...byNet].map(([name, pins]) => ({ name, pins }));
 } catch (e) {}
 
-return { pcbFound: true, drcAvailable, drcPassed, violations, ratlines, ratlineNets, pcbNets };
+return { pcbFound: true, layers, drcAvailable, drcPassed, violations, ratlines, ratlineNets, pcbNets };
 `;

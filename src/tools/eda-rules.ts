@@ -21,6 +21,7 @@
  */
 import type { ToolContext, ToolResult } from '../agent/types.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
+import { TWO_LAYER_GUARD_JS } from '../lceda/pcb-layers.ts';
 import { toolFailure } from './tool-error.ts';
 
 // 与其它 eda-*.ts 模块相同的约定：各自持有私有 EdaState / edaState / cliPath。
@@ -139,7 +140,8 @@ export async function edaPcbRules(
 
     const r = await invoke<{ ok: boolean; name: string; after: unknown; err?: string }>(
       st.sessionId,
-      `const rc = await eda.pcb_Drc.getCurrentRuleConfiguration();
+      `${TWO_LAYER_GUARD_JS}
+       const rc = await eda.pcb_Drc.getCurrentRuleConfiguration();
        if (!rc || !rc.config) return { ok: false, name: '', after: null, err: '读不到设计规则' };
        const W = ${p.width}, S = ${p.spacing}, VO = ${p.viaOuter}, VH = ${p.viaHole};
        const cfg = rc.config;

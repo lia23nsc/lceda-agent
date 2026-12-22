@@ -10,6 +10,8 @@
  * 而外层只能看到一句「失败」，很难定位。
  * 现在脚本没有任何插值，可以直接做语法检查，也可以单独阅读。
  */
+import { TWO_LAYER_GUARD_JS } from '../pcb-layers.ts';
+
 export const POUR_JS = `
 const A = __CLI__.args;
 const nets = A.nets;
@@ -23,6 +25,7 @@ if (!pcbs || pcbs.length === 0) return { ok: false, err: '没有 PCB 文档' };
 await eda.dmt_EditorControl.openDocument(pcbs[0].uuid);
 const ready = await eda.dmt_EditorControl.waitForDocumentReady(pcbs[0].uuid, 20000);
 if (!ready) return { ok: false, err: 'PCB 未就绪' };
+${TWO_LAYER_GUARD_JS}
 
 // 1) 板框 bbox（没有板框就用焊盘范围外扩）
 const pls = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];

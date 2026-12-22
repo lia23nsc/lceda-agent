@@ -21,6 +21,7 @@ import { runErc, ercSummary } from '../kernel/checker/erc.ts';
 import { analyzeReview, nextRounds, type ReviewAnalysis } from '../kernel/checker/review-analysis.ts';
 import { runDfm, loadDfmTable, contextFromGeometry } from '../kernel/checker/dfm.ts';
 import { extractNetlist, extractPcbGeometry } from '../lceda/extract.ts';
+import { twoLayerIssue, type LayerEvidence } from '../lceda/pcb-layers.ts';
 import { invoke, locateCli } from '../lceda/cli.ts';
 import type { LcedaContext } from '../lceda/workflow.ts';
 import { PCB_PICK_JS, PCB_PICK_RETURN_JS } from '../lceda/pcb-resolve.ts';
@@ -71,6 +72,7 @@ export type ReviewResult = {
     singlePinNets: string[];
   };
   pcb?: {
+    layers: LayerEvidence;
     pads: number;
     traces: number;
     hasOutline: boolean;
@@ -198,6 +200,9 @@ export async function edaReview(
         notes.push('工程里没有 PCB 文档，跳过 PCB 与 DFM 检查');
       } else {
         const ex = await extractPcbGeometry(c, pcbUuid);
+        const layerIssue = twoLayerIssue(ex.layers);
+        if (layerIssue) blocked.push({area:'pcb',code:'PCB_LAYERS_BLOCKED',message:layerIssue,
+          reason:'无法用双层板规则确认本板叠层与内层铜，保留官方 DRC 结果供复核'});
 
         // ---- DRC：**官方优先，自研兜底** ----
         //
@@ -343,6 +348,7 @@ export async function edaReview(
         }
 
         result.pcb = {
+          layers: ex.layers,
           pads: ex.geometry.pads.length,
           traces: ex.geometry.lines.length,
           hasOutline: ex.geometry.board !== null,
@@ -408,7 +414,7 @@ export async function edaReview(
     // 原来的规则是 mustFix 为空时，blocked 只让 verdict 降成 warn。
     // 但 DRC_UNAVAILABLE 的含义是「这块板没被检查过」，Agent 看到 warn 很可能继续往下导出。
     // 未验证的板子和验证不通过的板子一样不能交付，所以直接判 fail。
-    if (blocked.some((b) => b.code === 'DRC_UNAVAILABLE')) {
+    if (blocked.some((b) => b.code === 'DRC_UNAVAILABLE' || b.code === 'PCB_LAYERS_BLOCKED')) {
       result.verdict = 'fail';
     }
 

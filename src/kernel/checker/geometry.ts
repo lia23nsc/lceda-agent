@@ -56,15 +56,18 @@ export type GeomVia = {
   diameter: number;
   /** 孔径（mil） */
   hole: number;
-  layerId: number;
+  layerId: number | null;
+  /** 过孔实际穿过的铜层，按物理顺序排列。跨度未证实时为 null。 */
+  copperSpan?: number[] | null;
 };
 
 export type PcbGeometry = {
   pads: GeomPad[];
   lines: GeomLine[];
   board: GeomBoard | null;
-  layerCount: number;
-  /** 过孔（双面板才有）。DRC 会查过孔压焊盘 / 过孔互压 */
+  /** 工程无法提供可信层数时为 null。 */
+  layerCount: number | null;
+  /** DRC 会查过孔压焊盘 / 过孔互压 */
   vias?: GeomVia[];
 };
 

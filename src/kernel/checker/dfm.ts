@@ -139,7 +139,7 @@ export function contextFromGeometry(g: PcbGeometry): DfmContext {
   const lines = g.lines.filter((l) => l.width > 0);
   return {
     ...(g.board ? { boardWMm: mil2mm(g.board.bbox.w), boardHMm: mil2mm(g.board.bbox.h) } : {}),
-    layerCount: g.layerCount,
+    ...(g.layerCount != null ? { layerCount: g.layerCount } : {}),
     ...(lines.length ? { minTraceWidthMm: Math.min(...lines.map((l) => mil2mm(l.width))) } : {}),
   };
 }
@@ -178,7 +178,9 @@ export function runDfm(
   }
 
   // 层数
-  if (ctx.layerCount !== undefined) {
+  if (ctx.layerCount === undefined) {
+    if (table.rules.some(r => r.id === 'layerCount')) skipped.push('layerCount（缺输入数据）');
+  } else {
     const lc = usable('layerCount');
     if (lc && typeof lc.value === 'object' && lc.value !== null) {
       const v = lc.value as { min?: number; max?: number };

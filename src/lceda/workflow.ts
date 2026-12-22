@@ -13,6 +13,7 @@
  */
 
 import { invoke, type CliEnvelope } from './cli.ts';
+import { TWO_LAYER_GUARD_JS } from './pcb-layers.ts';
 
 export type LcedaContext = {
   sessionId: string;
@@ -466,39 +467,47 @@ export async function placeComponent(
  * 这是同一类问题第四次出现（丝印残留 / 符号残留 / 属性残留 / 现在走线残留）：
  * **增量创建而不清理**。所有带 replace 语义的操作都该先清。
  *
- * 判据：不走 layer 11（BOARD_OUTLINE），那是板框 Polyline，不在 Line 里，
- * 所以删 Line 不会碰板框；过孔可以全删（布线会重打）。
+ * 只清指定双层板的启用铜层走线及过孔，保留板框、丝印等图形。
  */
 export async function clearPcb(
-  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'> & { restorePageUuid?: string },
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath' | 'projectId'> & { pcbUuid: string; restorePageUuid?: string },
 ): Promise<{ lines: number; vias: number; ok: boolean }> {
   const code = `
-    const boards = await eda.dmt_Board.getAllBoardsInfo().catch(() => []);
-    const b = (boards || []).find(x => x.pcb && x.schematic) || (boards || []).find(x => x.pcb);
-    if (!b || !b.pcb) return { lines: 0, vias: 0, ok: false };
-    const pu = String(b.pcb.uuid);
+    ${pageGuard({projectId:ctx.projectId,pageUuid:ctx.pcbUuid})}
+    const pu = ${JSON.stringify(ctx.pcbUuid)};
+    const project = await eda.dmt_Project.getCurrentProjectInfo();
+    if ((project?.uuid || project?.projectUuid) !== ${JSON.stringify(ctx.projectId)}) throw Error('工程已切换');
+    const boards = await eda.dmt_Board.getAllBoardsInfo();
+    if (!boards.some(b => b.pcb?.uuid === pu)) throw Error('找不到目标 PCB');
     await eda.dmt_EditorControl.openDocument(pu);
-    await eda.dmt_EditorControl.waitForDocumentReady(pu, 20000);
+    if (!await eda.dmt_EditorControl.waitForDocumentReady(pu, 20000)) throw Error('PCB 未就绪');
 
-    // 走线：只删非板框层（板框是 Polyline on layer 11，本来也不在这里）
-    const lines = ((await eda.pcb_PrimitiveLine.getAll().catch(() => [])) || [])
-      .filter(l => Number(l.layer) !== 11);
-    const lineIds = lines.map(l => l.primitiveId).filter(Boolean);
-    if (lineIds.length > 0) {
-      try { await eda.pcb_PrimitiveLine.delete(lineIds); } catch (e) {}
-    }
-
-    // 过孔：全删（布线会按需重打）
-    const vias = ((await eda.pcb_PrimitiveVia.getAll().catch(() => [])) || []);
-    const viaIds = vias.map(v => v.primitiveId).filter(Boolean);
-    if (viaIds.length > 0) {
-      try { await eda.pcb_PrimitiveVia.delete(viaIds); } catch (e) {}
+    const checkTarget = async () => {
+      ${TWO_LAYER_GUARD_JS}
+      await guard();
+      return { ok:true, copper:layerEvidence.activeCopper };
+    };
+    await guard();
+    const lines = await eda.pcb_PrimitiveLine.getAll();
+    const vias = await eda.pcb_PrimitiveVia.getAll();
+    const target = await checkTarget();
+    if (!target.ok) throw Error(target.err);
+    const isTrace = l => target.copper.includes(Number(l.layer));
+    const lineIds = lines.filter(isTrace).map(l => l.primitiveId);
+    const viaIds = vias.map(v => v.primitiveId);
+    if ([...lineIds, ...viaIds].some(id => !id)) throw Error('图元标识缺失');
+    if (lineIds.length) await eda.pcb_PrimitiveLine.delete(lineIds);
+    if (viaIds.length) {
+      const current = await checkTarget();
+      if (!current.ok) throw Error(current.err);
+      await eda.pcb_PrimitiveVia.delete(viaIds);
     }
 
     await new Promise(r => setTimeout(r, 600));
-    const leftL = ((await eda.pcb_PrimitiveLine.getAll().catch(() => [])) || [])
-      .filter(l => Number(l.layer) !== 11).length;
-    const leftV = ((await eda.pcb_PrimitiveVia.getAll().catch(() => [])) || []).length;
+    const leftL = (await eda.pcb_PrimitiveLine.getAll()).filter(isTrace).length;
+    const leftV = (await eda.pcb_PrimitiveVia.getAll()).length;
+    const final = await checkTarget();
+    if (!final.ok) throw Error(final.err);
 
     // **清完必须切回原理图页。**
     // 踩过的坑：这里 openDocument 到 PCB 之后没切回，
@@ -506,14 +515,13 @@ export async function clearPcb(
     // 「sch_PrimitiveComponent.create」失败 —— 整条流程断掉。
     const backTo = ${JSON.stringify(ctx.restorePageUuid ?? '')};
     if (backTo) {
-      try {
-        await eda.dmt_EditorControl.openDocument(backTo);
-        await eda.dmt_EditorControl.waitForDocumentReady(backTo, 20000);
-      } catch (e) {}
+      await eda.dmt_EditorControl.openDocument(backTo);
+      if (!await eda.dmt_EditorControl.waitForDocumentReady(backTo, 20000)) throw Error('无法恢复原理图页');
+      ${ctx.restorePageUuid ? checkBoundPage({projectId:ctx.projectId,pageUuid:ctx.restorePageUuid}) : ''}
     }
     return { lines: lineIds.length, vias: viaIds.length, ok: leftL === 0 && leftV === 0 };
   `;
-  const r = await run<{ lines: number; vias: number; ok: boolean }>(ctx, code);
+  const r = await run<{ lines: number; vias: number; ok: boolean }>(ctx, code, 0);
   return r ?? { lines: 0, vias: 0, ok: false };
 }
 
