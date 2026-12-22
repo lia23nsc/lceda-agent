@@ -2,14 +2,16 @@ import type {LlmProvider} from '../../agent/types.ts'
 import {designBrief,type DesignBrief} from '../design-brief.ts'
 import {ModelFailure} from '../model-session.ts'
 import {askJson,clarify,planDesign,type DesignPlan,type JsonIssue} from '../open-design.ts'
+import {catalogCandidates,catalogPolicy} from './catalog.ts'
 import {exact,reject,type Gate} from './fact.ts'
 import {collectSources,validQuery,type SourceOptions,type SourceQuery,type OfficialSource} from './sources.ts'
 
 export type ResearchPlan={
   brief:DesignBrief,design:DesignPlan,ref:string,
+  candidateOrigin?:'catalog',
   candidates:{query:SourceQuery,source:Gate<OfficialSource>}[]
 }
-type Options=SourceOptions & {ref?:string,onIssue?:(issue:JsonIssue)=>void}
+type Options=SourceOptions & {ref?:string,onIssue?:(issue:JsonIssue)=>void,catalog?:readonly SourceQuery[]}
 const prompt='为指定器件提出候选。返回 {"candidates":[{"manufacturer":"厂商简称","family":"原厂产品系列名","mpn":"完整订货号","package":"封装名和脚数"}]}。'+
   '只用给定厂商目录。系列名须为订货号前缀，不含封装和包装后缀。TI 采用原厂 product 页面的大写产品名。'+
   'locked 有值时只返回该完整订货号。否则按适用性提出两个不同产品系列，优先常用卷带。不得包含禁用料号、网址、库编号或额外字段。'
@@ -41,8 +43,12 @@ export async function researchParts(goal:string,provider:LlmProvider,options:Opt
   const brief=designBrief(goal)
   const question=clarify(brief.userGoal)??brief.conflicts[0]??brief.missing[0]??(!brief.inputMv?'请明确目标器件的供电电压。':undefined)
   if(question)return reject('NEED_INPUT','/goal','user',question)
+  const catalog=options.catalog===undefined?undefined:await catalogCandidates(options.catalog,brief,options)
+  if(catalog&&!catalog.ok)return catalog
   let design:DesignPlan
-  try{design=await planDesign(goal,provider,options.onIssue)}catch(e){
+  try{
+    design=await planDesign(goal,provider,options.onIssue,catalog?catalogPolicy(brief):undefined)
+  }catch(e){
     return reject(e instanceof ModelFailure?e.message:'PLAN_INVALID','/design','proposal','规划失败，未检索器件')
   }
   if(design.questions.length)return reject('NEED_INPUT','/goal','user',design.questions.join(' '))
@@ -52,6 +58,10 @@ export async function researchParts(goal:string,provider:LlmProvider,options:Opt
   const locked=brief.locks.find(f=>f.value===part.query.trim().toUpperCase())?.value
   if(brief.locks.length&&!locked&&!options.ref)return reject('NEED_INPUT','/ref','user','指定料号未对应到目标器件，请明确器件与位号。')
   if(locked&&/^C\d{4,}$/.test(locked))return reject('NEED_INPUT','/ref','user','当前需先核对库编号对应的原厂订货号。')
+  if(catalog){
+    if(!chips.includes(part)||brief.locks.length&&!locked)return reject('NEED_INPUT','/ref','user','请将目录目标绑定到对应的芯片位号')
+    return {ok:true,warnings:[],value:{brief,design,ref:part.ref,candidates:catalog.value,candidateOrigin:'catalog'}}
+  }
   const vendors=['TI',...new Set((options.profiles??[]).map(p=>p.manufacturer))]
   let items:SourceQuery[]
   try{
@@ -62,8 +72,8 @@ export async function researchParts(goal:string,provider:LlmProvider,options:Opt
   return {ok:true,warnings:[],value:{brief,design,ref:part.ref,candidates:items.map((query,i)=>({query,source:records[i]}))}}
 }
 
-export function sourceSummary({ref,design,candidates}:ResearchPlan){
-  return {ref,pending:design.parts.map(p=>p.ref).filter(r=>r!==ref),electrical:'UNVERIFIED',
+export function sourceSummary({ref,design,candidates,candidateOrigin}:ResearchPlan){
+  return {ref,...(candidateOrigin?{candidateOrigin}:{}),pending:design.parts.map(p=>p.ref).filter(r=>r!==ref),electrical:'UNVERIFIED',
     candidates:candidates.map(({query,source})=>{
       if(!source.ok)return {ok:false,query,issues:source.issues}
       const {order,sha256,cached,fetchedAt}=source.value

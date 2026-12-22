@@ -144,3 +144,18 @@ test('a missing authorized catalogue gives an actionable issue before making rem
   const [r]=await collectSources([item],{})
   assert(!r.ok&&r.issues[0].code==='SOURCE_REQUIRED')
 })
+
+test('an acquisition timestamp is only valid for a fresh, explicitly injected replay',async()=>{
+  const {options,calls}=fixture(),now=Date.now(),clock=()=>now
+  for(const importedAt of [NaN,Infinity,now+1,now-7*86400000]){
+    const [result]=await collectSources([item],{...options,clock,importedAt})
+    assert(!result.ok&&result.issues[0].code==='INPUT_INVALID')
+  }
+  for(const req of [{online:true},{online:false,transport:options.transport}]){
+    const [result]=await collectSources([item],{...req,clock,importedAt:now})
+    assert(!result.ok&&result.issues[0].code==='INPUT_INVALID')
+  }
+  assert.deepEqual(calls,[])
+  const [result]=await collectSources([item],{...options,clock,importedAt:now-5000})
+  assert(result.ok&&result.value.fetchedAt===new Date(now-5000).toISOString())
+})

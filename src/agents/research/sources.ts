@@ -10,7 +10,7 @@ import {cacheDocument,fetchOfficial} from './fetch.ts'
 export type SourceQuery=Identity & {family:string}
 export type SourceOptions={
   online?:boolean,profiles?:Profile[],transport?:Parameters<typeof fetchOfficial>[2],
-  cacheDir?:string,clock?:()=>number
+  cacheDir?:string,clock?:()=>number,importedAt?:number
 }
 export type OfficialSource={
   identity:Identity,family:string,sourceUrl:string,finalUrl:string,
@@ -23,6 +23,8 @@ const tiHosts=['www.ti.com']
 type Resource={bytes:Buffer,sha256:string,finalUrl:string,fetchedAt:string,cached:boolean}
 type Read=(url:string,hosts:string[],pdf:boolean,identity:Identity)=>Promise<Resource>
 class MissingSource extends Error {}
+class SourceConflict extends Error {}
+const fresh=(time:number,now:number)=>Number.isSafeInteger(time)&&Number.isSafeInteger(now)&&time<=now&&now-time<7*86400000
 
 function cacheRoot(dir:string){
   const root=realpathSync(dir)
@@ -39,7 +41,7 @@ function fromCache(root:string,key:string,hosts:string[],pdf:boolean,now:number)
     const {entry,digest}=JSON.parse(readFileSync(index,'utf8'))
     if(entry.key!==key||hash(JSON.stringify(entry))!==digest)return
     const {sha256,finalUrl,time,size}=entry
-    if(!Number.isFinite(time)||!Number.isFinite(now)||time>now||now-time>=7*86400000||!official(new URL(finalUrl),hosts)||
+    if(!fresh(time,now)||!official(new URL(finalUrl),hosts)||
       typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))return
     const file=join(root,sha256),info=lstatSync(file)
     if(!info.isFile()||info.size!==size||!size||size>(pdf?25:2)*1024*1024)return
@@ -50,7 +52,7 @@ function fromCache(root:string,key:string,hosts:string[],pdf:boolean,now:number)
 }
 
 // 任务内共享原始字节和失败结果，订货行与请求的比对每次重新执行。
-function reader(opts:SourceOptions):Read{
+function reader(opts:SourceOptions,deferred:(()=>void)[]):Read{
   const root=opts.cacheDir===undefined?undefined:cacheRoot(opts.cacheDir)
   const pending=new Map<string,Promise<Resource>>()
   const clock=opts.clock??Date.now
@@ -58,17 +60,25 @@ function reader(opts:SourceOptions):Read{
     const key=hash(JSON.stringify(['sources-v1',url,hosts,pdf]))
     async function load(){
       const hit=root&&fromCache(root,key,hosts,pdf,clock())
-      if(hit)return hit
+      if(hit&&opts.importedAt===undefined)return hit
       // An opt-in for a model request does not grant permission to crawl a product site.
       if(!opts.online||hosts===tiHosts&&!opts.transport)throw new MissingSource()
       const {bytes,finalUrl}=await fetchOfficial(url,{hosts,pdf,online:opts.online===true},opts.transport)
-      const time=clock(),sha256=hash(bytes)
+      const time=opts.importedAt??clock(),sha256=hash(bytes)
+      if(hit){
+        if(hit.sha256!==sha256)throw new SourceConflict()
+        return hit
+      }
       if(root){
-        cacheDocument(bytes,{identity,revision:'raw-sha256:'+sha256},root)
-        const entry={key,time,sha256,size:bytes.length,finalUrl}
-        const temp=join(root,randomUUID())
-        writeFileSync(temp,JSON.stringify({entry,digest:hash(JSON.stringify(entry))}),{flag:'wx',mode:0o600})
-        renameSync(temp,join(root,key+'.json'))
+        const save=()=>{
+          cacheDocument(bytes,{identity,revision:'raw-sha256:'+sha256},root)
+          const entry={key,time,sha256,size:bytes.length,finalUrl}
+          const temp=join(root,randomUUID())
+          writeFileSync(temp,JSON.stringify({entry,digest:hash(JSON.stringify(entry))}),{flag:'wx',mode:0o600})
+          renameSync(temp,join(root,key+'.json'))
+        }
+        if(opts.importedAt===undefined)save()
+        else deferred.push(save)
       }
       return {bytes,finalUrl,sha256,fetchedAt:new Date(time).toISOString(),cached:false}
     }
@@ -134,16 +144,25 @@ async function collectOne(q:SourceQuery,path:string,read:Read,profiles:Profile[]
 /** 按输入顺序逐项取证。数量不在 1–4 内时仅返回一个 /candidates 阻塞，默认禁止联网。 */
 export async function collectSources(input:readonly SourceQuery[],opts:SourceOptions={}):Promise<Gate<OfficialSource>[]>{
   if(!Array.isArray(input)||input.length<1||input.length>4)return [reject('INPUT_INVALID','/candidates','proposal','需提出 1–4 个候选')]
-  const results:Gate<OfficialSource>[]=[]
+  if(opts.importedAt!==undefined&&(!opts.online||!opts.transport||!fresh(opts.importedAt,(opts.clock??Date.now)())))
+    return input.map((_,i)=>reject('INPUT_INVALID','/candidates/'+i,'operator','导入需要本地回放和近七天的原始获取时间'))
+  const results:Gate<OfficialSource>[]=[],deferred:(()=>void)[]=[]
   let read:Read
-  try{read=reader(opts)}
+  try{read=reader(opts,deferred)}
   catch{return input.map((_,i)=>reject('INPUT_INVALID','/candidates/'+i,'operator','请提供仓库外已存在的缓存目录'))}
   for(const [i,q] of input.entries()){
     const path='/candidates/'+i
     try{results.push(await collectOne(q,path,read,opts.profiles??[]))}
-    catch(e){results.push(e instanceof MissingSource
+    catch(e){results.push(e instanceof SourceConflict
+      ?reject('SOURCE_CONFLICT',path,'operator','已有缓存与导入资料不符，请核实来源和版本')
+      :e instanceof MissingSource
       ?reject('SOURCE_REQUIRED',path,'research','请提供有权使用的原厂订货资料和手册，已有缓存缺失、损坏或过期')
       :reject('SOURCE_UNVERIFIED',path,'research','原厂资料不可用或未通过校验'))}
+  }
+  // Imported batches are validated together, including conflicts with any shared PDF.
+  if(deferred.length&&results.every(r=>r.ok)){
+    try{for(const save of deferred)save()}
+    catch{return input.map((_,i)=>reject('SOURCE_UNVERIFIED','/candidates/'+i,'operator','无法写入资料缓存'))}
   }
   return results
 }

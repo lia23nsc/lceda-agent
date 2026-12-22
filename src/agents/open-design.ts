@@ -91,14 +91,15 @@ export function checkRequirements(brief:DesignBrief,p:DesignPlan){
   checkPartRequirements(brief,p.parts);
 }
 
-export async function planDesign(goal:string,provider:LlmProvider,onIssue?:OnIssue){
+export async function planDesign(goal:string,provider:LlmProvider,onIssue?:OnIssue,
+  policy?:{hint:string,review:(brief:DesignBrief,plan:DesignPlan)=>string|undefined}){
   const brief=designBrief(goal);
   const q=clarify(brief.userGoal);
   if(q||brief.conflicts.length)return {title:'确认设计目标',questions:q?[q]:brief.conflicts,parts:[],modules:[]};
   return askJson(provider,'你是硬件工程师。待答问题仅为上下文，补充回答按编号或行序对应，无法对应时继续提问。按最后补充修正需求，规划独立低压板卡，不能更改已有工程。'+
     '只有四个字段。title 为简短中文名。modules 为字符串数组，每个元素一句话描述功能和连接，不允许对象。questions 为字符串数组，无疑问返回 []。parts 为对象数组，每项仅三个字符串字段 ref 位号、query 实际器件型号或规格封装、purpose 功能。'+
     'parts 中先列芯片（U）和接口（J），再列必要的电容（C）、电阻（R）等。全部实物逐个列出，不把电源和地网络当成器件，不重复凑数。保留用户指定的精确型号，未指定且不确定时写功能和封装，不虚构料号或数据手册。'+
-    '电源、负载、接口或板间映射有关键缺项时 questions 用中文提问，parts 可为空。单页最多'+sheetCapacity+'件，超过时不得省略器件。超量、直接市电、高压或要求改原工程时请说明限制并提出缩小范围的问题。',goal,v=>{
+    '电源、负载、接口或板间映射有关键缺项时 questions 用中文提问，parts 可为空。单页最多'+sheetCapacity+'件，超过时不得省略器件。超量、直接市电、高压或要求改原工程时请说明限制并提出缩小范围的问题。'+(policy?.hint??''),goal,v=>{
       const p=parsePlan(v);
       if(!p.questions.length&&p.parts.length>sheetCapacity)
         return {title:p.title,modules:[],parts:[],questions:['方案需要 '+p.parts.length+' 件，单页最多放置 '+sheetCapacity+' 件。请指定本页要保留的功能模块。']};
@@ -106,7 +107,11 @@ export async function planDesign(goal:string,provider:LlmProvider,onIssue?:OnIss
         onIssue?.('HOST_CLARIFICATION');
         return {title:p.title,modules:[],parts:[],questions:brief.missing};
       }
-      if(!p.questions.length)checkRequirements(brief,p);
+      if(!p.questions.length){
+        checkRequirements(brief,p);
+        const issue=policy?.review(brief,p);
+        if(issue)throw Error(issue);
+      }
       return p;
     },onIssue).catch((error:unknown)=>{
       if(!(error instanceof IncompletePlan))throw error;
