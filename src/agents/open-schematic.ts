@@ -1,4 +1,5 @@
-import {sheetCapacity,askJson,parsePlan,validateWiring,type PinMap,type DesignPlan} from './open-design.ts';
+import {sheetCapacity,askJson,parsePlan,checkRequirements,validateWiring,type PinMap,type DesignPlan} from './open-design.ts';
+import {acceptsDevice,designBrief} from './design-brief.ts';
 import type {LlmProvider} from '../agent/types.ts';
 import {reviewedSuccessfully} from '../agent/workflow-state.ts';
 import {checkF103,checkF103Pins} from './f103.ts';
@@ -13,6 +14,8 @@ export async function schematic(goal:string,design:DesignPlan,provider:LlmProvid
   const {parts,questions}=parsePlan(design);
   if(questions.length)throw Error('需求尚未确认');
   if(parts.length>sheetCapacity)throw Error('单页可用区域不足，请先拆分功能模块');
+  const brief=designBrief(goal);
+  checkRequirements(brief,design);
   const sheet=sheetArea((await call('SHEET','eda_inspect',{sheet:true})).frame);
   const positions=sheetPositions(parts,sheet);
   const selected=new Map<string,Device>();
@@ -20,7 +23,7 @@ export async function schematic(goal:string,design:DesignPlan,provider:LlmProvid
     if(selected.has(query))continue;
     const {devices}=await call('SEARCH','eda_search',{keyword:query,limit:8});
     const model=query.match(/STM32[A-Z0-9]{6,}/i)?.[0]?.toUpperCase();
-    const choices:Device[]=devices.filter((d:Device)=>/^C\d+$/.test(d.lcsc)&&d.name&&
+    const choices:Device[]=devices.filter((d:Device)=>/^C\d+$/.test(d.lcsc)&&d.name&&acceptsDevice(brief,query,d.name,d.lcsc)&&
       (!model||d.name.toUpperCase()===model)&&(!/^C\d+$/.test(query)||d.lcsc===query))
       .map(({lcsc,name}:Device)=>({lcsc,name}));
     if(!choices.length)throw Error('官方库无匹配器件 '+query);

@@ -27,8 +27,11 @@ export async function benchmarkModel(env:NodeJS.ProcessEnv, transport?:typeof fe
     const start = Date.now(), before = session.report();
     let failure:string|undefined, lastIssue:JsonIssue|undefined;
     try {
-      const plan = await planDesign(task.goal,session.provider,issue=>{lastIssue=issue;});
-      if (!task.pass(plan)) failure='PLAN_MISMATCH';
+      const plan = await planDesign(task.goal,session.provider,issue=>{
+        lastIssue=issue;
+        if(issue==='HOST_CLARIFICATION') failure=issue;
+      });
+      if (!task.pass(plan)) failure??='PLAN_MISMATCH';
     } catch (e) {
       failure = e instanceof ModelFailure ? e.message : 'CORRECTIONS_EXHAUSTED';
     }

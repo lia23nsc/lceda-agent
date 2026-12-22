@@ -113,3 +113,11 @@ test('异常模型名不会暴露额外地址、环境内容或错误信息', as
   }), error => !String(error).includes('fixture-key'));
   assert.equal(calls,0);
 });
+
+test('模型漏问关键供电条件被宿主拦截，不得记为模型澄清成功',async()=>{
+  const result=await benchmarkModel(env,async()=>reply(plan));
+  assert.equal(result.ok,false);
+  assert.equal(result.cases.at(-1)?.failure,'HOST_CLARIFICATION');
+  assert.equal(result.firstPass,1);
+  assert.equal(result.finalPass,1);
+});
