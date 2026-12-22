@@ -18,6 +18,8 @@ test('系统规划与逻辑目录互斥，资料或条件有误时不得调用�
   for(const flags of [['--catalog',path,'--cache',dir],['--ref','U1'],['--table',path],['--verify'],['--system',path]])
     await assert.rejects(researchCommand([...args,...flags]),/用法/)
   await assert.rejects(researchCommand(args.slice(0,-1)),/用法/)
+  const draw=['--draw',join(dir,'new')]
+  await assert.rejects(researchCommand([...args,...draw]),/用法/)
   assert.equal(reports.length,0)
   for(const file of ['source.pdf','sensor.pdf'])writeFileSync(join(dir,file),'private-content')
   const input={version:1,conditions:{},documents:{controller:'source.pdf',sensor:'sensor.pdf'}}
@@ -29,5 +31,8 @@ test('系统规划与逻辑目录互斥，资料或条件有误时不得调用�
     assert.equal(r.issues[0].code,code)
     assert.deepEqual([r.status,r.projectWritten,r.calls,r.http,r.candidateOrigin],['BLOCKED',false,0,0,'reviewed-system'])
     assert.doesNotMatch(text,/private-|source\.pdf|sensor\.pdf/)
+    await researchCommand([...args.slice(0,-1),...draw])
+    const bad=JSON.parse(reports.pop()!)
+    assert.deepEqual([bad.status,bad.projectWritten,bad.calls,bad.http,bad.issues[0].code],['BLOCKED',false,0,0,code])
   }
 })

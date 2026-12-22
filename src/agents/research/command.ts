@@ -1,7 +1,7 @@
 import {modelSession} from '../model-session.ts'
 import {designBrief} from '../design-brief.ts'
 import type {JsonIssue} from '../open-design.ts'
-import {drawDirectory,drawVerified,type Readback} from './draw.ts'
+import {drawDirectory,drawModules,drawVerified,type Readback} from './draw.ts'
 import {rankExperience,rememberExperience} from './experience.ts'
 import type {VerifiedDesign} from './placed.ts'
 import {importSources,readExternalJson,readSystemInput} from './import-sources.ts'
@@ -41,7 +41,7 @@ async function verifyParts(plan:ResearchPlan,read:Parameters<typeof selectPart>[
 }
 
 export async function researchCommand([goal,...args]:string[]){
-  const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]，或 --online --system 仓外系统条件 --netlist。需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口。仅 --draw 创建独立工程并重开核查。')
+  const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]，或 --online --system 仓外系统条件 (--netlist | --draw 仓外新目录)。需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口。仅 --draw 创建独立工程并重开核查。')
   const seen=new Set<string>()
   let systemPath:string|undefined
   let ref:string|undefined,cacheDir:string|undefined,index:string|undefined,output:string|undefined,tablePath:string|undefined
@@ -66,7 +66,7 @@ export async function researchCommand([goal,...args]:string[]){
   if(output&&(seen.has('--verify')||seen.has('--netlist')))throw usage()
   const netlist=!!output||seen.has('--netlist'),blind=seen.has('--blind')
   if(tablePath&&(!netlist||!index||ref||seen.has('--verify')))throw usage()
-  if(systemPath&&(!netlist||output||ref||tablePath||cacheDir||seen.has('--verify')))throw usage()
+  if(systemPath&&(!netlist||ref||tablePath||cacheDir||seen.has('--verify')))throw usage()
   const start=Date.now(),issues:JsonIssue[]=[],verify=seen.has('--verify')||netlist
   const limits=verify&&!systemPath?{calls:20,http:20,tokens:60000}:{calls:4,http:4,tokens:12000}
   let session:ReturnType<typeof modelSession>
@@ -100,8 +100,15 @@ export async function researchCommand([goal,...args]:string[]){
     const plan=await planSystem({goal,...input.value},session.provider,onIssue)
     if(!plan.ok)return report('BLOCKED',{issues:plan.issues})
     const {design,decision,request,modules,power,evidence,allocation}=plan.value
-    return finish(design,{electrical:'EXTERNAL_RAIL_ACQUISITION',decision,request,modules,power:power.budget,
-      evidence,assignments:allocation.assignments,warnings:plan.warnings})
+    const detail={electrical:'EXTERNAL_RAIL_ACQUISITION',decision,request,modules,power:power.budget,
+      evidence,assignments:allocation.assignments,warnings:plan.warnings}
+    if(!output)return finish(design,detail)
+    const drawing=await drawModules({design,modules,separate:true},output)
+    const {projectWritten}=drawing
+    if(!drawing.ok)return report('BLOCKED',{...detail,projectWritten,issues:drawing.issues})
+    const {saved,reopened}=drawing.value
+    return report('SCHEMATIC_VERIFIED',{...detail,projectWritten,experienceStored:false,
+      schematic:{...saved.summary,links:saved.plan.links.length,reopenedErc:reopened.summary.erc,windowsClosed:true}})
   }
   const brief=designBrief(goal)
   let table:TruthTable|undefined

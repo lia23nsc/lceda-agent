@@ -66,7 +66,7 @@ function usage(): void {
   wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
   wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]
       核查器件或编译网表，向模型发送手册摘录并按需开启嘉立创只读查库。--blind 跳过工程经验。
-  wish agent research "需求" --online --system 仓外系统条件 --netlist
+  wish agent research "需求" --online --system 仓外系统条件 (--netlist | --draw 仓外新目录)
       依照已审核的主控与传感器资料规划单电源温湿度采集系统，复核端口、工作条件与电源预算。
   wish agent power-review <已验收目录> [规则.json]
   wish agent power-plan <需求.json> [--budget-only | [--from 已验收目录] [--build 新目录]]
