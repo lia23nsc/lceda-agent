@@ -133,7 +133,7 @@ export function auditBodies(
 /** 从一组引脚坐标推出器件包围盒（引脚都落在器件边缘，够用） */
 export function boxFromPins(
   designator: string,
-  pins: Array<{ x: number; y: number }>,
+  pins: Array<{ x: number; y: number; side?: string }>,
   pad = 4,
 ): Obstacle | null {
   if (pins.length === 0) return null;
@@ -144,8 +144,18 @@ export function boxFromPins(
     minY = Math.min(minY, p.y);
     maxY = Math.max(maxY, p.y);
   }
-  // 单引脚或所有引脚共线时会退化成一条线，给一点厚度
-  if (maxX - minX < 1) { minX -= pad; maxX += pad; }
-  if (maxY - minY < 1) { minY -= pad; maxY += pad; }
+  // 同侧排针只向本体补厚，保留引脚所在的出线边界。方向遵循 outward（上为 +Y）。
+  const first = pins[0].side?.toLowerCase();
+  const side = pins.every(p => p.side?.toLowerCase() === first) ? first : undefined;
+  const vertical = minX === maxX && minY < maxY;
+  const horizontal = minY === maxY && minX < maxX;
+  if (maxX - minX < 1) {
+    if (!vertical || side !== 'left') minX -= pad;
+    if (!vertical || side !== 'right') maxX += pad;
+  }
+  if (maxY - minY < 1) {
+    if (!horizontal || side !== 'bottom') minY -= pad;
+    if (!horizontal || side !== 'top') maxY += pad;
+  }
   return { designator, minX, maxX, minY, maxY };
 }

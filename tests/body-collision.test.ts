@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { outward } from '../src/lceda/schematic-layout.ts';
 import {
   crossesBody,
   endsInsideBody,
@@ -160,4 +161,26 @@ test('boxFromPins：引脚共线时给厚度', () => {
 
 test('boxFromPins：空引脚返回 null', () => {
   assert.equal(boxFromPins('U1', []), null);
+});
+
+for (const side of ['left', 'right', 'top', 'bottom']) {
+  const [dx, dy] = outward(side, 20);
+  const pins = [-1, 0, 1].map(i => ({ x: 100 + i * dy, y: 100 + i * dx, side }));
+  const box = boxFromPins('J1', pins)!;
+  test(`boxFromPins：${side} 同侧排针中间脚可直出`, () => {
+    const stub: Seg = [[100, 100], [100 + dx, 100 + dy]];
+    assert.deepEqual(auditBodies([{ net: 'SIG', trunk: null, drops: [], stub }], [box]), []);
+  });
+  test(`boxFromPins：${side} 同侧排针仍拦截穿过本体的走线`, () => {
+    assert.ok(crossesBody([[100 + dx, 100 + dy], [100 - dx, 100 - dy]], box));
+    assert.ok(endsInsideBody([[100, 100], [100 - dx / 10, 100 - dy / 10]], box));
+  });
+}
+
+test('boxFromPins：方向缺失、未知、混合或与排列不符时保留双向厚度', () => {
+  for (const sides of [[undefined, undefined, undefined], ['unknown', 'unknown', 'unknown'],
+    ['left', 'right', 'left'], ['left', undefined, 'left'], ['top', 'top', 'top']]) {
+    const pins = sides.map((side, i) => ({ x: 100, y: 90 + 10 * i, side }));
+    assert.deepEqual(boxFromPins('J1', pins, 6), { designator: 'J1', minX: 94, maxX: 106, minY: 90, maxY: 110 });
+  }
 });

@@ -1,4 +1,6 @@
 import {verifiedBranches} from '../agents/open-repair.ts';
+import {auditSheet, readSheet, routeKey, verifySheet, type SheetIntent} from '../lceda/schematic-sheet.ts';
+import type { Box } from '../lceda/body-collision.ts';
 import { comparePinNets, readSchematicNetlist } from '../lceda/schematic-netlist.ts';
 /**
  * A 路径工具集：让模型能直接操作嘉立创EDA 编辑器。
@@ -20,6 +22,7 @@ import {
   ensureProject,
   ensureBoard,
   activatePage,
+  pageGuard,
   placeComponent,
   findDeviceByLcsc,
   getDesignator,
@@ -55,6 +58,7 @@ type EdaState = {
     unresolved: number;
     declaredAt: string;
     unresolvedPins: string[];
+    sheet?: SheetIntent;
   };
 };
 
@@ -197,6 +201,7 @@ function toCtx(st: EdaState): LcedaContext {
     projectId: st.projectId,
     schematicName: st.schematicName,
     pageName: st.pageName,
+    pageUuid: st.pageUuid,
     cliPath: cliPath(),
   };
 }
@@ -655,7 +660,7 @@ export async function edaPlace(
       };
     }
     const { x, y } = spot;
-    const { componentId } = await placeComponent({ sessionId: c.sessionId, cliPath: cli }, dev, x, y);
+    const { componentId } = await placeComponent(c, dev, x, y);
     if (!componentId) {
       return { ok: false, error: { code: 'PLACE_FAILED', message: 'placeComponent 返回空 id' } };
     }
@@ -690,7 +695,7 @@ export async function edaPlace(
     const usedDes = Object.values(edaState(ctx).placed ?? {}).map((p) => p.designator);
     const compsNow = await listComponents({ sessionId: c.sessionId, cliPath: cli });
     const name = input.designator?.trim() || nextDesignator(prefix, new Set([...usedDes, ...compsNow.map((x) => x.designator)]));
-    const wrote = await setDesignator({ sessionId: c.sessionId, cliPath: cli }, componentId, name);
+    const wrote = await setDesignator(c, componentId, name);
 
     const pins = await getPinGeometry(c, componentId);
 
@@ -814,7 +819,7 @@ export function coerceNets(input: unknown): Array<{ name: string; pins: string[]
  * 容错：模型有时会直接传数组，或把字段写成 netList / net，这里都接受。
  */
 export async function edaWiring(
-  input: { nets?: unknown; netList?: unknown; powerSymbols?: boolean; documentWire?:boolean; resumeBranches?:boolean } | unknown[],
+  input: { nets?: unknown; netList?: unknown; powerSymbols?: boolean; documentWire?:boolean; resumeBranches?:boolean; sheet?: Box } | unknown[],
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
@@ -933,9 +938,13 @@ export async function edaWiring(
       .map(net => [net.name, [...net.pins].sort()])
       .sort(([a], [b]) => String(a).localeCompare(String(b))));
     const cli = cliPath();
+    const savedSheet = st.intent?.sheet;
+    const sheet = savedSheet?.area ?? (Array.isArray(input) ? undefined : input.sheet);
+    const partCount = Object.keys(placed).length;
     const verify = async () => {
       const observed = await readSchematicNetlist(c.sessionId, cli, edaState(ctx).pageUuid);
       const differences = observed ? comparePinNets(expected, observed) : [];
+      if (sheet && observed && !differences.length) differences.push(...comparePinNets(observed, expected));
       return { observed, differences };
     };
     const verificationFailure = (observed: unknown, differences: string[]): ToolResult => ({
@@ -946,18 +955,30 @@ export async function edaWiring(
         fixHint: observed ? '根据引脚差异检查连线与标签，避免原样重试' : '先恢复编辑器会话并确认图页已就绪',
       },
     });
-    if (previous.length > 0 && norm(previous) === norm(expected)) {
+    const saveIntent = (plan?: SheetIntent) => saveEdaState(ctx, {
+      intent: {
+        nets: expected.map(({name,pins}) => ({name,pins})), unresolved:0, unresolvedPins:[],
+        declaredAt:new Date().toISOString(), ...(plan && {sheet:plan}),
+      },
+    });
+    if (sheet !== undefined && previous.length && !savedSheet?.expectedRoutes?.length)
+      throw Error('旧连线缺少图页规划，无法核对原有导线和网标');
+    const unchanged = async (plan?: SheetIntent): Promise<ToolResult> => {
       const { observed, differences } = await verify();
       if (!observed || differences.length) return verificationFailure(observed, differences);
+      const snapshot = plan && await verifySheet(c,plan);
+      if (plan && !savedSheet) saveIntent(plan);
       return {
         ok: true,
         data: {
           unchanged: true, wires: 0, labels: 0, powerSymbols: 0,
+          ...(snapshot && {sheetVerified:true, snapshot}),
           nets: expected.map(net => net.name), netsOnCanvas: observed.map(net => net.name),
           wiringVerified: true, issues: [],
         },
       };
-    }
+    };
+    if (previous.length > 0 && norm(previous) === norm(expected)) return await unchanged(savedSheet);
 
     const pageUuid = st.pageUuid;
     if (!pageUuid) {
@@ -1016,16 +1037,29 @@ export async function edaWiring(
     }
     const existing=await listWires({sessionId:c.sessionId,cliPath:cli});
     const partial=!Array.isArray(input)&&input.resumeBranches===true;
+    if (sheet && !partial && existing.some(w => wantNets.has(w.net) || !previous.some(n => n.name === w.net)))
+      throw Error('检测到已有导线，禁止重复绘制，请先核对原工程并恢复支线');
     let done=new Set<string>();
     if(partial){
       const observed=await readSchematicNetlist(c.sessionId,cli,pageUuid);
       if(!observed)throw Error('未取得官方网表');
       done=verifiedBranches(nets,observed,existing,byRef);
     }
+    // A verified branch has one label. A shared trunk has only one for all its drops.
+    const retainedLabels = [
+      ...(savedSheet?.expectedLabels.filter(name => !wantNets.has(name)) ?? []),
+      ...nets.flatMap(net => net.pins.filter(ref => done.has(ref)).map(() => net.name)),
+    ];
+    const retainedRoutes = partial ? existing.map(w=>routeKey(w.net,w.points)) : savedSheet?.expectedRoutes ?? [];
+    if (sheet !== undefined) {
+      if (partial && nets.every(net => net.pins.every(ref => done.has(ref))))
+        return await unchanged({area:sheet,partCount,expectedLabels:retainedLabels,expectedRoutes:retainedRoutes});
+      auditSheet(await readSheet(c,true), sheet, partCount, retainedLabels, retainedRoutes);
+    }
     const planned = planSchematicLayout(nets.map(n=>({...n,pins:n.pins.filter(p=>!done.has(p))})).filter(n=>n.pins.length).map(net => ({
       name: net.name,
       pins: net.pins.map(ref => byRef.get(ref)!),
-    })), allPins, obstacles, existing);
+    })), allPins, obstacles, existing, sheet);
     if (!planned.ok) {
       return { ok: false, error: {
         code: 'WIRING_NO_CLEAR_PATH',
@@ -1034,6 +1068,11 @@ export async function edaWiring(
       } };
     }
     const layouts = planned.layouts;
+    const sheetPlan = sheet === undefined ? undefined : {
+      area:sheet, partCount,
+      expectedLabels:[...retainedLabels, ...layouts.filter(l=>l.labelAt).map(l=>l.net)],
+      expectedRoutes:[...retainedRoutes],
+    };
     const distinctLayouts = [...new Map(layouts.map(layout => [layout.net, layout])).values()];
     const issues = auditLayout(distinctLayouts);
 
@@ -1058,6 +1097,8 @@ export async function edaWiring(
           if (want.indexOf(nm) >= 0) { kill.push(c2.primitiveId); names.push(nm); }
         }
         if (kill.length > 0) {
+          ${pageGuard(c)}
+          await guard();
           try { await eda.sch_PrimitiveComponent.delete(kill); } catch (e) {}
           await new Promise(r => setTimeout(r, 300));
         }
@@ -1102,12 +1143,15 @@ export async function edaWiring(
     const symbols: Array<{ net: string; kind: string; at: [number, number] }> = [];
 
     for (const l of layouts) {
-      const segments = [
+      const segments = !l.trunk && l.refs.length === 1 && l.drops.length === 1 && l.stub
+        ? [{ ref: 'stub', points: [l.stub[0], l.stub[1], l.drops[0]![1]] }]
+        : [
         ...(l.trunk ? [{ ref: 'trunk', points: l.trunk }] : []),
         ...l.drops.map(points => ({ ref: 'drop', points })),
         ...(l.stub ? [{ ref: 'stub', points: l.stub }] : []),
       ];
       for (const { ref, points } of segments) {
+        sheetPlan?.expectedRoutes.push(routeKey(l.net,points.map(([x,y])=>({x,y}))));
         const wire = await drawWire(c, points, l.net,!Array.isArray(input)&&input.documentWire===true).catch((err:Error)=>({wireId:"",err:l.net+JSON.stringify(points)+err.message}));
         if (!wire.wireId) {
           return { ok: false, error: {
@@ -1190,24 +1234,16 @@ export async function edaWiring(
 
     const { observed, differences } = await verify();
     if (!observed || differences.length) return verificationFailure(observed, differences);
+    const snapshot = sheetPlan && await verifySheet(c,sheetPlan);
     // 记录"声明的网络表"为 intent：eda_check 会拿它对比实际结果。
     // 这是 agent 闭环的关键一环——模型声称连了 GND，验证器要能证明它真的连了。
-    const prev = edaState(ctx);
-    saveEdaState(ctx, {
-      intent: {
-        nets: expected.map((n) => ({ name: n.name, pins: n.pins })),
-        unresolved: unresolved.length,
-        declaredAt: new Date().toISOString(),
-        unresolvedPins: unresolved,
-      },
-      ...(prev.placed ? { placed: prev.placed } : {}),
-      ...(prev.positions ? { positions: prev.positions } : {}),
-    });
+    saveIntent(sheetPlan);
 
     return {
       ok: true,
       data: {
         wires: wires.length,
+        ...(snapshot && {sheetVerified:true, snapshot}),
         labels: labels.length,
         powerSymbols: symbols.length,
         /** 本次重画前清掉的旧符号/标签数（保证重画幂等，不让图上符号越积越多） */
@@ -1246,12 +1282,17 @@ export async function edaWiring(
 
 /** 回读当前图面状态（元件、位号、网络） */
 export async function edaInspect(
-  input: { full?: boolean },
+  input: unknown,
   ctx: ToolContext,
 ): Promise<ToolResult> {
   try {
     const st = edaState(ctx);
     const c = toCtx(st);
+    const options = input && typeof input === 'object' ? input : {};
+    if ('sheet' in options && options.sheet === true) {
+      const {frame} = await readSheet({...c, pageUuid:st.pageUuid}, false);
+      return {ok:true, data:{frame}};
+    }
     const cli = cliPath();
     // 传 pageUuid：跨进程/跨会话时活动文档可能不在原理图页，必须先激活再读
     const comps = await listComponents({ sessionId: c.sessionId, cliPath: cli, pageUuid: st.pageUuid });
@@ -1288,7 +1329,7 @@ export async function edaInspect(
     // context budget（学自 akcli 的 read --summary）：默认只给摘要，
     // 全量列表要 full:true 才返回——一次给 48 个位号只会浪费模型的上下文。
     const BUDGET = 24;
-    const full = input?.full === true;
+    const full = 'full' in options && options.full === true;
 
     // **把 intent 里的完整网络表也返回**——这是 Agent 最需要、却一直看不到的东西。
     //

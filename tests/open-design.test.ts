@@ -39,30 +39,50 @@ test('模型格式失败仅纠正一次，规划不开工具',async()=>{
   assert.deepEqual(p,plan);
 });
 import {schematic} from '../src/agents/open-schematic.ts';
+const frame={minX:0,minY:0,maxX:1170,maxY:830};
+function header(input:Record<string,unknown>,lcsc:string){
+ const x=Number(input.x),y=Number(input.y);
+ return {componentId:input.designator,designator:input.designator,deviceName:'HDR 2P',lcsc,placement:{x,y},
+   pins:pads[0]!.pins.map((pin,i)=>({...pin,at:[x-20,y+i*10],side:'left'}))};
+}
 test('原理图调用实际引脚并核对 ERC，拒绝未确认方案及假封装',async()=>{
  const provider={id:'fake',complete:async()=>({content:JSON.stringify({nets,unused:[]}),toolCalls:[],finishReason:'stop' as const})};
  const steps:string[]=[];
  const call=async(_:string,tool:string,input:Record<string,unknown>)=>{
    steps.push(tool);
    switch(tool){
+    case 'eda_inspect':assert.equal(input.sheet,true);return {frame};
     case 'eda_search':return {devices:[{name:'HDR 2P',lcsc:'C123'}]};
     case 'eda_check_footprint':assert.deepEqual(input.names,{C123:'HDR 2P'});return {usable:['C123']};
-    case 'eda_place':assert.equal(input.selectedName,'HDR 2P');return {componentId:input.designator,designator:input.designator,deviceName:'HDR 2P',lcsc:'C123',pins:pads[0]!.pins};
-    case 'eda_wiring':assert.equal(input.documentWire,true);assert.deepEqual(input.nets,nets);return {wiringVerified:true};
+    case 'eda_place':assert.equal(input.selectedName,'HDR 2P');return header(input,'C123');
+    case 'eda_wiring':assert.deepEqual(input.sheet,{minX:35,minY:120,maxX:1135,maxY:795});assert.equal(input.documentWire,true);assert.deepEqual(input.nets,nets);return {wiringVerified:true,sheetVerified:true};
     default:return {scope:'sch',verdict:'pass',mustFix:[],blocked:[],schematic:{components:2,erc:{errors:0},singlePinNets:[]}};
    }
  };
  await assert.rejects(schematic('test',{...plan,questions:['?']},provider,call));
  assert.equal(steps.length,0);
  assert.equal((await schematic('test',plan,provider,call)).network.length,2);
- assert.deepEqual(steps,['eda_search','eda_check_footprint','eda_place','eda_place','eda_wiring','eda_review']);
+ assert.deepEqual(steps,['eda_inspect','eda_search','eda_check_footprint','eda_place','eda_place','eda_wiring','eda_review']);
  steps.length=0;
  await assert.rejects(schematic('test',plan,provider,async(s,t,i)=>t==='eda_check_footprint'?{usable:[]}:call(s,t,i)));
- assert.deepEqual(steps,['eda_search']);
+ assert.deepEqual(steps,['eda_inspect','eda_search']);
+ steps.length=0;
+ await assert.rejects(schematic('test',plan,provider,async(s,t,i)=>t==='eda_inspect'?{}:call(s,t,i)),/图框/);
+ assert.equal(steps.length,0);
+ await assert.rejects(schematic('test',plan,provider,async(s,t,i)=>t==='eda_wiring'?{wiringVerified:true}:call(s,t,i)),/图框/);
+ assert(!steps.includes('eda_review'));
+ for(const invalid of [{placement:undefined},{placement:{x:0,y:0}},{pins:pads[0]!.pins}]){
+   steps.length=0;
+   await assert.rejects(schematic('test',plan,provider,async(s,t,i)=>{
+     const result=await call(s,t,i);
+     return t==='eda_place'?{...result,...invalid}:result;
+   }),/放置|引脚越界/);
+   assert.deepEqual(steps,['eda_inspect','eda_search','eda_check_footprint','eda_place']);
+ }
 });
 test('结构化网表拒绝错误引脚，不给模型执行机会',async()=>{
  const p={id:'none',complete:async()=>{throw Error('unexpected')}};
- const call=async(_:string,t:string,i:Record<string,unknown>)=>t==='eda_search'?{devices:[{name:'HDR 2P',lcsc:'C1'}]}:t==='eda_check_footprint'?{usable:['C1']}:{componentId:'a',lcsc:'C1',deviceName:'HDR 2P',designator:i.designator,pins:pads[0]!.pins};
+ const call=async(_:string,t:string,i:Record<string,unknown>)=>t==='eda_inspect'?{frame}:t==='eda_search'?{devices:[{name:'HDR 2P',lcsc:'C1'}]}:t==='eda_check_footprint'?{usable:['C1']}:header(i,'C1');
  await assert.rejects(schematic('test',plan,p,call,{nets:[{name:'N',pins:['J1.1','J2.9']}],unused:[]}),/不存在/);
 });
 test('规划错误分别报告空模块、缺器件和超量，保留澄清',()=>{
@@ -76,6 +96,7 @@ test('单页放置在预留区域内，超量在查询前停止',async()=>{
   const parts=Array.from({length:21},(_,i)=>({...plan.parts[0]!,ref:'J'+(i+1)}))
   const points:number[][]=[]
   const call=async(stage:string,_:string,input:Record<string,unknown>)=>{
+    if(stage==='SHEET')return {frame};
     if(stage==='SEARCH')return {devices:[{name:'HDR 2P',lcsc:'C123'}]}
     if(stage==='FOOTPRINT')return {usable:['C123']}
     const x=Number(input.x),y=Number(input.y)
@@ -92,6 +113,11 @@ test('单页放置在预留区域内，超量在查询前停止',async()=>{
       for(const [a,b] of points.slice(0,i))assert(Math.abs(a!-x!)>=220||Math.abs(b!-y!)>=160)
     }
   }
+  points.length=0;
+  await assert.rejects(schematic('test',plan,provider,async(...args:Parameters<typeof call>)=>
+    args[0]==='SHEET'?{frame:{minX:-2000,maxX:-830,minY:200,maxY:1030}}:call(...args)),/无模型/);
+  assert.equal(points.length,2);
+  assert(points.every(([x,y])=>x<0&&y>=320&&y<=995));
   await assert.rejects(schematic('test',plan,provider,async(...args:Parameters<typeof call>)=>{
     const r=await call(...args)
     if(r.pins)r.pins[0]!.at=[1200,500]

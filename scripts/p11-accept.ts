@@ -5,12 +5,13 @@ import {createRegistry} from '../src/tools/index.ts';
 import {openFreshSession} from '../src/tools/eda.ts';
 import {listSessions,locateCli,invoke,runCli} from '../src/lceda/cli.ts';
 import {comparePinNets,readSchematicNetlist} from '../src/lceda/schematic-netlist.ts';
+import {readSheet,verifySheet} from '../src/lceda/schematic-sheet.ts';
 import {parsePlan} from '../src/agents/open-design.ts';
 import {schematic} from '../src/agents/open-schematic.ts';
 import {readdirSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import assert from 'node:assert/strict';
-import {missingWires,verifyParts} from '../src/agents/open-repair.ts';
+import {missingWires,repairWiring,verifiedPlacedPins,verifyParts,verifyRecoverySheet} from '../src/agents/open-repair.ts';
 import {getPinGeometry,listComponents} from '../src/lceda/workflow.ts';
 import {reviewedSuccessfully} from '../src/agent/workflow-state.ts';
 
@@ -43,6 +44,9 @@ const existing=repair||resume||partial||placed;
 if(existing)assert(!readdirSync(dir).includes('pass.json'),'已验收的工程禁止重放');
 if(!existing)mkdirSync(dir);
 const session=existing?Session.open(dir):Session.create(dir),registry=createRegistry(),cli=locateCli().path!;
+const sheetReceipts=existing?readdirSync(dir).filter(f=>/^(sheet-\d+|\d+-WIRE|(?:document-)?(?:saved|reopened)-sheet)\.json$/.test(f))
+  .map(f=>JSON.parse(readFileSync(join(dir,f),'utf8'))):[];
+const checkFrame=(frame:unknown)=>verifyRecoverySheet(frame,(session.state.design as any).eda.intent?.sheet,sheetReceipts);
 let id='',uuid='',seq=0;
 const record=(name:string,data:unknown)=>writeFileSync(join(dir,name+'.json'),JSON.stringify(data,null,2),{flag:'wx'});
 const identity='const p=await eda.dmt_Project.getCurrentProjectInfo();return p?.uuid||p?.projectUuid||"";';
@@ -52,6 +56,15 @@ async function guard(){
 }
 async function call(stage:string,tool:string,input:Record<string,unknown>){
   if(id)await guard();
+  // Keep the read-only frame receipt separate from the numbered research actions.
+  if(stage==='SHEET'){
+    assert(tool==='eda_inspect'&&input.sheet===true&&id&&uuid);
+    const r=await registry.call(tool,input,session.context());
+    if(existing&&r.ok)checkFrame((r.data as {frame:unknown}).frame);
+    record('sheet-'+seq,{uuid,id,page,input,r});
+    if(!r.ok)throw Error(r.error.message);
+    return r.data as Record<string,any>;
+  }
   if(tool==='eda_place'&&retained.has(String(input.designator))){
     const item=retained.get(String(input.designator))!;
     assert(item.lcsc===input.lcsc&&item.deviceName===input.selectedName);
@@ -106,6 +119,9 @@ async function verify(label:string){
   assert(observed);
   assert.deepEqual(comparePinNets(wiring.nets,observed),[]);
   assert.deepEqual(comparePinNets(observed,wiring.nets),[]);
+  const plan=(session.state.design as any).eda.intent?.sheet;
+  const snapshot=await verifySheet({sessionId:id,projectId:uuid,pageUuid:page,cliPath:cli},plan);
+  record((repair?'document-':'')+label+'-sheet',{plan,snapshot});
 }
 try{
   if(existing){
@@ -114,34 +130,35 @@ try{
     assert(opened.ok&&opened.value);
     await guard();
     const actual=await listComponents({sessionId:id,cliPath:cli,pageUuid:page});
+    // The netlist export saves the active document. Check the original sheet first.
+    checkFrame((await readSheet({sessionId:id,projectId:uuid,pageUuid:page,cliPath:cli},false)).frame);
     const observed=await readSchematicNetlist(id,cli,page);
     const count=await invoke(id,'return (await eda.sch_PrimitiveWire.getAll()).length');
     assert(count.ok);
-    if(placed){
-      assert(!e.intent&&observed?.length===0&&count.value===0);
+    e.sessionId=id;
+    if(!resume){
+      if(placed)assert(!e.intent&&observed?.length===0&&count.value===0);
       verifyParts(Object.values(e.placed),actual);
       const receipts=readdirSync(dir).filter(f=>/^\d+-PLACE\.json$/.test(f));
       assert.equal(receipts.length,Object.keys(e.placed).length);
-      e.sessionId=id;
       for(const file of receipts){
         const r=JSON.parse(readFileSync(join(dir,file),'utf8')).r;
         const a=r.data;
         assert(r.ok&&e.placed[a.componentId]?.designator===a.designator);
         assert(design.parts.some((p:{ref:string})=>p.ref===a.designator));
+        assert(Number.isFinite(a.placement?.x)&&Number.isFinite(a.placement?.y),'缺少器件放置坐标 '+a.designator);
         const live=await getPinGeometry({...e,cliPath:cli},a.componentId);
-        const pins=live.map(p=>({number:String(p.pinNumber),name:p.pinName}));
-        assert.deepEqual(pins.map(p=>p.number+':'+p.name).sort(),a.pins.map((p:{number:string;name:string})=>p.number+':'+p.name).sort());
-        retained.set(a.designator,{...a,pins});
+        retained.set(a.designator,{...a,pins:verifiedPlacedPins(a.pins,live)});
       }
       assert.equal(retained.size,receipts.length);
+    }
+    if(placed){
       record('placed-readback',[...retained.values()]);
     }else if(resume){
       assert(!e.intent&&!Object.keys(e.placed??{}).length&&!actual.some(c=>c.designator)&&observed?.length===0&&count.value===0);
-      e.sessionId=id;
     }else{
       if(partial){
         assert(!e.intent&&observed?.length&&count.value);
-        verifyParts(Object.values(e.placed),actual);
         const receipts=readdirSync(dir).filter(f=>/^\d+-WIRE\.json$/.test(f));
         assert.equal(receipts.length,attempts+1);
         receipts.sort((a,b)=>parseInt(b)-parseInt(a));
@@ -156,10 +173,10 @@ try{
       }
       const input=partial?{nets:wiring.nets,powerSymbols:false,documentWire:true}:missingWires(wiring.nets,e.intent.nets,observed,Object.values(e.placed),actual,count.value);
       record(partial?branch+'-before':'document-before',{actual,observed,count:count.value,intent:e.intent??wiring});
-      e.sessionId=id;
-      e.intent=undefined;
-      const w=await call('WIRE','eda_wiring',{...input,resumeBranches:partial});
-      assert(w.wiringVerified===true&&!w.issues?.length&&!w.unresolved&&!w.singlePinNets?.length);
+      await repairWiring((stage,tool,args)=>{
+        if(stage==='WIRE')e.intent=undefined;
+        return call(stage,tool,args);
+      },input,partial);
       assert(reviewedSuccessfully(await call('SCH_REVIEW','eda_review',{scope:'sch'}),'sch',actual.filter(c=>c.designator).length));
     }
   }

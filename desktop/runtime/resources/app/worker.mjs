@@ -60,7 +60,8 @@ async function createDraft({goal,design,dir,wiring}){
   const result=await schematic(goal,design,resolveProvider().provider,call,wiring)
   if(!await matches())throw Error('请检查当前工程')
   await new Promise(resolve=>setTimeout(resolve,8000))
-  return {...result,projectId,page:session.state.design.eda.pageUuid}
+  const {pageUuid:page,intent}=session.state.design.eda
+  return {...result,projectId,page,sheet:intent?.sheet}
  }finally{
   if(!await matches())throw Error('工程身份改变，保留窗口')
   {
@@ -74,7 +75,8 @@ async function createDraft({goal,design,dir,wiring}){
 
 async function draftBoard(msg){
  const {readSchematicNetlist,comparePinNets}=await import('./core/src/lceda/schematic-netlist.ts')
- const {page,nets,...result}=await createDraft(msg)
+ const {verifySheet}=await import('./core/src/lceda/schematic-sheet.ts')
+ const {page,nets,sheet,...result}=await createDraft(msg)
  const cli=locateCli().path
  const sid=await openFreshSession(cli)
  const matches=async()=>{const p=await invoke(sid,identity);return p.ok&&p.value===result.projectId}
@@ -83,6 +85,7 @@ async function draftBoard(msg){
   if(!r.ok||!r.value||!await matches())throw Error('重开工程身份未确认')
   const observed=await readSchematicNetlist(sid,cli,page)
   if(!observed||comparePinNets(nets,observed).length||comparePinNets(observed,nets).length)throw Error('重新打开后连接不符，请检查原工程，未重复创建')
+  await verifySheet({sessionId:sid,projectId:result.projectId,pageUuid:page,cliPath:cli},sheet)
   return {...result,reopened:true}
  }finally{
   if(!await matches())throw Error('重开窗口身份未确认，请手动核查')

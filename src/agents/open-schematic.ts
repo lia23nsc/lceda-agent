@@ -3,32 +3,18 @@ import type {LlmProvider} from '../agent/types.ts';
 import {reviewedSuccessfully} from '../agent/workflow-state.ts';
 import {checkF103,checkF103Pins} from './f103.ts';
 import {sensor,sensorUnused} from './sht40.ts';
+import {sheetPositions} from './sheet-placement.ts';
+import {sheetArea} from '../lceda/schematic-sheet.ts';
 
 type Call=(stage:string,tool:string,input:Record<string,unknown>)=>Promise<Record<string,any>>;
 type Device={lcsc:string;name:string};
-// Conservative work area for the standard landscape sheet, above the title block.
-function sheetPositions(parts:DesignPlan['parts']){
-  if(parts.length>sheetCapacity)throw Error('单页可用区域不足，请先拆分功能模块');
-  const cols=Math.min(5,Math.ceil(Math.sqrt(parts.length*1.25)));
-  const rows=Math.ceil(parts.length/cols);
-  const points=parts.map((_,i)=>{
-    const row=Math.floor(i/cols),width=Math.min(cols,parts.length-row*cols);
-    return {x:570+(i%cols-(width-1)/2)*220,y:430+((rows-1)/2-row)*160};
-  });
-  // Give the first IC the most central slot without changing placement order.
-  const chip=parts.findIndex(p=>/^U\d/.test(p.ref));
-  if(chip>=0){
-    const distance=(p:{x:number,y:number})=>Math.hypot(p.x-570,p.y-430);
-    const center=points.reduce((best,p,i)=>distance(p)<distance(points[best]!)?i:best,0);
-    [points[chip],points[center]]=[points[center]!,points[chip]!];
-  }
-  return points;
-}
 
 export async function schematic(goal:string,design:DesignPlan,provider:LlmProvider,call:Call,wiring?:unknown){
   const {parts,questions}=parsePlan(design);
   if(questions.length)throw Error('需求尚未确认');
-  const positions=sheetPositions(parts);
+  if(parts.length>sheetCapacity)throw Error('单页可用区域不足，请先拆分功能模块');
+  const sheet=sheetArea((await call('SHEET','eda_inspect',{sheet:true})).frame);
+  const positions=sheetPositions(parts,sheet);
   const selected=new Map<string,Device>();
   for(const {query,purpose} of parts){
     if(selected.has(query))continue;
@@ -57,13 +43,11 @@ export async function schematic(goal:string,design:DesignPlan,provider:LlmProvid
     const {lcsc,name}=selected.get(query)!;
     const r=await call('PLACE','eda_place',{lcsc,selectedName:name,designator:ref,...positions[i]});
     if(!r.componentId||r.lcsc!==lcsc||r.deviceName!==name||r.designator!==ref||!r.pins?.length)throw Error('放置不符 '+ref);
-    if(r.placement){
-      const expected=positions[i]!;
-      if(r.placement.x!==expected.x||r.placement.y!==expected.y)throw Error('放置偏离规划位置 '+ref);
-      for(const {at} of r.pins){
-        if(!Array.isArray(at)||!Number.isFinite(at[0])||!Number.isFinite(at[1])||
-          at[0]<60||at[0]>1090||at[1]<120||at[1]>760)throw Error('引脚越界或位置未知 '+ref);
-      }
+    const expected=positions[i]!;
+    if(r.placement?.x!==expected.x||r.placement?.y!==expected.y)throw Error('放置坐标缺失或偏离规划位置 '+ref);
+    for(const {at} of r.pins){
+      if(!Array.isArray(at)||at.length!==2||!Number.isFinite(at[0])||!Number.isFinite(at[1])||
+        at[0]<sheet.minX||at[0]>sheet.maxX||at[1]<sheet.minY||at[1]>sheet.maxY)throw Error('引脚越界或位置未知 '+ref);
     }
     pins.push({ref,pins:r.pins.map((p:{number:string;name:string})=>({number:String(p.number),name:p.name}))});
     if(name.toUpperCase()==='STM32F103C8T6')checkF103Pins(pins.at(-1)!.pins);
@@ -78,8 +62,9 @@ export async function schematic(goal:string,design:DesignPlan,provider:LlmProvid
   for(const part of placed)if(part.name.toUpperCase()==='STM32F103C8T6'&&/SWD/i.test([goal,...design.modules].join(' '))&&/单电源/.test([goal,...design.modules].join(' ')))
     checkF103(part.ref,pins.find(p=>p.ref===part.ref)!.pins,nets);
   if(nets.some(n=>n.pins.some(p=>isolated.includes(p))))throw Error('禁止连接独立中心焊盘');
-  const w=await call('WIRE','eda_wiring',{nets,documentWire:true,powerSymbols:false});
+  const w=await call('WIRE','eda_wiring',{nets,documentWire:true,powerSymbols:false,sheet});
   if(w.wiringVerified!==true||w.issues?.length||w.unresolved?.length||w.singlePinNets?.length)throw Error('原理图网络核对未通过');
+  if(w.sheetVerified!==true)throw Error('图框范围未核实，请检查器件、导线和文字');
   const review=await call('SCH_REVIEW','eda_review',{scope:'sch'});
   if(!reviewedSuccessfully(review,'sch',parts.length))throw Error('原理图检查未通过，请复核工程');
   return {placed,nets,network:nets.map(n=>n.name),stage:'SCH_REVIEW'};

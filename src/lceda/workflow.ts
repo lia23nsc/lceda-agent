@@ -46,6 +46,24 @@ export type DeviceHit = {
   supplierId?: string;
 };
 
+type PageTarget = Partial<Pick<LcedaContext,'projectId'|'pageUuid'>>;
+
+// Read the active document inside the same SDK invocation as the write. Never switch pages here.
+export function pageGuard({projectId,pageUuid}:PageTarget) {
+  if (!projectId || !pageUuid) throw Error('缺少工程或图页身份');
+  return `const guard = async () => {
+    const p = await eda.dmt_Project.getCurrentProjectInfo();
+    const project = ${JSON.stringify(projectId)};
+    if ((p?.uuid || p?.projectUuid) !== project) throw Error('工程已切换');
+    const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+    if (doc?.uuid !== ${JSON.stringify(pageUuid)} || (doc.parentProjectUuid && doc.parentProjectUuid !== project)) throw Error('目标图页未激活');
+  };`;
+}
+
+function checkBoundPage(ctx:PageTarget) {
+  return ctx.pageUuid ? pageGuard(ctx)+'await guard();' : '';
+}
+
 /** 执行一段 JS 并取出 value；失败时抛出带 CLI 原文的错误 */
 async function run<T>(ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>, code: string, retries?:number): Promise<T> {
   const env = await invoke<T>(ctx.sessionId, code, {cliPath:ctx.cliPath,retries});
@@ -396,12 +414,13 @@ export async function activatePage(
 
 /** 放置元件，返回 primitiveId */
 export async function placeComponent(
-  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'> & PageTarget,
   device: { uuid: string; libraryUuid: string },
   x: number,
   y: number,
 ): Promise<{ componentId: string }> {
   const code = `
+    ${checkBoundPage(ctx)}
     const comp = await eda.sch_PrimitiveComponent.create(
       { libraryType: 'DEVICE', libraryUuid: ${JSON.stringify(device.libraryUuid)}, uuid: ${JSON.stringify(device.uuid)} },
       ${x}, ${y}
@@ -409,7 +428,7 @@ export async function placeComponent(
     if (!comp) return { componentId: '' };
     return { componentId: typeof comp.getState_PrimitiveId === 'function' ? comp.getState_PrimitiveId() : String(comp) };
   `;
-  return run(ctx, code);
+  return run(ctx, code, 0);
 }
 
 /**
@@ -635,21 +654,20 @@ export async function drawWire(
 ): Promise<{ wireId: string; net?: string; err?: string }> {
   if(documentWire)return run(ctx,`
     const line=${JSON.stringify(points)}, net=${JSON.stringify(net)};
-    const guard=async()=>{
-      const p=await eda.dmt_Project.getCurrentProjectInfo();
-      if((p?.uuid||p?.projectUuid)!==${JSON.stringify(ctx.projectId)})throw Error('工程已切换');
-    };
+    ${pageGuard(ctx)}
     await guard();
     const snapshot=async()=>JSON.stringify((await eda.sch_PrimitiveWire.getAll()).map(w=>[w.primitiveId,w.net,w.line]));
     const before=await snapshot();
+    await guard();
     let wire;
     try{wire=await eda.sch_PrimitiveWire.create(line.flat(),net)}
     catch(error){
       if(!String(error).includes('create failed'))throw error;
-      await eda.sch_Document.waitForAllDocsConsistent();
+      if((await eda.sch_Document.waitForAllDocsConsistent())?.ok!==true)throw error;
       await new Promise(r=>setTimeout(r,400));
       await guard();
       if(before!==await snapshot())throw error;
+      await guard();
       wire=await eda.sch_PrimitiveWire.create(line.reverse().flat(),net);
     }
     return {wireId:wire?.getState_PrimitiveId?.()||wire?.primitiveId||''};
@@ -665,6 +683,20 @@ export async function drawWire(
     return { wireId: r.value.primitiveId, net: r.value.net };
   `;
   return run(ctx, code);
+}
+
+// 保存后，同一条折线可能变成两个各自有方向的端点对。只合并共享拐点的正交两段。
+export function wirePoints(line: unknown) {
+  if (!Array.isArray(line) || line.length % 2 || !line.every(Number.isFinite)) return [];
+  const points = Array.from({length:line.length/2}, (_,i) => ({x:line[2*i] as number, y:line[2*i+1] as number}));
+  if (points.length !== 4) return points;
+  const [p,q,r,s] = points;
+  for (const [a,corner] of [[p,q],[q,p]]) for (const [other,b] of [[r,s],[s,r]]) {
+    if (corner.x !== other.x || corner.y !== other.y) continue;
+    if (a.x !== b.x && a.y !== b.y && ((a.x === corner.x && b.y === corner.y) ||
+        (a.y === corner.y && b.x === corner.x))) return [a,corner,b];
+  }
+  return points;
 }
 
 /** 列当前页面的导线（验证用）。
@@ -691,14 +723,11 @@ export async function listWires(
         : (typeof w.getState_Net === 'function' ? String(w.getState_Net() || '') : '');
       const id = (typeof w.primitiveId === 'string' && w.primitiveId) ? w.primitiveId
         : (typeof w.getState_PrimitiveId === 'function' ? String(w.getState_PrimitiveId() || '') : String(w.primitiveId || ''));
-      // line 是扁平数组 [x1,y1,x2,y2,...]；端点用于判断引脚是否真的被连上
-      const line = Array.isArray(w.line) ? w.line : [];
-      const points = [];
-      for (let i = 0; i + 1 < line.length; i += 2) points.push({ x: Number(line[i]), y: Number(line[i + 1]) });
-      return { id, net, points };
+      return { id, net, line:w.line };
     });
   `;
-  return run(ctx, code);
+  const wires = await run<{id:string; net:string; line:unknown}[]>(ctx, code);
+  return wires.map(({id, net, line}) => ({id, net, points:wirePoints(line)}));
 }
 
 /** 列当前页面的元件（验证用）。属性优先，方法兜底（同 listWires 的坑）。 */
@@ -753,11 +782,12 @@ export async function getDesignator(
  * 必须用 `modify(id, { designator })` 显式写入，编辑器才会显示成 `U1`。
  */
 export async function setDesignator(
-  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'>,
+  ctx: Pick<LcedaContext, 'sessionId' | 'cliPath'> & PageTarget,
   primitiveId: string,
   designator: string,
 ): Promise<boolean> {
   const code = `
+    ${checkBoundPage(ctx)}
     try {
       await eda.sch_PrimitiveComponent.modify(${JSON.stringify(primitiveId)}, { designator: ${JSON.stringify(designator)} });
       return true;
@@ -774,6 +804,7 @@ export async function setDesignator(
  */
 export async function addNetLabel(ctx: LcedaContext, x: number, y: number, net: string): Promise<string> {
   const code = `
+    ${checkBoundPage(ctx)}
     try {
       const r = await eda.sch_SourcePrimitiveAttribute.addNetLabel({
         projectId: ${JSON.stringify(ctx.projectId)},
@@ -785,7 +816,7 @@ export async function addNetLabel(ctx: LcedaContext, x: number, y: number, net: 
       return (r && r.ok === false) ? '' : (r?.value?.primitiveId || '');
     } catch (e) { return ''; }
   `;
-  return run(ctx, code);
+  return run(ctx, code, 0);
 }
 
 /** 放电源/地符号（比标签更符合行业习惯）。
@@ -804,6 +835,7 @@ export async function createNetFlag(
   // net 必填：空串时退回 kind 作为网络名（GND / Power 的默认语义仍在）
   const netName = (net ?? '').trim() || (kind === 'Ground' ? 'GND' : 'VCC');
   const code = `
+    ${checkBoundPage(ctx)}
     try {
       const r = await eda.sch_PrimitiveComponent.createNetFlag(
         ${JSON.stringify(kind)}, ${JSON.stringify(netName)}, ${x}, ${y}
@@ -879,6 +911,7 @@ export async function restoreNetLabels(ctx: LcedaContext, nets: string[]): Promi
       if (NETS.indexOf(val) < 0) continue;
       if (!wireIds.has(String(a.parentPrimitiveId || ''))) continue;
       if (a.valueVisible === true || a.keyVisible === true) continue;
+      ${checkBoundPage(ctx)}
       try {
         await eda.sch_PrimitiveAttribute.modify(String(a.primitiveId || ''), { keyVisible: false, valueVisible: true });
         restored++;
@@ -942,6 +975,7 @@ export async function dedupeAttributeText(
 
     let hidden = 0;
     for (const id of toHide) {
+      ${checkBoundPage(ctx)}
       try {
         await eda.sch_PrimitiveAttribute.modify(id, { keyVisible: false, valueVisible: false });
         hidden++;
@@ -998,6 +1032,7 @@ export async function layoutSilkscreen(
   const nameY = center.y - halfH - 14;
 
   const code = `
+    ${checkBoundPage(ctx)}
     const base = {
       projectId: ${JSON.stringify(ctx.projectId)},
       schematicName: ${JSON.stringify(ctx.schematicName)},
