@@ -6,11 +6,35 @@ const plan={title:'双排针转接',modules:['直通连接'],questions:[],parts:
   {ref:'J1',query:'HDR 2P',purpose:'输入'},{ref:'J2',query:'HDR 2P',purpose:'输出'}]};
 const pads=plan.parts.map(p=>({ref:p.ref,pins:[{number:'1',name:'VCC'},{number:'2',name:'GND'}]}));
 const nets=[{name:'VCC',pins:['J1.1','J2.1']},{name:'GND',pins:['J1.2','J2.2']}];
+test('位号类型与器件明显矛盾时定向纠偏，保留合理的多颗相同器件',async()=>{
+  const cap={ref:'C1',query:'100nF 陶瓷电容',purpose:'去耦'};
+  const good={...plan,parts:[cap,{...cap,ref:'C2'}]};
+  const bad={...good,parts:[cap,{...cap,ref:'R2'}]};
+  const asks:string[]=[];
+  const provider={id:'fixture',complete:async(messages:{content:string}[])=>{
+    asks.push(messages.at(-1)!.content);
+    return {content:JSON.stringify(asks.length===1?bad:good),toolCalls:[],finishReason:'stop' as const};
+  }};
+  assert.deepEqual(await planDesign('设计双电源去耦板',provider),good);
+  assert.match(asks[1]!,/R2.*电容.*重复/);
+  assert.doesNotThrow(()=>parsePlan({...plan,parts:[cap,{ref:'R1',query:'1k 电阻',purpose:'电容放电'}]}));
+});
 test('STM32 拓展问清底板与独立设计，无 USB 约束',()=>{
   const goal='帮我设计一款STM32F103C8T6的板子拓展';
   assert.match(clarify(goal)!,/底板/);
   assert.equal(clarify(goal+'\n补充：全新最小系统板'),undefined);
   assert.match(clarify(goal+'\n补充：已有开发板，无引脚表')!,/排针定义/);
+});
+test('模块声明的器件必须出现在清单，澄清草案和信号名不误判',()=>{
+  const draft={...plan,modules:['J1：输入','J2: 输出','U1: 信号调理','C1：旁路']};
+  assert.throws(()=>parsePlan(draft),/parts.*U1.*C1/);
+  assert.doesNotThrow(()=>parsePlan({...draft,questions:['需要信号调理吗？']}));
+  assert.doesNotThrow(()=>parsePlan({...plan,modules:['A1: GPIO 信号，经外板 U2 输入']}));
+});
+test('缺清单或将清单写成字符串时反馈具体对象结构',()=>{
+  const {parts,...partial}=plan;
+  for(const draft of [partial,{...partial,parts:parts.map(p=>p.ref)}])
+    assert.throws(()=>parsePlan(draft),/parts.*ref.*query.*purpose/);
 });
 test('拒绝提示占位、漏掉指定芯片、内部时钟加晶振及额外器件',async()=>{
   assert.throws(()=>parsePlan({...plan,parts:[plan.parts[0],{...plan.parts[1],query:'器件型号或规格'}]}));

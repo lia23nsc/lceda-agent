@@ -5,11 +5,19 @@ import { validModelName } from './model-profiles.ts';
 export class ModelFailure extends Error {}
 
 /** Freeze one configuration per task. Count physical requests below the text adapter. */
-export function modelSession(env:NodeJS.ProcessEnv, limits:{calls:number;http:number}, transport?:typeof fetch) {
-  const {calls:maxCalls,http:maxHttp} = limits;
-  if (![maxCalls,maxHttp].every(n=>Number.isSafeInteger(n) && n>=0)) throw Error('Invalid model budget');
+export function modelSession(env:NodeJS.ProcessEnv, limits:{calls:number;http:number;tokens?:number}, transport?:typeof fetch) {
+  const {calls:maxCalls,http:maxHttp,tokens} = limits;
+  if (![maxCalls,maxHttp,tokens===undefined?0:tokens].every(n=>Number.isSafeInteger(n) && n>=0)) throw Error('Invalid model budget');
   let calls=0, http=0, usageReports=0, promptTokens=0, completionTokens=0;
+  // A supplier reports the billable amount after the request. Never use an over-budget reply.
+  function checkTokens(before:boolean) {
+    if(tokens===undefined)return;
+    if(usageReports!==http)throw new ModelFailure('USAGE_MISSING');
+    const used=promptTokens+completionTokens;
+    if(used>tokens||before&&used===tokens)throw new ModelFailure('TOKEN_BUDGET');
+  }
   const selected = resolveProvider(env, undefined, async (url,init) => {
+    checkTokens(true);
     if (http>=maxHttp) throw new ModelFailure('HTTP_BUDGET');
     http++;
     let response:Response;
@@ -27,6 +35,7 @@ export function modelSession(env:NodeJS.ProcessEnv, limits:{calls:number;http:nu
       promptTokens += usage.prompt_tokens;
       completionTokens += usage.completion_tokens;
     }
+    checkTokens(false);
     const choice = data?.choices?.[0];
     if (choice?.message?.refusal || choice?.finish_reason==='content_filter') throw new ModelFailure('REFUSED');
     if (!choice?.message) throw new ModelFailure('INVALID_RESPONSE');
@@ -36,6 +45,7 @@ export function modelSession(env:NodeJS.ProcessEnv, limits:{calls:number;http:nu
   const provider:LlmProvider = {
     id:selected.provider.id,
     async complete(messages,tools) {
+      checkTokens(true);
       if (calls>=maxCalls) throw new ModelFailure('CALL_BUDGET');
       calls++;
       try { return await selected.provider.complete(messages,tools); }

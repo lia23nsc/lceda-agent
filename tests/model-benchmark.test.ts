@@ -114,6 +114,24 @@ test('异常模型名不会暴露额外地址、环境内容或错误信息', as
   assert.equal(calls,0);
 });
 
+test('按供应商报告的 Token 累计，越限或缺报后不再调用模型', async () => {
+  for (const tokens of [-1,0.5,NaN]) assert.throws(()=>modelSession(env,{calls:2,http:3,tokens}), /budget/);
+  for(const tokens of [0,19,20,21]) {
+    let n=0;
+    const session=modelSession(env,{calls:4,http:4,tokens},async()=>reply(plan,'stop',++n===1?undefined:{}));
+    const ask=()=>session.provider.complete([],[]);
+    if(tokens>=20)await ask();
+    const reason=tokens===21?/USAGE_MISSING/:/TOKEN_BUDGET/;
+    await assert.rejects(ask(),reason);
+    await assert.rejects(ask(),reason);
+    assert.equal(n,tokens===21?2:tokens?1:0);
+    assert.equal(session.report().promptTokens,tokens===21?null:tokens?13:0);
+  }
+  const s=modelSession({...env,WISH_TOOL_MODE:'text'},{calls:2,http:2,tokens:20},async()=>reply('bad'));
+  await assert.rejects(s.provider.complete([], [tool]),/TOKEN_BUDGET/);
+  assert.equal(s.report().http,1);
+});
+
 test('模型漏问关键供电条件被宿主拦截，不得记为模型澄清成功',async()=>{
   const result=await benchmarkModel(env,async()=>reply(plan));
   assert.equal(result.ok,false);

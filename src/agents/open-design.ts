@@ -11,8 +11,8 @@ type Net={name:string;pins:string[]};
 function check(ok:unknown,message:string):asserts ok {
   if(!ok) throw Error(message);
 }
-function fields(value:unknown,keys:string){
-  check(value && typeof value==='object' && Object.keys(value).sort().join(',')===keys,'字段应为 '+keys);
+function fields(value:unknown,keys:string,hint=''){
+  check(value && typeof value==='object' && Object.keys(value).sort().join(',')===keys,'字段应为 '+keys+hint);
 }
 function text(s:unknown,max=140):s is string{
   return typeof s==='string'&&!!s.trim()&&s.length<=max&&!/[\x00-\x1f]/.test(s);
@@ -26,11 +26,12 @@ export function clarify(userGoal:string){
 }
 
 export function parsePlan(value:unknown):DesignPlan{
-  fields(value,'modules,parts,questions,title');
+  const partHint='。parts 是对象数组，每件用 {"ref":"位号","query":"实际规格","purpose":"用途"}，不可只写在 modules 中';
+  fields(value,'modules,parts,questions,title',partHint);
   const p=value as DesignPlan;
   check(text(p.title,48)&&Array.isArray(p.questions)&&p.questions.length<=6&&p.questions.every(q=>text(q,250)),'title 为 1–48 字短名。questions 只放 1–6 条非空问题，无疑问必须写 []，并列出模块和逐件清单');
   check(Array.isArray(p.modules)&&p.modules.length<=16&&p.modules.every(m=>text(m,250)),'modules 必须是功能说明字符串数组');
-  check(Array.isArray(p.parts),'parts 必须是数组，每个器件单独一项。待确认时返回空数组和具体 questions');
+  check(Array.isArray(p.parts),'待确认时返回空数组和具体 questions'+partHint);
   check(p.parts.length<=32,'收到 '+p.parts.length+' 件，超过 32 件规划上限。请在 questions 中询问如何拆分，禁止删减器件');
   if(!p.questions.length){
     if(!p.modules.length)throw new IncompletePlan('modules 为空，请用字符串数组说明各模块的功能与连接');
@@ -38,10 +39,17 @@ export function parsePlan(value:unknown):DesignPlan{
   }
   const refs=new Set<string>();
   for(const part of p.parts){
-    fields(part,'purpose,query,ref');
+    fields(part,'purpose,query,ref',partHint);
     check(text(part.ref,12)&&/^[A-Z]+[1-9]\d*$/.test(part.ref)&&!refs.has(part.ref),'位号需唯一，如 R1');
     check(text(part.query,80)&&text(part.purpose)&&! /可在官方库|搜索词|器件型号或规格|^型号$/.test(part.query),'每件必须有实际型号或封装，不可照抄占位符');
+    if((/^R\d/.test(part.ref)&&/电容|\bcapacitor\b/i.test(part.query))||
+       (/^C\d/.test(part.ref)&&/电阻|\bresistor\b/i.test(part.query)))
+      throw Error(part.ref+' 位号与 query 矛盾。电容用 C，电阻用 R。请核对必要数量、删除无依据的重复项并补齐接口');
     refs.add(part.ref);
+  }
+  if(!p.questions.length){
+    const missing=p.modules.map(m=>m.match(/^\s*((?:IC|[UJCR])\d+)\s*[:：]/)?.[1]).filter(ref=>ref&&!refs.has(ref));
+    check(!missing.length,'parts 缺少 modules 中声明的 '+missing.join('、')+'，请按原规格逐件补齐');
   }
   return p;
 }
@@ -89,7 +97,7 @@ export async function planDesign(goal:string,provider:LlmProvider,onIssue?:OnIss
   if(q||brief.conflicts.length)return {title:'确认设计目标',questions:q?[q]:brief.conflicts,parts:[],modules:[]};
   return askJson(provider,'你是硬件工程师。待答问题仅为上下文，补充回答按编号或行序对应，无法对应时继续提问。按最后补充修正需求，规划独立低压板卡，不能更改已有工程。'+
     '只有四个字段。title 为简短中文名。modules 为字符串数组，每个元素一句话描述功能和连接，不允许对象。questions 为字符串数组，无疑问返回 []。parts 为对象数组，每项仅三个字符串字段 ref 位号、query 实际器件型号或规格封装、purpose 功能。'+
-    '全部器件逐个列出，包含必要电源、地、旁路和接口，保留用户指定的精确型号，不虚构料号或数据手册。'+
+    'parts 中先列芯片（U）和接口（J），再列必要的电容（C）、电阻（R）等。全部实物逐个列出，不把电源和地网络当成器件，不重复凑数。保留用户指定的精确型号，未指定且不确定时写功能和封装，不虚构料号或数据手册。'+
     '电源、负载、接口或板间映射有关键缺项时 questions 用中文提问，parts 可为空。单页最多'+sheetCapacity+'件，超过时不得省略器件。超量、直接市电、高压或要求改原工程时请说明限制并提出缩小范围的问题。',goal,v=>{
       const p=parsePlan(v);
       if(!p.questions.length&&p.parts.length>sheetCapacity)

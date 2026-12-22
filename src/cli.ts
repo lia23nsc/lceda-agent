@@ -64,6 +64,7 @@ function usage(): void {
   wish lceda open <工程>       打开工程并返回 session
   wish lceda api <关键词>      查官方 API 签名
   wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
+  wish agent research "需求" --online [--ref 位号] [--cache 仓外目录]
   wish agent power-review <已验收目录> [规则.json]
   wish agent power-plan <需求.json> [--budget-only | [--from 已验收目录] [--build 新目录]]
   wish agent typec-reference <新目录> (--reference-parts | --auto-parts) --require-fab [--deterministic] [--goal "需求"] [--max-steps 24]
@@ -1129,6 +1130,11 @@ async function main(): Promise<void> {
       break;
     }
     case 'agent': {
+      if(rest[0]==='research'){
+        const {researchCommand}=await import('./agents/research/command.ts');
+        await researchCommand(rest.slice(1));
+        break;
+      }
       if(rest[0]==='power-review'){
         if(rest.length<2||rest.length>3) throw Error('用法: wish agent power-review <已验收目录> [规则.json]');
         const {powerReview}=await import('./agents/power-review.ts');

@@ -40,7 +40,8 @@ export function designBrief(goal:string){
   }
   for(const m of userGoal.matchAll(/(?<![\w.-])[A-Z0-9][A-Z0-9.-]{2,48}[A-Z0-9](?![\w.-])/gi)){
     const code=m[0].toUpperCase(),left=before(m.index);
-    if(!/\d/.test(code)||!/[A-Z]/.test(code)||/^\d+(?:\.\d+)?(?:MV|MA|V|A|NF|UF|MHZ|KHZ)$/.test(code))continue;
+    if(!/\d/.test(code)||!/[A-Z]/.test(code)||/^\d+(?:\.\d+)?(?:MV|MA|V|A|NF|UF|MHZ|KHZ)$/.test(code)||
+      /^(?:(?:T?SOT|SC)-?\d+-\d+|(?:T?SSOP|SOIC|L?QFP|QFN)-?\d+)$/.test(code))continue;
     const lock=/(?:指定|锁定|必须用|必须使用|选用|采用|使用|型号|料号|订货号|物料号)[为是：:\s]*$/.test(left);
     const excludedHere=negative.test(left);
     if(!lock&&!excludedHere&&!amended.test(left)&&!/^C\d{4,}$/.test(code)&&
