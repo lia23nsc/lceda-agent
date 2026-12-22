@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
-import {checkLibraryBatch,type LibrarySession} from '../src/agents/research/library-session.ts'
+import {checkLibraryBatch,withLibrary,type LibrarySession} from '../src/agents/research/library-session.ts'
 import type {OfficialSource} from '../src/agents/research/sources.ts'
 
 const pdf=Buffer.from('%PDF-1.7\nfixture\n%%EOF')
@@ -14,6 +14,30 @@ function source(family:string):OfficialSource{
 }
 const batch=['X100','X101','X102','X103'].map(source)
 const [first,second]=batch
+test('lazy window for all parts, support queries cannot outlive ownership or a failed close',async()=>{
+  const idle=fixture()
+  await withLibrary(async()=>({ok:true,value:null,warnings:[]}),idle.io)
+  assert.deepEqual(idle.log,[])
+  for(const phase of ['support','close','clean']){
+    const {io,state,log}=fixture(),invoke=io.invoke
+    if(phase==='close')state.close=null
+    io.invoke=async(id,code)=>{
+      if(code.includes('const rows=[]')){log.push('support');return {lib:'system',rows:[]}}
+      return invoke(id,code)
+    }
+    const result=await withLibrary(async(batch,support)=>{
+      const [main]=await batch([first])
+      assert(main.ok)
+      if(phase==='support')state.project={uuid:'other'}
+      return support({kind:'header',count:2,pitchMm:2.54})
+    },io)
+    assert(!result.ok)
+    assert.equal(result.issues[0].code,phase==='close'?'CLEANUP_PENDING':phase==='support'?'IDENTITY_MISMATCH':'SOURCE_UNVERIFIED')
+    assert.equal(log.filter(x=>x==='open').length,1)
+    assert.equal(log.includes('support'),phase!=='support')
+    assert.equal(log.includes('close new'),phase!=='support')
+  }
+})
 const codes=(rows:Awaited<ReturnType<typeof checkLibraryBatch>>)=>rows.map(r=>r.ok?r.value.mpn:r.issues[0].code)
 function fixture(){
   const log:string[]=[]

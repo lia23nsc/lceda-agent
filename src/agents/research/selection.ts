@@ -27,7 +27,7 @@ export function logicRequest(brief:DesignBrief):Gate<Request>{
   return {ok:true,value:{logic:functions[0],supplyV:inputMv.value/1000,package:packages[0]},warnings:[]}
 }
 
-function qualifies(r:Reading,req:Request){
+export function qualifies(r:Reading,req:Request){
   return r.logic===req.logic&&r.drive==='push-pull'&&Number.isFinite(r.nf)&&r.nf>0&&
     r.minV>0&&r.minV<=req.supplyV&&req.supplyV<=r.maxV&&Number.isFinite(r.maxV)&&r.minV<r.maxV&&
     [...r.pins].sort().join(',')==='A,B,GND,VCC,Y'
