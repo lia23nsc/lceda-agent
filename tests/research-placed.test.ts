@@ -26,6 +26,20 @@ function fixture(){
   return {verified:{compiled:result.value,library},components,actual,current,doc,eda,read}
 }
 
+test('原理图只接受与系统查库相同的审核厂商别名',async()=>{
+  for(const [expected,actual] of [['STMicroelectronics','ST(意法半导体)'],['Sensirion','Sensirion(盛思锐)']]){
+    const f=fixture()
+    for(const [ref,d] of f.verified.library){
+      d.manufacturer=expected
+      f.verified.compiled.mapping.get(ref)!.identity.manufacturer=expected
+    }
+    for(const p of f.components)p.manufacturer=actual
+    await verifyPlaced(ctx,f.verified,f.read)
+    f.components[0].manufacturer+=' Another'
+    await assert.rejects(verifyPlaced(ctx,f.verified,f.read))
+  }
+})
+
 test('保存和重开分别读取，按位号与实际脚号校验，回执不含账户、私有属性或会话信息',async()=>{
   const f=fixture()
   const saved=await verifyPlaced(ctx,f.verified,f.read)

@@ -68,7 +68,7 @@ async function fixture(t:TestContext){
         events.push(spec.kind==='header'?'J'+spec.count:spec.kind==='bypass'?'C'+spec.nf:'unexpected')
         if(fail==='cap'&&spec.kind==='bypass')return reject('NO_MATCH','/bypass','research','缺少件')
         return good(accessory(spec))
-      })
+      },async()=>{throw Error('unexpected CLI call')})
       return fail==='close'?reject('CLEANUP_PENDING','/session','operator','关闭失败'):result
     }
     const result=await planLogic(designBrief(text),{...table,rows},sources,provider,i=>issues.push(i),{read,library})

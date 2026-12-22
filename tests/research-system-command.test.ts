@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict'
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import test from 'node:test'
+import {researchCommand} from '../src/agents/research/command.ts'
+
+test('系统规划与逻辑目录互斥，资料或条件有误时不得调用模型、查库或创建工程',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'research-system-')),path=join(dir,'spec.json')
+  const env=process.env,exit=process.exitCode
+  t.after(()=>{process.env=env;process.exitCode=exit;rmSync(dir,{recursive:true})})
+  process.env={WISH_PROVIDER:'compatible',WISH_MODEL:'test',WISH_TOOL_MODE:'text',
+    WISH_OPENAI_BASE_URL:'http://127.0.0.1:11434/v1',WISH_OPENAI_KEY:'test'}
+  const reports:string[]=[]
+  t.mock.method(console,'log',(s:string)=>reports.push(s))
+  const goal='外部 3.3 V 供电的温湿度采集板，采用 I2C，保留 SWD 和复位接口'
+  const args=[goal,'--online','--system',path,'--netlist']
+  for(const flags of [['--catalog',path,'--cache',dir],['--ref','U1'],['--table',path],['--verify'],['--system',path]])
+    await assert.rejects(researchCommand([...args,...flags]),/用法/)
+  await assert.rejects(researchCommand(args.slice(0,-1)),/用法/)
+  assert.equal(reports.length,0)
+  for(const file of ['source.pdf','sensor.pdf'])writeFileSync(join(dir,file),'private-content')
+  const input={version:1,conditions:{},documents:{controller:'source.pdf',sensor:'sensor.pdf'}}
+  for(const [raw,code] of [[{...input,version:2},'INPUT_INVALID'],[{...input,mpn:'private-name'},'INPUT_INVALID'],
+    [{...input,documents:{...input.documents,sensor:'../source.pdf'}},'INPUT_INVALID'],[input,'INPUT_INVALID']]){
+    writeFileSync(path,JSON.stringify(raw))
+    await researchCommand(args)
+    const text=reports.pop()!,r=JSON.parse(text)
+    assert.equal(r.issues[0].code,code)
+    assert.deepEqual([r.status,r.projectWritten,r.calls,r.http,r.candidateOrigin],['BLOCKED',false,0,0,'reviewed-system'])
+    assert.doesNotMatch(text,/private-|source\.pdf|sensor\.pdf/)
+  }
+})

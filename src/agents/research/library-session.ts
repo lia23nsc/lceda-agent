@@ -55,10 +55,22 @@ const blank=`const p=await eda.dmt_Project.getCurrentProjectInfo();
 
 type Batch=(sources:OfficialSource[])=>Promise<Gate<LibraryMatch>[]>
 type Lookup=(spec:SupportSpec)=>Promise<Gate<SupportMatch>>
+type Read=(code:string)=>Promise<unknown>
 const sizeOf=(a:OfficialSource[])=>Array.isArray(a)&&a.length>=1&&a.length<=4?a.length:0
 
+/** Queries use the guarded read callback. Never retry a conflict or an unconfirmed write. */
+export async function readPartOnceMore<T>(lookup:()=>Promise<Gate<T>>):Promise<Gate<T>>{
+  const result=await lookup()
+  if(result.ok||result.issues[0]?.code!=='SOURCE_UNVERIFIED')return result
+  const retry=await lookup()
+  const first={...result.issues[0],code:'LIBRARY_READ_RETRIED',message:'首次只读查询未取得完整回执，已核对窗口并重试一次'}
+  if(retry.ok)retry.warnings.push({...first,level:'warn'})
+  else retry.issues.push(first)
+  return retry
+}
+
 /** Open on the first validated query, after model work. Discard the entire result if cleanup is uncertain. */
-export async function withLibrary<T>(work:(batch:Batch,lookup:Lookup)=>Promise<Gate<T>>,io?:LibrarySession):Promise<Gate<T>>{
+export async function withLibrary<T>(work:(batch:Batch,lookup:Lookup,invokeRead:Read)=>Promise<Gate<T>>,io?:LibrarySession):Promise<Gate<T>>{
   const block=(code:string,message:string)=>reject(code,'/library/session','operator',message)
   const changed=()=>block('IDENTITY_MISMATCH','无法确认新空白窗口身份，已停止操作')
   let id='',owned=false,ended=false
@@ -92,21 +104,17 @@ export async function withLibrary<T>(work:(batch:Batch,lookup:Lookup)=>Promise<G
     if(!id&&!ended)await start()
     const results:Gate<LibraryMatch>[]=[]
     for(const source of copy){
-      let result=await matchLibrary(source,read)
+      const result=await readPartOnceMore(()=>matchLibrary(source,read))
       if(!owned)throw lost
-      if(!result.ok&&result.issues[0]?.code==='SOURCE_UNVERIFIED'){
-        const retry=await matchLibrary(source,read)
-        const first={...result.issues[0],code:'LIBRARY_READ_RETRIED',message:'首次只读查询未取得完整回执，已核对窗口并重试一次'}
-        if(retry.ok)retry.warnings.push({...first,level:'warn'})
-        else retry.issues.push(first)
-        result=retry
-      }
       results.push(result)
     }
     return results
   }
   let result:Gate<T>
-  try{result=await work(batch,spec=>findSupport(spec,read))}
+  try{result=await work(batch,spec=>findSupport(spec,read),async code=>{
+    if(!id&&!ended)await start()
+    return read(code)
+  })}
   catch(e){result=e===lost?changed():block('SOURCE_UNVERIFIED','无法建立已登录的空白查询会话')}
   ended=true
   if(!id)return result

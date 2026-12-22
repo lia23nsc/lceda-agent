@@ -3,7 +3,7 @@ import {invoke} from '../../lceda/cli.ts'
 import {pageGuard,type LcedaContext} from '../../lceda/workflow.ts'
 import type {PinMap} from '../open-design.ts'
 import {bindActual,type compileProposal} from './compile.ts'
-import type {LibraryMatch} from './library-match.ts'
+import {sameManufacturer,type LibraryMatch} from './library-match.ts'
 
 export interface VerifiedDesign {
   compiled:Extract<ReturnType<typeof compileProposal>,{ok:true}>['value']
@@ -115,7 +115,7 @@ export async function verifyPlaced(ctx:Target,input:VerifiedDesign,read?:(code:s
     const parts=verified.compiled.plan.parts.map(({ref})=>{
       const p=rows.find(r=>r.ref===ref),d=verified.library.get(ref)!
       if(!p?.id||p.lcsc!==d.lcsc||p.mpn!==d.mpn||placed&&!placed.has(ref)||!verifyInstance(p.id,p.frozen,d,placed?.get(ref))||
-        p.manufacturer!==d.manufacturer&&!(d.manufacturer==='TI'&&/^(?:TI|Texas Instruments|德州仪器)(?:\(德州仪器\))?$/i.test(p.manufacturer)))throw Error()
+        !sameManufacturer(d.manufacturer,p.manufacturer))throw Error()
       const pins=p.pins.map(({number,name})=>({number,name})).sort((a,b)=>a.number.localeCompare(b.number,'en',{numeric:true}))
       return {ref,manufacturer:p.manufacturer,mpn:p.mpn,lcsc:p.lcsc,frozen:frozenIds(d),pins,
         ...(placed?{componentId:p.id,instance:p.frozen}:{})}

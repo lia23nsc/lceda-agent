@@ -4,6 +4,7 @@ import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} 
 import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path'
 import {exact,reject,type Gate} from './fact.ts'
 import {collectSources,validQuery,type SourceOptions,type SourceQuery} from './sources.ts'
+import type {SystemConditions} from './system-plan.ts'
 
 type Imported={queries:SourceQuery[],fetchedAt:string}
 const repo=resolve(import.meta.dirname,'../../..')
@@ -32,6 +33,20 @@ function readSibling(root:string,file:unknown,max:number){
 
 export function readExternalJson(path:string):unknown{
   return JSON.parse(readSibling(outside(dirname(path)),basename(path),65536).toString().replace(/^\uFEFF/,''))
+}
+
+/** Read only sibling PDFs. planSystem validates the conditions and both reviewed digests before model or EDA use. */
+export function readSystemInput(path:string):Gate<{conditions:SystemConditions,documents:{controller:Buffer,sensor:Buffer}}>{
+  try{
+    const root=outside(dirname(path)),raw=readExternalJson(path)
+    assert(exact(raw,'version,conditions,documents')&&raw.version===1&&exact(raw.documents,'controller,sensor'))
+    const pdf=(name:unknown)=>{
+      assert(typeof name==='string'&&/\.pdf$/i.test(name))
+      return readSibling(root,name,25*1024*1024)
+    }
+    const {controller,sensor}=raw.documents
+    return {ok:true,value:{conditions:raw.conditions as SystemConditions,documents:{controller:pdf(controller),sensor:pdf(sensor)}},warnings:[]}
+  }catch{return reject('INPUT_INVALID','/system','user','请核对仓外系统条件 JSON、版本和同目录的两份已授权 PDF')}
 }
 
 /** Replay an operator-supplied TI bundle. SHA checks consistency, not the publisher's identity. */

@@ -4,7 +4,7 @@ import type {JsonIssue} from '../open-design.ts'
 import {drawDirectory,drawVerified,type Readback} from './draw.ts'
 import {rankExperience,rememberExperience} from './experience.ts'
 import type {VerifiedDesign} from './placed.ts'
-import {importSources,readExternalJson} from './import-sources.ts'
+import {importSources,readExternalJson,readSystemInput} from './import-sources.ts'
 import {withLibrary} from './library-session.ts'
 import {validateTable,type TruthTable} from './logic-graph.ts'
 import {planLogic} from './logic-plan.ts'
@@ -14,6 +14,7 @@ import {readEvidence} from './readings.ts'
 import {logicRequest,selectPart,staticRequest,type Selection} from './selection.ts'
 import {reject,type Gate} from './fact.ts'
 import type {SupportMatch,SupportSpec} from './support-library.ts'
+import {planSystem} from './system-plan.ts'
 
 type Verified={choice:Selection,design?:Extract<ReturnType<typeof compileLogic>,{ok:true}>['value']}
 async function verifyParts(plan:ResearchPlan,read:Parameters<typeof selectPart>[1],netlist:boolean):Promise<Gate<Verified>>{
@@ -40,8 +41,9 @@ async function verifyParts(plan:ResearchPlan,read:Parameters<typeof selectPart>[
 }
 
 export async function researchCommand([goal,...args]:string[]){
-  const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]，需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口。仅 --draw 创建独立工程并重开核查。')
+  const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]，或 --online --system 仓外系统条件 --netlist。需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口。仅 --draw 创建独立工程并重开核查。')
   const seen=new Set<string>()
+  let systemPath:string|undefined
   let ref:string|undefined,cacheDir:string|undefined,index:string|undefined,output:string|undefined,tablePath:string|undefined
   while(args.length){
     const flag=args.shift()!
@@ -55,6 +57,7 @@ export async function researchCommand([goal,...args]:string[]){
     else if(flag==='--catalog')index=value
     else if(flag==='--draw')output=value
     else if(flag==='--table')tablePath=value
+    else if(flag==='--system')systemPath=value
     else throw usage()
   }
   const name=process.env.WISH_PROVIDER?.trim().toLowerCase()
@@ -63,14 +66,15 @@ export async function researchCommand([goal,...args]:string[]){
   if(output&&(seen.has('--verify')||seen.has('--netlist')))throw usage()
   const netlist=!!output||seen.has('--netlist'),blind=seen.has('--blind')
   if(tablePath&&(!netlist||!index||ref||seen.has('--verify')))throw usage()
+  if(systemPath&&(!netlist||output||ref||tablePath||cacheDir||seen.has('--verify')))throw usage()
   const start=Date.now(),issues:JsonIssue[]=[],verify=seen.has('--verify')||netlist
-  const limits=verify?{calls:20,http:20,tokens:60000}:{calls:4,http:4,tokens:12000}
+  const limits=verify&&!systemPath?{calls:20,http:20,tokens:60000}:{calls:4,http:4,tokens:12000}
   let session:ReturnType<typeof modelSession>
   try{session=modelSession(process.env,limits)}
   catch{throw Error('无法使用指定的模型配置')}
   const report=(status:string,detail:object)=>{
     console.log(JSON.stringify({workflow:'research/v1',status,limits,projectWritten:false,blind,
-      candidateOrigin:index?'catalog':'model',...session.report(),
+      candidateOrigin:systemPath?'reviewed-system':index?'catalog':'model',...session.report(),
       ms:Date.now()-start,corrections:issues,...detail},null,2))
     if(status==='BLOCKED')process.exitCode=1
   }
@@ -89,6 +93,16 @@ export async function researchCommand([goal,...args]:string[]){
       schematic:{parts:saved.parts.length,pins:saved.parts.reduce((n,p)=>n+p.pins.length,0),nets:saved.nets.length,
         unused:design.compiled.wiring.unused.length,erc:saved.erc,reopenedErc:reopened.erc,windowsClosed:true}})
   }
+  const onIssue=(i:JsonIssue)=>issues.push(i)
+  if(systemPath){
+    const input=readSystemInput(systemPath)
+    if(!input.ok)return report('BLOCKED',{issues:input.issues})
+    const plan=await planSystem({goal,...input.value},session.provider,onIssue)
+    if(!plan.ok)return report('BLOCKED',{issues:plan.issues})
+    const {design,decision,request,modules,power,evidence,allocation}=plan.value
+    return finish(design,{electrical:'EXTERNAL_RAIL_ACQUISITION',decision,request,modules,power:power.budget,
+      evidence,assignments:allocation.assignments,warnings:plan.warnings})
+  }
   const brief=designBrief(goal)
   let table:TruthTable|undefined
   if(tablePath){
@@ -104,7 +118,6 @@ export async function researchCommand([goal,...args]:string[]){
     const ports=netlist&&headerRequest(brief,table)
     if(ports&&!ports.ok)return report('BLOCKED',{issues:ports.issues})
   }
-  const onIssue=(i:JsonIssue)=>issues.push(i)
   const imported=index&&cacheDir?await importSources(index,cacheDir):undefined
   if(imported&&!imported.ok)return report('BLOCKED',{issues:imported.issues})
   if(table){
