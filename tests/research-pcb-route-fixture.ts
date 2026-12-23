@@ -33,7 +33,7 @@ export async function routeBoard(){
       return created(v,vias,'via')
     }},
     pcb_PrimitivePour:{getAll:()=>state.fault==='pour'?[{}]:[]},
-    pcb_Drc:{check:(...args:boolean[])=>{
+    pcb_Drc:{getAllDifferentialPairs:()=>[],check:(...args:boolean[])=>{
       assert.deepEqual(args,[true,false,false]);events.push('drc')
       if(state.fault==='drc-throw')throw Error('private')
       if(state.fault==='drc-number')return 1

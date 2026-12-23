@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import {reject,type Gate} from './fact.ts'
+import {checkSingleEnded,pairFailure,readSingleEnded} from './pcb-differential.ts'
 import {pcbInventory,verifyPlacedBoard,type Observed,type PlacedBoard} from './pcb-place-run.ts'
 import {planRoutes,verifyRoutes,type RoutePlan,type RouteRules,type Trace,type Via} from './pcb-route.ts'
 import {routeCoordinate} from './pcb-route-check.ts'
+import type {PourPolicy} from './pcb-pour.ts'
 import {pcbScope,pcbSource,type PcbTarget} from './pcb-transfer.ts'
 
 type Copper={lines:(Trace & {id:string})[],vias:(Via & {id:string,type:0,blind:null|''})[]}
@@ -74,24 +76,27 @@ function inspect(placed:PlacedBoard,rules:RouteRules,expected:RoutePlan,copper:C
 }
 
 /** Only route a verified, empty placement. The owner supplies exclusive records and a non-retrying SDK invoke. */
-export async function routePcb(original:PcbTarget,previous:PlacedBoard,options:RouteRules,{read,record}:IO):Promise<Gate<RoutedBoard>>{
+export async function routePcb(original:PcbTarget,previous:PlacedBoard,options:RouteRules,{read,record}:IO,policy?:PourPolicy):Promise<Gate<RoutedBoard>>{
   let stage='/pcb/routes'
   try{
-    const {target,placed,rules}=structuredClone({target:original,placed:previous,rules:options})
+    const {target,placed,rules,ground}=structuredClone({target:original,placed:previous,rules:options,ground:policy})
+    const signals=checkSingleEnded(target.input.design.compiled)
+    if(!signals.ok)return signals
     const source=await pcbSource(target,read)
     if(!source.ok)return source
-    const code=pcbScope(target)+measure
-    const before=await read(code+'return measure();') as Measurement
+    const code=pcbScope(target,true)+measure
+    const before=await readSingleEnded(read,code+'return measure();') as Measurement
     assert.deepEqual(verifyPlacedBoard(target,placed.request,source.value,before.board),placed)
     assert.deepEqual(before.copper,{lines:[],vias:[]})
-    const plan=planRoutes({placement:placed.placement,board:placed.request.board,rules})
+    const returnRouting=ground?'thermal':undefined
+    const plan=planRoutes({placement:placed.placement,board:placed.request.board,rules},ground,returnRouting)
     if(!plan.ok)return plan
     const {lines,vias}=plan.value
     assert(lines.length)
-    await record('intent-pcb-route',structuredClone({placed,rules,lines,vias}))
+    await record('intent-pcb-route',structuredClone({placed,rules,lines,vias,...(ground?{ground,returnRouting}:{})}))
     stage='/pcb/routes/write'
     assert.deepEqual(await pcbSource(target,read),source)
-    const made=await read(`${code}${unchanged(before)}
+    const made=await readSingleEnded(read,`${code}${unchanged(before)}
       const seen=new Set(${JSON.stringify(ownedIds(placed))}),lineIds=[],viaIds=[];
       const add=(ids,item)=>{
         const id=field(item,'PrimitiveId');
@@ -110,7 +115,7 @@ export async function routePcb(original:PcbTarget,previous:PlacedBoard,options:R
     stage='/pcb/routes/save'
     await record('intent-pcb-route-save',structuredClone({pcbUuid:target.pcbUuid,lineIds:result.lines.map(l=>l.id),viaIds:made.viaIds}))
     assert.deepEqual(await pcbSource(target,read),source)
-    const saved=await read(`${code}${checks}
+    const saved=await readSingleEnded(read,`${code}${checks}
       if(drc!==true||ratlines!==0)return {ok:false,drc:drc===true,ratlines};
       ${unchanged(made.data)}
       const ok=await eda.pcb_Document.save();await check();return {ok:ok===true,drc,ratlines};`)
@@ -120,17 +125,19 @@ export async function routePcb(original:PcbTarget,previous:PlacedBoard,options:R
     const verified=await readRoutedPcb(target,{...result,drc:saved.drc,ratlines:saved.ratlines},read)
     if(verified.ok)await record('pcb-route-verified',structuredClone(verified.value))
     return verified
-  }catch{return reject('PCB_ROUTE_UNVERIFIED',stage,'operator','未核实板层、走线、过孔、官方 DRC、飞线或保存结果，禁止重放')}
+  }catch(e){return pairFailure(e)??reject('PCB_ROUTE_UNVERIFIED',stage,'operator','未核实板层、走线、过孔、官方 DRC、飞线或保存结果，禁止重放')}
 }
 
 /** Read only, including when called from an independently reopened session. */
 export async function readRoutedPcb(original:PcbTarget,previous:RoutedBoard,read:Read):Promise<Gate<RoutedBoard>>{
   try{
     const {target,saved}=structuredClone({target:original,saved:previous})
+    const signals=checkSingleEnded(target.input.design.compiled)
+    if(!signals.ok)return signals
     const source=await pcbSource(target,read)
     if(!source.ok)return source
     const {placed,rules,route}=saved
-    const actual=await read(`${pcbScope(target)}${measure}
+    const actual=await readSingleEnded(read,`${pcbScope(target,true)}${measure}
       const data=await measure();${checks}
       if(JSON.stringify(data)!==JSON.stringify(await measure()))return null;
       return {...data,drc,ratlines};`) as Measurement & {drc:unknown,ratlines:unknown}
@@ -140,5 +147,5 @@ export async function readRoutedPcb(original:PcbTarget,previous:RoutedBoard,read
     const result:RoutedBoard={...inspect(placed,rules,route,actual.copper,saved.lines.map(l=>l.id),saved.vias.map(v=>v.id)),drc,ratlines}
     assert.deepEqual(result,saved)
     return {ok:true,value:result,warnings:[]}
-  }catch{return reject('PCB_ROUTE_UNVERIFIED','/pcb/routes/read','operator','回读布局、铜线、过孔、官方 DRC 或零飞线不符')}
+  }catch(e){return pairFailure(e)??reject('PCB_ROUTE_UNVERIFIED','/pcb/routes/read','operator','回读布局、铜线、过孔、官方 DRC 或零飞线不符')}
 }

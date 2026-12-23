@@ -11,7 +11,7 @@ function fixture(acquisition=false,ep=false):PlacementInput{
   function add(ref:string,kind:'header'|'controller'|'gate'|'sensor'|'bypass'|'resistor',purpose:string,
     rows:[string,string,number,number][],nf=100){
     const pins=rows.map(([name],i)=>({number:String(i+1),name})),n=pins.length
-    const identity={manufacturer:'Demo',mpn:'TEST'+ref,package:'test'}
+    const identity={manufacturer:'Demo',mpn:'TEST'+ref,package:kind==='bypass'?'C0603':kind==='resistor'?'R0603':'test'}
     const component={...identity,pads:n,pins,libraryUuid:'library',lcsc:'C'+(candidates.length+1),
       footprintUuid:'f'+ref,symbolUuid:'s'+ref,deviceUuid:'d'+ref}
     const source={source:'library',description:kind,ratedMv:5000} as const
@@ -234,5 +234,86 @@ test('偏心传感器靠近板角时，电容须在供电和地脚共同的直�
     const axis=pad.rotation%180?'y':'x',centre=u.pads.reduce((sum,p)=>sum+p[axis]/4,0)
     const target=cap.pads.find(a=>a.net===pad.net)!
     assert((pad[axis]-centre)*(target[axis]-pad[axis])>0)
+  }
+})
+
+function compact(w=500,h=740){
+  const i=fixture(true)
+  Object.assign(i.board,{minX:0,minY:0,maxX:w,maxY:h,minThermalMm:1,maxBypassMm:5})
+  for(const p of i.snapshot.parts.filter(a=>['C1','R5'].includes(a.ref)))p.bbox={minX:-70,maxX:70,minY:-42,maxY:42}
+  i.sides='prefer-top'
+  return i
+}
+
+test('未授权翻面时保持全顶，宽板顶层优先不改变原布局，未知策略阻断',()=>{
+  const i=fixture(true),top=planPlacement(i)
+  assert(top.ok&&top.value.snapshot.parts.every(p=>p.layer===1))
+  assert.deepEqual(planPlacement({...i,sides:'prefer-top'}),top)
+  assert.deepEqual(planPlacement({...i,sides:'top'}),top)
+  assert(!planPlacement({...i,sides:'bottom' as 'top'}).ok)
+  assert(!planPlacement({...compact(),sides:undefined}).ok)
+})
+
+test('紧凑板只翻最少数量的辅助件，避开同面器件、贯通排针和传感器全层禁区',()=>{
+  for(const [w,h,count] of [[520,760,1],[500,740,2]]){
+    const i=compact(w,h),original=structuredClone(i)
+    assert(!planPlacement({...i,sides:'top'}).ok)
+    const r=planPlacement(i);assert(r.ok,JSON.stringify(r.ok?null:r.issues));assert.deepEqual(i,original)
+    const {snapshot,moves}=r.value,back=snapshot.parts.filter(p=>p.layer===2)
+    assert.equal(back.length,count)
+    assert.deepEqual(moves.filter(m=>m.layer===2).map(m=>m.ref),back.map(p=>p.ref))
+    for(const p of back){
+      assert(['C1','R5'].includes(p.ref)&&p.pads.every(a=>a.layer===2))
+      const a=p.bbox
+      for(const other of snapshot.parts.filter(o=>o!==p&&(o.layer===2||o.ref==='U8'||o.pads.some(z=>z.plated)))){
+        const b=other.bbox
+        assert(Math.max(a.minX-b.maxX,b.minX-a.maxX,a.minY-b.maxY,b.minY-a.maxY)>=i.board.gapMil,other.ref)
+      }
+    }
+    assert(verifyPlacement(i,snapshot).ok)
+    i.snapshot.parts.reverse().forEach(p=>p.pads.reverse())
+    assert.deepEqual(planPlacement(i),r)
+  }
+})
+
+test('底层镜像同时变换偏心原点和焊盘，回读拒绝错面、错向、跨脚互换',()=>{
+  const i=compact(520,760),source=i.snapshot.parts.find(a=>a.ref==='C1')!
+  source.bbox={minX:-42,maxX:42,minY:-70,maxY:70}
+  for(const a of [source,...source.pads])Object.assign(a,{rotation:90,x:-a.y,y:a.x})
+  const r=planPlacement(i);assert(r.ok)
+  const {snapshot}=r.value,p=snapshot.parts.find(a=>a.ref==='C1')!
+  assert.equal(p.layer,2)
+  const cos=Math.round(Math.cos(p.rotation*Math.PI/180)),sin=Math.round(Math.sin(p.rotation*Math.PI/180))
+  for(const [n,a] of p.pads.entries()){
+    const x=a.x-p.x,y=a.y-p.y
+    assert.equal(a.rotation,p.rotation)
+    assert.deepEqual([a.number,a.net,cos*x+sin*y,cos*y-sin*x],[String(n+1),n?'GND':'RESET',n?13:-27,-9])
+  }
+  for(const mutate of [(a:PcbPart)=>a.layer=1,(a:PcbPart)=>a.pads[0].layer=1,
+    (a:PcbPart)=>a.pads[1].rotation+=180,(a:PcbPart)=>a.pads[1].y+=1,
+    (a:PcbPart)=>{const [u,v]=a.pads;[u.x,v.x]=[v.x,u.x];[u.y,v.y]=[v.y,u.y]}]){
+    const s=structuredClone(snapshot);mutate(s.parts.find(a=>a.ref===p.ref)!)
+    assert(!verifyPlacement(i,s).ok,String(mutate))
+  }
+})
+
+test('底面贴片和顶面排针恰好满足净距时，回读容差不能抵消通孔避让不足',()=>{
+  const i=compact(600,640),r=planPlacement(i);assert(r.ok)
+  const {snapshot}=r.value,[c,h]=['C1','P8'].map(ref=>snapshot.parts.find(a=>a.ref===ref)!)
+  assert.equal(c.layer,2);assert(h.pads.every(a=>a.layer===12))
+  assert.equal(c.bbox.minY-h.bbox.maxY,i.board.gapMil)
+  assert(verifyPlacement(i,snapshot).ok)
+  c.bbox.minY-=0.02
+  assert(!verifyPlacement(i,snapshot).ok)
+})
+
+test('不得将通孔、极性或没有库证据的辅助件及超大贴片作为底面候选',()=>{
+  for(const change of [(p:PcbPart)=>Object.assign(p.pads[0],{layer:12,plated:true,hole:6}),
+    (p:PcbPart)=>p.bbox.maxX=150,(_p:PcbPart,d:SystemMatch)=>Object.assign(d,{rating:{kind:'bypass'}}),
+    (_p:PcbPart,d:SystemMatch)=>'rating' in d&&Object.assign(d.rating,{dielectric:'electrolytic'}),
+    (_p:PcbPart,d:SystemMatch)=>'rating' in d&&Object.assign(d.rating,{description:'有极性钽电容'})]){
+    const i=compact(500,740)
+    change(i.snapshot.parts.find(p=>p.ref==='C1')!,i.design.library.get('C1')! as SystemMatch)
+    assert(!planPlacement(i).ok,String(change))
   }
 })

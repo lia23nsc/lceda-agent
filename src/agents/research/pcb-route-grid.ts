@@ -4,6 +4,7 @@ import {freeTrace,freeVia,landExit,type Area,type Copper,type Site,type Trace,ty
 
 type Layer=Trace['layer']
 type Node={i:number,cost:number}
+export type Reservation={pads:Site[],lines:Trace[],signal:boolean}
 const moves=[[1,0],[0,1],[-1,0],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]
 const faces:Layer[]=[1,2]
 
@@ -39,16 +40,18 @@ function axis(min:number,n:number,step:number,a:number,b:number){
 }
 
 /** Multi-source A* over physical faces. Only through holes are eligible for a transition. */
-export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean):Copper|undefined{
+export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean,reserve?:Reservation):Copper|undefined{
   const {cols,rows,b,r,pads}=area,net=from.netName,width=area.width(net),step=r.stepMil
   const via=(x:number,y:number):Via=>({x,y,net,diameter:r.viaDiameterMil,hole:r.viaHoleMil})
   const segments=(pts:Pt[],layer:Layer)=>pathToSegs(pts,net).map(l=>({...l,width,layer}))
   const legal=(p:Site,layer:Layer)=>p.layerId===layer||p.layerId===12
+  const direct=reserve?{...area,pads:[...pads,...reserve.pads]}:area
+  const avoid=reserve?{...c,lines:[...c.lines,...reserve.lines]}:c
   const dx=to.x-from.x,dy=to.y-from.y
   for(const layer of faces)if(legal(from,layer)&&legal(to,layer)){
     if(!dx||!dy){
       const lines=segments([from,to],layer)
-      if(lines.every(l=>freeTrace(area,c,l)))return {lines,vias:[]}
+      if(lines.every(l=>freeTrace(direct,avoid,l)))return {lines,vias:[]}
     }
     for(const horizontal of [true,false]){
       const d=Math.max(0,Math.min(Math.abs(dx)-(horizontal?from.w:to.w)/2-width/2,
@@ -57,12 +60,13 @@ export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean):Copp
       const turns=horizontal?[{x:x-u,y},{x,y:y+v}]:[{x,y:y-v},{x:x+u,y}]
       const points=[from,...(d>0?turns:[{x,y}]),to]
       const lines=segments(points,layer)
-      if(lines.every(l=>freeTrace(area,c,l)))return {lines,vias:[]}
+      if(lines.every(l=>freeTrace(direct,avoid,l)))return {lines,vias:[]}
     }
   }
   const xs=axis(b.minX,cols,step,from.x,to.x),ys=axis(b.minY,rows,step,from.y,to.y)
   const w=xs.length,h=ys.length,n=w*h,size=n*faces.length
   const blocked=new Uint8Array(size),noVia=new Uint8Array(n),axial=new Uint8Array(size)
+  const risk=reserve?new Uint8Array(size):undefined
   const dist=new Float64Array(size).fill(Infinity),previous=new Int32Array(size).fill(-1),seen=new Uint8Array(size)
   const range=(a:number[],v:number,d:number)=>[a.findIndex(x=>x>=v-d),a.findLastIndex(x=>x<=v+d)]
   function paint(x:number,y:number,rx:number,ry:number,fn:(i:number,x:number,y:number)=>void){
@@ -80,8 +84,12 @@ export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean):Copp
       if(!landExit(body,net,width,x,y))blocked[i]=1
     }
   })
-  for(const p of pads)paint(p.x,p.y,p.w/2+margin,p.h/2+margin,(i,x,y)=>{
+  for(const [index,p] of direct.pads.entries())paint(p.x,p.y,p.w/2+margin,p.h/2+margin,(i,x,y)=>{
     const u=Math.abs(p.x-x)-p.w/2,v=Math.abs(p.y-y)-p.h/2
+    if(index>=pads.length&&risk){
+      if(Math.max(u,v)<space)for(const l of faces)if(p.all||p.layerId===l)risk[i+(l-1)*n]=1
+      return
+    }
     if(Math.max(u,v)<hole)noVia[i]=1
     for(const l of faces)if(p.all||p.layerId===l){
       const k=i+(l-1)*n
@@ -92,10 +100,16 @@ export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean):Copp
       }
     }
   })
-  for(const t of c.lines)if(t.net!==net){
+  for(const [index,t] of avoid.lines.entries())if(t.net!==net){
     const {x1,y1,x2,y2}=t,rx=Math.abs(x1-x2)/2,ry=Math.abs(y1-y2)/2,d=margin+t.width/2
     paint((x1+x2)/2,(y1+y2)/2,rx+d,ry+d,(i,x,y)=>{
       const gap=pointSegmentDistance(x,y,x1,y1,x2,y2)-t.width/2
+      if(index>=c.lines.length&&reserve&&risk){
+        const k=i+(t.layer-1)*n
+        const end=!reserve.signal&&Math.min(Math.hypot(x-x1,y-y1),Math.hypot(x-x2,y-y2))<space+t.width/2
+        if(gap<space)risk[k]=Math.max(risk[k],end?2:1)
+        return
+      }
       if(gap<hole)noVia[i]=1
       if(gap<space)blocked[i+(t.layer-1)*n]=1
     })
@@ -109,6 +123,12 @@ export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean):Copp
   const layer=(i:number)=>faces[Math.floor(i/n)],point=(i:number)=>({x:xs[i%w],y:ys[Math.floor((i%n)/w)]})
   const q=queue()
   function offer(i:number,parent:number,d:number){
+    // Keep true obstacles hard. A projection conflict is a search cost only. The measured
+    // reference copper must still pass the independent return-path gate after pouring.
+    if(parent>=0&&risk?.[i]){
+      d+=step*(reserve!.signal?8:32*risk[i])
+      if(previous[parent]!==-1&&i-parent!==parent-previous[parent])d+=step*8
+    }
     if(seen[i]||blocked[i]||d>=dist[i])return
     const {x,y}=point(i)
     if(!area.inside(x,y,width/2))return
@@ -150,6 +170,6 @@ export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean):Copp
       const turn=previous[i]!==-1&&i-previous[i]!==k-i?step*2:0
       offer(k,i,dist[i]+Math.hypot(dx,dy)+turn)
     }
-    if(!local&&!noVia[i%n]&&area.inside(p.x,p.y,r.viaDiameterMil/2))offer(i<n?i+n:i-n,i,dist[i]+r.viaDiameterMil*4)
+    if(!local&&!noVia[i%n]&&area.inside(p.x,p.y,r.viaDiameterMil/2))offer(i<n?i+n:i-n,i,dist[i]+r.viaDiameterMil*(reserve?.signal?20:4))
   }
 }

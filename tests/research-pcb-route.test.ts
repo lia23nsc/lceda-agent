@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {planRoutes,verifyRoutes,type RouteInput,type RoutePlan,type Trace} from '../src/agents/research/pcb-route.ts'
 import {freeTrace,freeVia,routeArea,routeCoordinate,splitBranches} from '../src/agents/research/pcb-route-check.ts'
+import {planStitches} from '../src/agents/research/pcb-stitch.ts'
 import type {PcbPart} from '../src/agents/research/pcb-transfer.ts'
+import {lineLineDistance,padLineDistance} from '../src/kernel/checker/geometry.ts'
 
 function fixture():RouteInput{
   const part=(ref:string,x:number,y:number,nets:string[]):PcbPart=>({ref,id:ref,x,y,rotation:0,layer:1,footprintUuid:'f'+ref,
@@ -18,6 +20,69 @@ function fixture():RouteInput{
     board:{minX:0,minY:0,maxX:450,maxY:340,marginMil:20,gapMil:8,maxBypassMm:4,minThermalMm:10},
     rules:{signalMil:7,powerMil:10,groundMil:12,clearanceMil:6,edgeMil:12,stepMil:5,viaHoleMil:12,viaDiameterMil:24}}
 }
+
+test('启用铺铜时信号投影避开对面焊盘，省略策略保留双层原路径',()=>{
+  const i=fixture(),{parts}=i.placement.snapshot,p=parts[3],a=p.pads[0]
+  i.placement.keepouts=[]
+  Object.assign(p,{layer:2,y:250.2,bbox:{minX:146,maxX:174,minY:236.2,maxY:264.2}})
+  Object.assign(a,{layer:2,y:p.y})
+  const pad=routeArea(i).sites.get('U9.1')!
+  const hasConflict=(p:RoutePlan)=>p.lines.some(l=>l.net==='SIG'&&l.layer===1&&
+    padLineDistance(pad,{...l,layerId:2,netName:'SIG'})<i.rules.clearanceMil)
+  const old=planRoutes(i);assert(old.ok&&hasConflict(old.value))
+  const r=planRoutes(i,{minNeckMil:5,maxReturnMil:80})
+  assert(r.ok&&!hasConflict(r.value));assert(verifyRoutes(i,r.value).ok)
+  assert.equal(r.value.exits.unknown+r.value.exits.diagonal.length,0)
+  assert.deepEqual(planRoutes(i),old)
+})
+
+test('热焊模式避让接地通孔的隔热槽，保留常规路径、直出、去耦及补孔条件',()=>{
+  const i=fixture(),p=i.placement.snapshot.parts[3],policy={minNeckMil:6,maxReturnMil:80,maxDetourMil:80}
+  i.placement.keepouts=[]
+  Object.assign(p,{y:230,bbox:{minX:146,maxX:174,minY:216,maxY:244}})
+  Object.assign(p.pads[0],{y:p.y,net:'RET',layer:12,hole:8,plated:true})
+  const blocked=planRoutes(i,policy);assert(blocked.ok&&!planStitches(i,blocked.value,policy).ok)
+  assert.deepEqual(planRoutes(i,policy,'thermal'),blocked)
+  i.placement.snapshot.parts[2].pads[1].hole=8
+  const before=structuredClone(i),pad=routeArea(i).sites.get('U9.1')!
+  const risk=(r:RoutePlan)=>r.lines.some(l=>l.net==='SIG'&&padLineDistance(pad,{...l,netName:l.net,layerId:3-l.layer})<10)
+  const base=planRoutes(i,policy);assert(base.ok&&risk(base.value))
+  const next=planRoutes(i,policy,'thermal');assert(next.ok&&!risk(next.value))
+  assert(verifyRoutes(i,next.value).ok&&planStitches(i,next.value,policy).ok)
+  assert.deepEqual(next.value.loops,base.value.loops);assert.deepEqual(next.value.vias,base.value.vias)
+  assert.deepEqual(planRoutes(i,policy),base);assert.deepEqual(i,before)
+  i.repair={nets:['SUP'],prior:base.value}
+  const frozen=planRoutes(i,policy,'thermal');assert(frozen.ok)
+  assert.deepEqual(frozen.value.lines.filter(l=>l.net!=='SUP'),base.value.lines.filter(l=>l.net!=='SUP'))
+})
+
+test('定向重布信号需保护已布对面电源线的铺铜余量，保留原线和孔',()=>{
+  const i=fixture(),old=planRoutes(i);assert(old.ok)
+  const lines=old.value.lines.filter(l=>l.net==='RET'||l.net==='SUP'&&l.x1>250&&l.x2>250&&l.y1>=150&&l.y2>=150)
+  const path=[[60,65],[110,65],[110,250],[185,250],[185,105],[256.17,105],[256.17,150.2]]
+  for(const [k,[x2,y2]] of path.slice(1).entries()){
+    const [x1,y1]=path[k]
+    lines.push({net:'SUP',width:10,layer:k===5?1:2,x1,y1,x2,y2})
+  }
+  const prior={lines,vias:[{x:256.17,y:105,net:'SUP',diameter:24,hole:12}]}
+  i.repair={nets:['SIG'],prior}
+  const expected=structuredClone(prior),r=planRoutes(i,{minNeckMil:6,maxReturnMil:80});assert(r.ok)
+  assert.deepEqual(r.value.lines.filter(t=>t.net!=='SIG'),expected.lines)
+  assert.deepEqual(r.value.vias.filter(t=>t.net!=='SIG'),expected.vias)
+  const geom=(l:Trace)=>({...l,netName:l.net,layerId:l.layer})
+  for(const l of r.value.lines.filter(t=>t.net==='SIG'))for(const t of lines)if(t.net==='SUP'&&l.layer!==t.layer)
+    assert(lineLineDistance(geom(l),geom(t))>=10)
+  assert(verifyRoutes(i,r.value).ok)
+})
+
+test('整面投影被隔断时仍能给出合法铜线候选，双面物理阻挡仍然拒绝',()=>{
+  const i=fixture(),p=i.placement.snapshot.parts[3],policy={minNeckMil:6,maxReturnMil:80}
+  i.placement.keepouts=[]
+  Object.assign(p,{layer:2,y:170,bbox:{minX:141,minY:20,maxX:179,maxY:320}})
+  Object.assign(p.pads[0],{layer:2,y:170,w:36,h:298})
+  const r=planRoutes(i,policy);assert(r.ok&&verifyRoutes(i,r.value).ok)
+  i.placement.keepouts=['U9.1'];assert(!planRoutes(i,policy).ok)
+})
 
 test('非法工艺、层证据、无网禁铜和去耦归属在寻路前阻断',()=>{
   for(const edit of [(i:RouteInput)=>i.rules.signalMil=NaN,(i:RouteInput)=>i.rules.viaHoleMil=25,
@@ -47,6 +112,25 @@ test('走线按网类选宽，非网格脚正交直出，去耦两路独立计�
   assert(loops[0].powerMm>Math.hypot(345.08-256.17,14.4)*0.0254)
   assert.equal(exits.unknown+exits.diagonal.length,0);assert(exits.checked>=8)
   assert(verifyRoutes(i,{lines:[...lines].reverse(),vias:r.value.vias}).ok)
+})
+
+test('底面贴片与顶面异网焊盘投影重叠时，分别正交引出，错层或漏孔不能连通',()=>{
+  const i=fixture(),{parts}=i.placement.snapshot,{x,y}=parts[0].pads[0],p=structuredClone(parts[1])
+  Object.assign(p,{id:'R3',ref:'R3',footprintUuid:'fR3',x,y:y+25,layer:2,rotation:270,
+    bbox:{minX:x-14,maxX:x+14,minY:y-14,maxY:y+64}})
+  p.pads.forEach((a,k)=>Object.assign(a,{id:p.ref+'p'+k,x,y:y+50*k,net:k?'SUP':'SIG',rotation:270,layer:2}))
+  parts.push(p)
+  const r=planRoutes(i);assert(r.ok,JSON.stringify(r.ok?null:r.issues))
+  const {lines,vias,exits}=r.value
+  assert(verifyRoutes(i,r.value).ok);assert.equal(exits.unknown+exits.diagonal.length,0)
+  for(const a of p.pads){
+    const t=lines.find(l=>l.net===a.net&&l.layer===2&&(l.x1===a.x&&l.y1===a.y||l.x2===a.x&&l.y2===a.y))
+    assert(t&&(t.x1===t.x2||t.y1===t.y2))
+    assert(!verifyRoutes(i,{lines:lines.map(l=>l===t?{...l,layer:1}:l),vias}).ok)
+    const via=vias.find(v=>v.net===a.net);assert(via)
+    assert(!verifyRoutes(i,{lines,vias:vias.filter(v=>v!==via)}).ok)
+  }
+  p.pads[0].layer=1;assert(!verifyRoutes(i,r.value).ok)
 })
 
 test('并联去耦共享引出线，不在主控焊盘叠写同网铜线，铜长按主控脚算至每只电容',()=>{

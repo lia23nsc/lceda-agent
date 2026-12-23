@@ -122,14 +122,24 @@ export async function researchCommand([goal,...args]:string[]){
       schematic:{...saved.summary,links:saved.plan.links.length,reopenedErc:reopened.summary.erc,windowsClosed:true}}
     if(!mechanical?.ok)return report('SCHEMATIC_VERIFIED',verified)
     const {binding,receipt,plan:pages,input:sheets}=reopened
-    const pcb=await buildPcb({input:sheets,plan:pages,binding,pcbUuid:binding.pcbUuid!,uniqueIds:receipt.uniqueIds},mechanical.value,join(output,'pcb'))
+    const pcb=await buildPcb({input:sheets,plan:pages,binding,pcbUuid:binding.pcbUuid!,uniqueIds:receipt.uniqueIds},
+      mechanical.value,join(output,'pcb'),undefined,power.budget)
     if(!pcb.ok)return report('BLOCKED',{...verified,issues:pcb.issues})
     const {snapshot,ports,thermal,capacitors}='placement' in pcb.value?pcb.value.placement:pcb.value.placed.placement
+    const bottomRefs=snapshot.parts.filter(p=>p.layer===2).map(p=>p.ref)
     const summary={parts:snapshot.parts.length,pads:snapshot.parts.flatMap(p=>p.pads).length,
+      top:snapshot.parts.length-bottomRefs.length,bottom:bottomRefs.length,bottomRefs,
       ports,thermal,capacitors:capacitors.length,layers:snapshot.layers.layerCount,windowsClosed:true}
     if('route' in pcb.value){
       const {lines,vias,drc,ratlines,route:{loops,exits}}=pcb.value
-      return report('PCB_ROUTING_VERIFIED',{...verified,pcb:{...summary,lines:lines.length,vias:vias.length,drc,ratlines,loops,exits}})
+      const routed={...summary,lines:lines.length,vias:vias.length,drc,ratlines,loops,exits}
+      if('fabrication' in pcb.value){
+        const {fabrication,ground,current,physical}=pcb.value
+        const files=fabrication.files.map(({kind,sha256,bytes})=>({kind,sha256,bytes}))
+        return report('PCB_FABRICATION_FILES_VERIFIED',{...verified,pcb:{...routed,current,physical,vias:fabrication.vias,
+          stitches:fabrication.stitches,drills:fabrication.drills,ground:ground.report,files}})
+      }
+      return report('PCB_ROUTING_VERIFIED',{...verified,pcb:routed})
     }
     return report('PCB_PLACEMENT_VERIFIED',{...verified,pcb:summary})
   }

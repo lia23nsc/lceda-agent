@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {lineLineDistance,mil2mm,padDistance,padLineDistance,pointSegmentDistance,type GeomPad} from '../../kernel/checker/geometry.ts'
 import {inspectExits} from '../../kernel/layout/pad-exits.ts'
 import {auditPcbPart} from './pcb-transfer.ts'
+import {requiresPairRouting} from './pcb-differential.ts'
 import {sensorBody,type Placement,type PlacementInput} from './pcb-placement.ts'
 import {reject,type Gate} from './fact.ts'
 
@@ -52,6 +53,7 @@ export function routeArea({placement,board:b,rules:r,repair}:RouteInput){
     }
   }
   assert(keepouts.every(pin=>sites.get(pin)?.netName==='')&&[...nets.values()].every(ps=>ps.length>=2))
+  assert(!requiresPairRouting(nets.keys()),'Differential routing required')
   const power=new Set<string>(),ground=new Set<string>()
   for(const c of capacitors){
     const {powerPins:a,returnPins:z,supply,ground:g}=c

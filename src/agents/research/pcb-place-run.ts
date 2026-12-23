@@ -3,7 +3,7 @@ import {reject,type Gate} from './fact.ts'
 import {planPlacement,verifyPlacement,type Placement,type PlacementInput} from './pcb-placement.ts'
 import {inspectPcb,pcbObservation,pcbScope,pcbSource,type PcbObservation,type PcbTarget} from './pcb-transfer.ts'
 
-export type PlaceRequest=Pick<PlacementInput,'snapshot'|'board'|'ports'>
+export type PlaceRequest=Pick<PlacementInput,'snapshot'|'board'|'ports'|'sides'>
 type Outline={id:string,source:(number|string)[],width:number,net:string,layer:number}
 type Attribute={id:string,parent:string,key:string,layer:number,ref:string|null}
 export type Observed={raw:PcbObservation,attributes:Attribute[],outlines:Outline[]}
@@ -37,6 +37,35 @@ const inventory=pcbInventory()
 function unchanged(state:Observed){return `
   if(JSON.stringify(await inventory())!==${JSON.stringify(JSON.stringify(state))})throw Error('changed');
   await check();`}
+
+type Move=Placement['moves'][number]
+export function moveComponents(previous:Move[],moves:Move[]){return `
+  const old=${JSON.stringify(previous)};
+  const samePose=(c,m)=>c.layer===m.layer&&Math.abs(c.x-m.x)<=0.04&&Math.abs(c.y-m.y)<=0.04&&(c.rotation-m.rotation)%360===0;
+  for(const {id,ref,x,y,rotation,layer=1} of ${JSON.stringify(moves)}){
+    const get=async()=>{
+      const c=await eda.pcb_PrimitiveComponent.get(id);
+      if(field(c,'PrimitiveId')!==id||field(c,'Designator')!==ref||field(c,'PrimitiveLock')!==false)throw Error('identity');
+      return pose(c);
+    };
+    const before=await get(),m={x,y,rotation,layer};
+    if(!samePose(before,old.find(c=>c.id===id)))throw Error('stale');
+    await check();
+    if(before.layer===layer&&before.x===x&&before.y===y&&(before.rotation-rotation)%360===0)continue;
+    const change=before.layer===layer?{x,y,rotation}:m;
+    if(!await eda.pcb_PrimitiveComponent.modify(id,change))throw Error('move');
+    await check();if(!samePose(await get(),m))throw Error('pose');
+  }`}
+
+// A fresh import starts on top. Only the three observed component silkscreen attributes follow a flip.
+export function placedAttributes(before:Attribute[],moves:Move[]){
+  const flipped=new Set(moves.filter(m=>m.layer===2).map(m=>m.id))
+  return before.map(a=>{
+    if(!flipped.has(a.parent))return a
+    assert(a.layer===3&&['Designator','Device','Footprint'].includes(a.key))
+    return {...a,layer:4}
+  })
+}
 
 function inspect(data:Observed,target:PcbTarget,source:{ids:Map<string,string>,nets:Map<string,string>}){
   const {snapshot,changes}=inspectPcb(target,data.raw,source.ids,source.nets)
@@ -72,7 +101,7 @@ export async function placePcb(original:PcbTarget,options:PlaceRequest,{read,rec
     const before=await read(probe) as Observed
     assert.deepEqual(inspect(before,target,source.value),request.snapshot)
     assert.equal(before.outlines.length,resume?1:0)
-    const {moves}=plan.value,sourcePath=path(request.board)
+    const {moves}=plan.value,sourcePath=path(request.board),attributes=placedAttributes(before.attributes,moves)
     if(resume){
       // Older SDK receipts contain null for an unconnected outline. Never infer an absent outline or repeat its creation.
       const [line]=resume.data.outlines
@@ -96,26 +125,12 @@ export async function placePcb(original:PcbTarget,options:PlaceRequest,{read,rec
     stage='/pcb/move'
     await checkSource()
     const moved=await read(`${code}${unchanged(outline.data)}
-      const old=${JSON.stringify(before.raw.components)};
-      const samePose=(c,m)=>Math.abs(c.x-m.x)<=0.04&&Math.abs(c.y-m.y)<=0.04&&(c.rotation-m.rotation)%360===0;
-      for(const {id,ref,x,y,rotation} of ${JSON.stringify(moves)}){
-        const get=async()=>{
-          const c=await eda.pcb_PrimitiveComponent.get(id);
-          if(field(c,'PrimitiveId')!==id||field(c,'Designator')!==ref||field(c,'PrimitiveLock')!==false)throw Error('identity');
-          return pose(c);
-        };
-        const before=await get(),m={x,y,rotation};
-        if(!samePose(before,old.find(c=>c.id===id)))throw Error('stale');
-        await check();
-        if(before.x===x&&before.y===y&&(before.rotation-rotation)%360===0)continue;
-        if(!await eda.pcb_PrimitiveComponent.modify(id,m))throw Error('move');
-        await check();if(!samePose(await get(),m))throw Error('pose');
-      }
+      ${moveComponents(before.raw.components,moves)}
       return inventory();`) as Observed
     await record('pcb-moved',structuredClone(moved))
     const actual=verify(target,request,source.value,moved)
     assert.deepEqual(actual.outline,expected)
-    assert.deepEqual(moved.attributes,before.attributes)
+    assert.deepEqual(moved.attributes,attributes)
     stage='/pcb/save'
     await record('intent-pcb-save',{projectId:request.snapshot.projectId,pcbUuid:target.pcbUuid,outlineId:outline.id})
     await checkSource()

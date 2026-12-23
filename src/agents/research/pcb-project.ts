@@ -3,17 +3,26 @@ import {mkdirSync} from 'node:fs'
 import {drawDirectory} from './draw.ts'
 import {exact,reject,type Gate} from './fact.ts'
 import {cliSession,type LibrarySession} from './library-session.ts'
+import {currentReceipt} from './pcb-current-source.ts'
+import {checkSingleEnded} from './pcb-differential.ts'
+import {exportFabrication,verifyFabrication,type Fabrication} from './pcb-fabrication.ts'
 import {placePcb,readPlacedPcb,type PlaceRequest,type PlacedBoard} from './pcb-place-run.ts'
+import {pourGround} from './pcb-pour-run.ts'
+import type {GroundedBoard,PourPolicy} from './pcb-pour.ts'
 import {readRoutedPcb,routePcb,type RoutedBoard} from './pcb-route-run.ts'
 import type {RouteRules} from './pcb-route.ts'
 import {transferPcb,type PcbTarget} from './pcb-transfer.ts'
+import type {PowerBudget} from './power-tree.ts'
 import {projectWindow,receipts} from './project-window.ts'
 
-type BoardOptions=Required<Omit<PlaceRequest,'snapshot'>> & {rules?:RouteRules}
-type BoardResult=PlacedBoard|RoutedBoard
+type BoardOptions=Required<Pick<PlaceRequest,'board'|'ports'>> & Pick<PlaceRequest,'sides'> & {rules?:RouteRules,ground?:PourPolicy}
+type CurrentSummary=ReturnType<typeof currentReceipt>['summary']
+type BoardResult=PlacedBoard|RoutedBoard|GroundedBoard|(GroundedBoard & {fabrication:Fabrication,current:CurrentSummary,physical:'UNVERIFIED'})
 export function boardRequest(raw:unknown):Gate<BoardOptions>{
   const bad=()=>reject('INPUT_INVALID','/pcb/input','user','请核对仓外板框、边距、器件净距、去耦与隔热限制及排针方向')
-  if(!(exact(raw,'version,board,ports')&&raw.version===1||exact(raw,'version,board,ports,rules')&&raw.version===2)||!Array.isArray(raw.ports)||
+  const keys='version,board,ports'+(raw&&Object.hasOwn(raw,'sides')?',sides':'')
+  if(!(exact(raw,keys)&&raw.version===1||exact(raw,keys+',rules')&&raw.version===2||
+    exact(raw,keys+',rules,ground')&&raw.version===3)||!Array.isArray(raw.ports)||
     !exact(raw.board,'minX,minY,maxX,maxY,marginMil,gapMil,maxBypassMm,minThermalMm'))return bad()
   const b=raw.board as BoardOptions['board'],ports=raw.ports
   if(!Object.values(b).every(Number.isFinite)||Math.min(b.maxX-b.minX,b.maxY-b.minY)<=2*b.marginMil||
@@ -22,7 +31,11 @@ export function boardRequest(raw:unknown):Gate<BoardOptions>{
     typeof p.ref!=='string'||!/^J[1-9]\d*$/.test(p.ref)||typeof p.edge!=='string'||!['top','bottom','left','right'].includes(p.edge))||
     new Set(ports.map(p=>p.ref)).size!==ports.length)return bad()
   const value:BoardOptions={board:b,ports}
-  if(raw.version===2){
+  if(Object.hasOwn(raw,'sides')){
+    if(raw.sides!=='top'&&raw.sides!=='prefer-top')return reject('INPUT_INVALID','/pcb/sides','user','请选择仅顶层 top 或顶层优先 prefer-top')
+    value.sides=raw.sides
+  }
+  if(raw.version!==1){
     const r=raw.rules as RouteRules
     if(!exact(r,'signalMil,powerMil,groundMil,clearanceMil,edgeMil,viaHoleMil,viaDiameterMil,stepMil')||
       !Object.values(r).every(n=>Number.isFinite(n)&&n>0)||r.viaHoleMil>=r.viaDiameterMil||
@@ -30,19 +43,35 @@ export function boardRequest(raw:unknown):Gate<BoardOptions>{
       Math.ceil((b.maxX-b.minX)/r.stepMil)*Math.ceil((b.maxY-b.minY)/r.stepMil)>1_000_000)
       return reject('INPUT_INVALID','/pcb/input','user','请核对双层布线的网类线宽、间距、板边、通孔尺寸和寻路网格（mil）')
     value.rules=r
+    if(raw.version===3){
+      const g=raw.ground as PourPolicy
+      if(!(exact(raw.ground,'minNeckMil,maxReturnMil')||exact(raw.ground,'minNeckMil,maxReturnMil,maxDetourMil')&&
+        typeof g.maxDetourMil==='number'&&Number.isFinite(g.maxDetourMil)&&g.maxDetourMil>=0&&g.maxDetourMil<=g.maxReturnMil)||
+        ![g.minNeckMil,g.maxReturnMil].every(n=>Number.isFinite(n)&&n>1e-7)||
+        g.minNeckMil>Math.min(r.groundMil,(r.viaDiameterMil-r.viaHoleMil)/2))
+        return reject('INPUT_INVALID','/pcb/input','user','请核对地铜最小铜颈、回流限距、绕行预算和过孔单边环宽（mil）')
+      value.ground=g
+    }
   }
   return {ok:true,value:structuredClone(value),warnings:[]}
 }
 
 /** Enter only from the same run's independently reopened schematic. No user-supplied project ID. */
-export async function buildPcb(original:PcbTarget,options:BoardOptions,path:string,offline?:LibrarySession):Promise<Gate<BoardResult>>{
+export async function buildPcb(original:PcbTarget,options:BoardOptions,path:string,offline?:LibrarySession,budget?:PowerBudget):Promise<Gate<BoardResult>>{
   let stage='/pcb/input',cleanup=false,dir=''
   try{
-    const checked=boardRequest({...options,version:options.rules?2:1}),out=drawDirectory(path)
+    const checked=boardRequest({...options,version:options.ground?3:options.rules?2:1}),out=drawDirectory(path)
     assert(checked.ok&&out.ok)
-    const {rules,...mechanical}=checked.value,target=structuredClone(original),{binding,pcbUuid,uniqueIds}=target,{projectId}=binding
+    // Bind the default only when creating a new board. Historical receipts without sides remain top-only.
+    checked.value.sides??='prefer-top'
+    const {rules,ground,...mechanical}=checked.value,target=structuredClone(original),{binding,pcbUuid,uniqueIds}=target,{projectId}=binding
+    const power=ground?structuredClone(budget):undefined
     assert(projectId.trim()&&pcbUuid.trim()&&binding.pcbUuid===pcbUuid&&Object.keys(uniqueIds).length===target.input.design.library.size)
     assert(mechanical.ports.every(p=>target.input.design.library.has(p.ref)))
+    if(rules){
+      const signals=checkSingleEnded(target.input.design.compiled)
+      if(!signals.ok)return signals
+    }
     mkdirSync(out.value,{mode:0o700});dir=out.value
     const record=receipts(dir),seen=new Set<string>(),io=offline??cliSession()
     const {compiled,library}=target.input.design
@@ -61,13 +90,26 @@ export async function buildPcb(original:PcbTarget,options:BoardOptions,path:stri
           const d=await eda.dmt_SelectControl.getCurrentDocumentInfo();
           return !d||(${JSON.stringify(allowed)}.includes(d.uuid)&&(!d.parentProjectUuid||d.parentProjectUuid===${JSON.stringify(projectId)}));`)
         record('open-'+label,{sessionId,projectId,pcbUuid})
-        if(saved&&'route' in saved)return readRoutedPcb(target,saved,read)
         let result:Gate<BoardResult>
-        if(saved){
+        if(saved&&'ground' in saved){
+          // Export verifies the reopened board before and after reading the three manufacturing files.
+          let current:CurrentSummary|undefined
+          const fab=await exportFabrication(target,saved,dir,{read,record,onReopened:board=>{
+            const receipt=currentReceipt(board,power)
+            record('pcb-current',{pcbUuid,...receipt})
+            current=receipt.summary
+          }})
+          if(!fab.ok)return fab
+          assert(current)
+          return {ok:true,value:{...saved,fabrication:fab.value,current,physical:'UNVERIFIED'},warnings:fab.warnings}
+        }else if(saved&&'route' in saved){
+          if(!ground)return readRoutedPcb(target,saved,read)
+          result=await pourGround(target,saved,ground,{read,record})
+        }else if(saved){
           const placed=await readPlacedPcb(target,saved,read)
           if(!placed.ok||!rules)return placed
           record('pcb-placement-reopened',placed.value)
-          result=await routePcb(target,placed.value,rules,{read,record})
+          result=await routePcb(target,placed.value,rules,{read,record},ground)
         }else{
           const transferred=await transferPcb(target,{read,record})
           if(!transferred.ok)return transferred
@@ -79,9 +121,17 @@ export async function buildPcb(original:PcbTarget,options:BoardOptions,path:stri
     }
     const saved=await run('saved')
     const placed=saved.ok?await run('reopened',saved.value):saved
-    const result=placed.ok&&'route' in placed.value?await run('route-reopened',placed.value):placed
+    const routed=placed.ok&&'route' in placed.value?await run('route-reopened',placed.value):placed
+    const result=routed.ok&&'ground' in routed.value?await run('pour-reopened',routed.value):routed
     if(!result.ok){record('pcb-stopped',{issues:result.issues,cleanup});return result}
-    record('pcb-pass',result.value)
+    if(ground){
+      stage='/pcb/fab/disk'
+      assert('fabrication' in result.value)
+      const {fabrication,current,physical,...board}=result.value
+      const disk=await verifyFabrication(target,board,dir,fabrication)
+      if(!disk.ok){record('pcb-stopped',{issues:disk.issues,cleanup});return disk}
+      record('pcb-files-verified',{fabrication,current,physical})
+    }else record('pcb-pass',result.value)
     return result
   }catch{
     if(dir)try{receipts(dir)('pcb-stopped',{stage,cleanup})}catch{}

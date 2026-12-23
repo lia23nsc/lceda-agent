@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {existsSync,mkdtempSync,realpathSync,rmSync} from 'node:fs'
+import {existsSync,mkdtempSync,readFileSync,realpathSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
@@ -30,11 +30,50 @@ test('只有完整的第二版规则才授权布线，拒绝含糊或不可执�
   assert(parsed.ok&&parsed.value.rules?.signalMil===7)
 })
 
+test('第三版仅接受显式回流条件，禁止由旧版本或附加字段开启制造导出',async()=>{
+  const {request:{board,ports},rules}=await routeBoard()
+  const ground={minNeckMil:6,maxReturnMil:80},raw={version:3,board,ports,rules,ground}
+  for(const invalid of [{...raw,version:2},{...raw,version:1},{...raw,rules:null},{...raw,ground:null},
+    {...raw,ground:{minNeckMil:6}},{...raw,export:true},{...raw,budget:{}},{...raw,review:{}},{...raw,physical:'VERIFIED'},
+    ...[{minNeckMil:0},{minNeckMil:6.1},{maxReturnMil:NaN},
+      {maxReturnMil:0},{maxReturnMil:'80'},{status:'passed'}].map(g=>({...raw,ground:{...ground,...g}}))])
+    assert(!boardRequest(invalid).ok)
+  const parsed=boardRequest(raw)
+  assert.deepEqual(parsed,{ok:true,warnings:[],value:{board,ports,rules,ground}})
+  ground.maxReturnMil=200
+  assert(parsed.ok&&parsed.value.ground?.maxReturnMil===80)
+})
+
+test('三版机械输入都只接受顶层和顶层优先，旧输入不补写策略',async()=>{
+  const {request:{board,ports},rules}=await routeBoard(),ground={minNeckMil:6,maxReturnMil:80}
+  for(const [i,fields] of [{},{rules},{rules,ground}].entries()){
+    const raw={version:i+1,board,ports,...fields}
+    assert.deepEqual(boardRequest(raw),{ok:true,warnings:[],value:{board,ports,...fields}})
+    for(const sides of ['top','prefer-top']){
+      assert.deepEqual(boardRequest({...raw,sides}),{ok:true,warnings:[],value:{board,ports,...fields,sides}})
+      assert(!boardRequest({...raw,sides,layer:2}).ok)
+    }
+    for(const sides of ['bottom',null,2,true,undefined,['top']])assert(!boardRequest({...raw,sides}).ok)
+  }
+})
+
+test('回流仅允许显式非负绕行预算且不超过回流限距',async()=>{
+  const {request:{board,ports},rules}=await routeBoard(),ground={minNeckMil:6,maxReturnMil:80}
+  const raw={version:3,board,ports,rules,ground}
+  for(const maxDetourMil of [0,0.5,80]){
+    const g={...ground,maxDetourMil}
+    assert.deepEqual(boardRequest({...raw,ground:g}),{ok:true,warnings:[],value:{board,ports,rules,ground:g}})
+    assert(!boardRequest({...raw,ground:{...g,skipReturn:true}}).ok)
+  }
+  for(const maxDetourMil of [-1,80.01,NaN,Infinity,'20',null,undefined])
+    assert(!boardRequest({...raw,ground:{...ground,maxDetourMil}}).ok)
+})
+
 test('独立 PCB 会话只导入一次，保存后关闭并在另一会话只读重开，关闭失败不得继续',async t=>{
   const root=mkdtempSync(join(realpathSync(tmpdir()),'pcb-test-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  for(const fault of ['duplicate','mismatch','import','cleanup','reopened','ok','route','lost-route','drc','moved-before-route']){
-    const routing=['route','lost-route','drc','moved-before-route'].includes(fault)
+  for(const fault of ['duplicate','mismatch','import','cleanup','reopened','ok','route','lost-route','drc','moved-before-route','no-pour']){
+    const routing=['route','lost-route','drc','moved-before-route','no-pour'].includes(fault)
     const {target,components,pads,attrs,request:{board,ports},eda,state,read,events,rules,traces}=await routeBoard()
     const all=components.splice(0),metal=pads.splice(0),labels=attrs.splice(0),closed:string[]=[],dir=join(root,fault)
     let round=0,active=''
@@ -56,16 +95,28 @@ test('独立 PCB 会话只导入一次，保存后关闭并在另一会话只读
       close:async(id:string)=>{assert.equal(active,id);closed.push(id);if(fault!=='cleanup')active='';return {sessionId:id,status:'closed'}},
       invoke:async(id:string,code:string)=>{assert.equal(id,active);return read(code)}}
     const bound={...target,binding:{...target.binding,pcbUuid:fault==='mismatch'?'other':'pcb'}}
-    const result=await buildPcb(bound,{board,ports,...(routing?{rules}:{})},dir,io)
+    const ground=fault==='no-pour'?{ground:{minNeckMil:6,maxReturnMil:80}}:{}
+    const result=await buildPcb(bound,{board,ports,...(routing?{rules}:{}),...ground,...(fault==='route'?{sides:'top'}:{})},dir,io)
+    if(result.ok)assert.equal(('placed' in result.value?result.value.placed:result.value).request.sides,fault==='route'?'top':'prefer-top')
+    if(fault==='no-pour'){
+      assert(!result.ok&&result.issues[0].code==='PCB_POUR_UNVERIFIED')
+      assert(!existsSync(join(dir,'intent-pcb-fabrication.json')))
+    }
     assert.equal(result.ok,fault==='ok'||fault==='route',fault+JSON.stringify(result.ok?'':result.issues))
     if(result.ok&&fault==='route')assert('route' in result.value&&result.value.drc===true&&result.value.ratlines===0)
     if(routing){
       assert.equal(events.includes('line'),fault!=='moved-before-route')
       assert.equal(existsSync(join(dir,'pcb-route-verified.json')),round===3)
+      if(round===3){
+        const intent=JSON.parse(readFileSync(join(dir,'intent-pcb-route.json'),'utf8'))
+        if(fault==='no-pour')assert.equal(intent.returnRouting,'thermal')
+        else assert(!Object.hasOwn(intent,'returnRouting'))
+      }
     }
     assert.equal(existsSync(join(dir,'pcb-pass.json')),result.ok)
+    assert(!existsSync(join(dir,'pcb-current.json'))&&!existsSync(join(dir,'pcb-files-verified.json')))
     assert.equal(events.filter(e=>e==='import').length,['duplicate','mismatch'].includes(fault)?0:1,fault+JSON.stringify(result.ok?'':result.issues))
-    const savedRoute=['route','lost-route'].includes(fault)
+    const savedRoute=['route','lost-route','no-pour'].includes(fault)
     assert.equal(events.filter(e=>e==='save').length,['duplicate','mismatch','import'].includes(fault)?0:savedRoute?2:1)
     assert.deepEqual(closed,['duplicate','mismatch'].includes(fault)?[]:['import','cleanup'].includes(fault)?['pcb1']:
       savedRoute?['pcb1','pcb2','pcb3']:['pcb1','pcb2'])

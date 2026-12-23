@@ -6,6 +6,7 @@ import {pageGuard} from '../../lceda/workflow.ts'
 import {reject,type Gate} from './fact.ts'
 import {sameManufacturer} from './library-match.ts'
 import {frozenIds} from './placed.ts'
+import {singleEndedGuard} from './pcb-differential.ts'
 import {readVerifiedSheets,sheetScope,type SheetBinding} from './sheet-readback.ts'
 import type {SheetInput,SheetPlan} from './sheets.ts'
 
@@ -43,7 +44,7 @@ export function auditPcbPart(part:PcbPart){
   assert.equal(auditPads(projected).verdict,'ok')
 }
 
-function scope({binding,pcbUuid}:PcbTarget){return `${sheetScope(binding)}
+function scope({binding,pcbUuid}:PcbTarget,singleEnded=false){return `${sheetScope(binding)}
   const pcb=${JSON.stringify(pcbUuid)},board=async()=>{
     await authorized();
     const all=await eda.dmt_Board.getAllBoardsInfo();
@@ -60,6 +61,7 @@ function scope({binding,pcbUuid}:PcbTarget){return `${sheetScope(binding)}
     await board();await guard();
     const evidence=await layers();
     if(evidence?.layerCount!==2)throw Error('layers');
+    ${singleEnded?singleEndedGuard:''}
     await guard();return evidence;
   };
   const layerEvidence=await check();

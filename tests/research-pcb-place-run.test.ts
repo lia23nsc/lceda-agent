@@ -1,7 +1,40 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {pcbFixture as fixture} from './research-pcb-fixture.ts'
-import {placePcb,type Observed} from '../src/agents/research/pcb-place-run.ts'
+import {moveComponents,placedAttributes,placePcb,type Observed} from '../src/agents/research/pcb-place-run.ts'
+
+test('仅翻面也要发出移动，逐件识别写前换面和静默失败，不改第二件',async()=>{
+  for(const fault of ['stale','silent','wrong','ok']){
+    const f=await fixture(),{components,eda}=f
+    const moves=components.slice(0,2).map(({primitiveId:id,designator:ref,x,y,rotation})=>({id,ref,x,y,rotation,layer:2 as const}))
+    const before=moves.map(m=>({...m,layer:1 as const})),writes:string[]=[]
+    eda.pcb_PrimitiveComponent.modify=(id,m)=>{
+      writes.push(id)
+      const c=components.find(p=>p.primitiveId===id)!
+      if(fault!=='silent')Object.assign(c,m)
+      if(fault==='wrong')c.layer=1
+      return c
+    }
+    if(fault==='stale')components[0].layer=2
+    const run=()=>f.read(`const field=(o,k)=>o[k[0].toLowerCase()+k.slice(1)],pose=c=>c,check=async()=>{};${moveComponents(before,moves)}`)
+    if(fault==='ok'){
+      await run();assert(components.slice(0,2).every(c=>c.layer===2));assert.equal(writes.length,2)
+    }else{
+      await assert.rejects(run);assert.equal(writes.length,fault==='stale'?0:1)
+    }
+  }
+})
+
+test('只有翻面器件自身的已核实丝印属性按层 3 到 4 转换，保留标识、归属和内容',()=>{
+  const attrs=['Designator','Device','Footprint'].map((key,i)=>({id:String(i),parent:'e1',key,layer:3,ref:i?null:'R1'}))
+  const fixed={...attrs[0],id:'3',parent:'e2',ref:'R2'},before=[...attrs,fixed]
+  const moves=[{id:'e1',ref:'R1',x:1,y:1,rotation:0,layer:2 as const}]
+  const expected=[...attrs.map(a=>({...a,layer:4})),fixed]
+  assert.deepEqual(placedAttributes(before,moves),expected)
+  assert.deepEqual(placedAttributes(before,[]),before)
+  assert.throws(()=>placedAttributes([{...attrs[0],layer:5}],moves))
+  assert.throws(()=>placedAttributes([{...attrs[0],key:'unverified'}],moves))
+})
 
 test('无网络板框的 null 只在板框上归一化，实际网络与缺失值均阻止移动',async()=>{
   for(const net of [null,'GND',undefined]){

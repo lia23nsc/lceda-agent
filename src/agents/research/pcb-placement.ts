@@ -14,8 +14,9 @@ type Edge='left'|'right'|'top'|'bottom'
 /** Vertical single-row headers. Increasing pad numbers run down or to the right unless reversed. */
 type Port={ref:string,edge:Edge,reverse?:boolean}
 export type PlacementInput={design:VerifiedDesign,snapshot:PcbSnapshot,modules?:{id:string,refs:string[]}[],
-  board:Box & {marginMil:number,gapMil:number,maxBypassMm:number,minThermalMm:number},ports?:Port[]}
-export type Placement={snapshot:PcbSnapshot,moves:Pick<PcbPart,'ref'|'id'|'x'|'y'|'rotation'>[],ports:Port[],keepouts:string[],
+  board:Box & {marginMil:number,gapMil:number,maxBypassMm:number,minThermalMm:number},ports?:Port[],sides?:'top'|'prefer-top'}
+type Move=Pick<PcbPart,'ref'|'id'|'x'|'y'|'rotation'> & {layer?:1|2}
+export type Placement={snapshot:PcbSnapshot,moves:Move[],ports:Port[],keepouts:string[],
   thermal:{sensor:string,source:string,distanceMm:number}[],capacitors:BoardRules['capacitors'],checks:ReturnType<typeof auditBoard>}
 const edges:Edge[]=['left','right','top','bottom']
 const width=(b:Box)=>b.maxX-b.minX,height=(b:Box)=>b.maxY-b.minY
@@ -55,6 +56,35 @@ function pose(p:PcbPart,q:number,x:number,y:number):PcbPart{
     return {x:x+[u,-v,-u,v][q],y:y+[v,u,-v,-u][q],rotation:wrap(z.rotation+q*90)}
   }
   return {...p,...move(p),bbox:{minX:x-w,minY:y-h,maxX:x+w,maxY:y+h},pads:p.pads.map(z=>({...z,...move(z)}))}
+}
+
+// EasyEDA Pro import convention in KiCad: mirror local Y before applying the board rotation.
+function bottomPose(p:PcbPart):PcbPart{
+  const mirror=(a:Point & {rotation:number})=>({layer:2 as const,y:p.bbox.minY+p.bbox.maxY-a.y,rotation:wrap(-a.rotation)})
+  return {...p,...mirror(p),pads:p.pads.map(a=>({...a,...mirror(a)}))}
+}
+
+// Only reviewed chip resistors and signal MLCCs. Power bypass pairs stay on their IC's side.
+function reversible(p:PcbPart,d:SystemMatch){
+  if(!('rating' in d)||p.pads.length!==2||p.pads.some(a=>a.layer!==1||!a.net)||p.pads[0].net===p.pads[1].net||
+    d.pins.some(a=>a.name!==a.number)||Math.max(width(p.bbox),height(p.bbox))*mm>4||Math.min(width(p.bbox),height(p.bbox))*mm>2.5)return false
+  const r=d.rating
+  if(r.source!=='library'||!r.description?.trim()||/有极性|电解|钽电容|polarized|electrolytic|tantalum/i.test(r.description))return false
+  return r.kind==='resistor'?/^R(?:0402|0603|0805|1206)$/.test(d.package)&&positive(r.ohm)&&positive(r.ratedMw):
+    r.kind==='bypass'&&/^C(?:0402|0603|0805|1206)$/.test(d.package)&&positive(r.nf)&&positive(r.ratedMv)&&['X5R','X7R','C0G','NP0'].includes(r.dielectric)
+}
+
+// Reserve the whole insertion area of through-hole parts and the full body of all-layer keepouts.
+function sideRules(sensors:Set<string>,keepouts:string[]){
+  const both=(p:PcbPart)=>sensors.has(p.ref)||p.pads.some(a=>a.layer===12||keepouts.includes(p.ref+'.'+a.number))
+  const blocks=(p:PcbPart,q:PcbPart)=>p.layer===q.layer||both(p)||both(q)
+  const guard=(p:PcbPart)=>{
+    if(!sensors.has(p.ref))return p
+    const {x,y,w,h}=sensorBody(p),b=p.bbox
+    return {...p,bbox:{minX:Math.min(x-w/2,b.minX),maxX:Math.max(x+w/2,b.maxX),
+      minY:Math.min(y-h/2,b.minY),maxY:Math.max(y+h/2,b.maxY)}}
+  }
+  return {blocks,guard}
 }
 
 // Pad coordinates are independently rounded to 0.1 mil before and after a move.
@@ -125,6 +155,7 @@ export function planPlacement(input:PlacementInput):Gate<Placement>{
   try{
     const {board:b,modules,ports:locks=[]}=input,{compiled,library}=lockDesign(input.design)
     const snapshot=ordered(input.snapshot),{parts,layers}=snapshot
+    if(input.sides!==undefined&&input.sides!=='top'&&input.sides!=='prefer-top')return bad('请明确仅顶层或顶层优先')
     if(![b.minX,b.maxX,b.minY,b.maxY].every(Number.isFinite)||
       ![width(b),height(b),b.marginMil,b.gapMil,b.maxBypassMm,b.minThermalMm].every(positive))return bad('请核对矩形板框、板边和器件净距、去耦上限及隔热距离')
     const ids=parts.flatMap(p=>[p.id,...p.pads.map(a=>a.id)])
@@ -274,20 +305,43 @@ export function planPlacement(input:PlacementInput):Gate<Placement>{
       capacitors.push({supply:v.net,ground:g.net,powerPins:pins(v),returnPins:pins(g),maxMm:b.maxBypassMm})
     }
     if(required.some(r=>!covered.has(r.v)))return bad('存在缺少独立去耦的供电脚')
+    const choices:{top:PcbPart,bottom?:PcbPart,target:Point,score:(r:PcbPart)=>number}[]=[]
     for(const p of aux){
       path='/parts/'+p.ref
       const matches=chips.flatMap(m=>get(m.ref).pads.filter(z=>signal(z.net)&&p.pads.some(a=>a.net===z.net))
         .map(z=>({z,weight:groups.has(p.ref)&&groups.get(p.ref)===groups.get(m.ref)?2:1})))
       if(!matches.length)return bad('找不到该辅助件所属的功能信号')
       const target=matches.sort((a,b)=>b.weight-a.weight)[0].z
-      const selected=fit(p,target,b,fixed,r=>matches.reduce((cost,{z,weight})=>cost+weight*dist(z,r.pads.find(a=>a.net===z.net)!),0))
-      if(!selected)return bad('辅助器件无法放入板框')
-      fixed.push(selected)
+      const bottom=input.sides==='prefer-top'&&reversible(p,part(p))?bottomPose(p):undefined
+      choices.push({top:p,bottom,target,score:r=>matches.reduce((cost,{z,weight})=>cost+weight*dist(z,r.pads.find(a=>a.net===z.net)!),0)})
+    }
+    // Preserve the original greedy top plan. Then search side assignments in order of increasing flip count.
+    const {blocks,guard}=sideRules(sensors,keepouts),maxFlips=choices.filter(c=>c.bottom).length
+    let budget=512+choices.length
+    function place(index:number,flips:number):boolean{
+      if(index===choices.length)return flips===0
+      const {top,bottom,target,score}=choices[index]
+      for(const p of flips&&bottom?[top,bottom]:[top]){
+        if(flips-Number(p.layer===2)>choices.length-index-1)continue
+        if(--budget<0)return false
+        path='/parts/'+p.ref
+        const obstacles=fixed.filter(q=>blocks(p,q)).map(q=>p.layer===q.layer?q:guard(q))
+        const selected=fit(p,target,b,obstacles,score)
+        if(!selected)continue
+        fixed.push(selected)
+        if(place(index+1,flips-Number(p.layer===2)))return true
+        fixed.pop()
+      }
+      return false
+    }
+    for(let flips=0;!place(0,flips);flips++){
+      if(budget<0)return bad('辅助件翻面搜索达到上限，请增大板框或调整接口位置')
+      if(flips===maxFlips)return bad('辅助器件无法放入板框')
     }
     const checks=auditCaps(fixed,capacitors)
     if(checks.some(r=>r.status!=='pass'))return bad('实际焊盘的去耦供电与回流距离未通过')
     snapshot.parts=fixed.sort(byRef)
-    const moves=fixed.map(({ref,id,x,y,rotation})=>({ref,id,x,y,rotation}))
+    const moves=fixed.map(({ref,id,x,y,rotation,layer})=>({ref,id,x,y,rotation,...(layer===2?{layer}:{})}))
     return {ok:true,value:{snapshot,moves,ports,keepouts,thermal,capacitors,checks},warnings:[]}
   }catch{return bad('缺少可复核的元件、脚表或板框证据')}
 }
@@ -312,12 +366,17 @@ export function verifyPlacement(input:PlacementInput,actual:PcbSnapshot):Gate<Pl
   try{
     const snapshot=ordered(actual),{parts,...meta}=snapshot,{parts:expected,...target}=plan.value.snapshot,b=input.board
     if(!same(meta,target)||parts.length!==expected.length)return bad('/pcb')
-    const boxes=parts.map(a=>envelope(a))
+    const {blocks,guard}=sideRules(new Set(plan.value.thermal.map(t=>t.sensor)),plan.value.keepouts)
+    const boxes=parts.map(a=>envelope(a)),across=parts.map(a=>envelope(guard(a)))
     for(const [i,p] of parts.entries()){
       auditPcbPart(p)
       const a=boxes[i]
       if(!equivalent(p,expected[i])||Math.min(a.minX-b.minX,b.maxX-a.maxX,a.minY-b.minY,b.maxY-a.maxY)<b.marginMil-1e-8||
-        boxes.slice(i+1).some(c=>Math.max(a.minX-c.maxX,c.minX-a.maxX,a.minY-c.maxY,c.minY-a.maxY)<b.gapMil-1e-8))
+        parts.some((q,j)=>{
+          if(j<=i||!blocks(p,q))return false
+          const bounds=p.layer===q.layer?boxes:across,u=bounds[i],v=bounds[j]
+          return Math.max(u.minX-v.maxX,v.minX-u.maxX,u.minY-v.maxY,v.minY-u.maxY)<b.gapMil-1e-8
+        }))
         return bad('/parts/'+p.ref)
     }
     const bbox=(ref:string)=>boxes[parts.findIndex(p=>p.ref===ref)]
