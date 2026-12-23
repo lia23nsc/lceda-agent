@@ -31,7 +31,8 @@ export function normalizePour(raw:PourObservation,board:RoutedBoard):PourObserva
 }
 
 /** Reopened SDK paths can differ by ~1e-13 mil/degrees. Check all IDs, widths and commands exactly. */
-export function comparePour(actual:PourObservation,saved:PourObservation){
+type Fills={poured:{fills:PourObservation['poured'][number]['fills']}[]}
+export function comparePour<T extends Fills>(actual:T,saved:T){
   const copy=structuredClone(actual)
   for(const [i,p] of copy.poured.entries())for(const [j,f] of p.fills.entries()){
     const expected=saved.poured[i].fills[j].path
@@ -60,6 +61,7 @@ function observe(net:string){return `${routeMeasure(true)}
     await check();return {...raw,observation:{pours,regions,poured,heat}};
   };`}
 
+export {observe as pourMeasure,checks as pourChecks}
 const checks=`${routeChecks}
   const detail=await eda.pcb_Drc.checkDetailed();await check();
   const complete=detail?.state==='passed'&&detail.failedItems===0&&detail.totalCount===0&&

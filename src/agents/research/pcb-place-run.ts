@@ -78,10 +78,14 @@ function inspect(data:Observed,target:PcbTarget,source:{ids:Map<string,string>,n
   return snapshot
 }
 
+function placementInput({input:{design,modules},stack}:PcbTarget,request:PlaceRequest):PlacementInput{
+  return {...request,design,modules,stack}
+}
+
 function verify(target:PcbTarget,request:PlaceRequest,source:{ids:Map<string,string>,nets:Map<string,string>},data:Observed){
   const snapshot=inspect(data,target,source),{attributes,outlines:[outline]}=data
   assert.deepEqual(data.outlines,[{id:outline.id,net:'',layer:11,width:10,source:path(request.board)}])
-  const verified=verifyPlacement({...request,design:target.input.design,modules:target.input.modules},snapshot)
+  const verified=verifyPlacement(placementInput(target,request),snapshot)
   assert(verified.ok)
   return {request,placement:verified.value,outline,attributes,ids:[...source.ids].sort(([a],[b])=>a.localeCompare(b))}
 }
@@ -92,7 +96,7 @@ export async function placePcb(original:PcbTarget,options:PlaceRequest,{read,rec
   let stage='/pcb/placement'
   try{
     const {target,request,resume}=structuredClone({target:original,request:options,resume:prior})
-    const plan=planPlacement({...request,design:target.input.design,modules:target.input.modules})
+    const plan=planPlacement(placementInput(target,request))
     if(!plan.ok)return plan
     const source=await pcbSource(target,read)
     if(!source.ok)return source
@@ -155,7 +159,7 @@ export async function readPlacedPcb(original:PcbTarget,placed:PlacedBoard,read:R
     const actual=verify(target,saved.request,source.value,data)
     // Recompute both reports before comparing the persisted geometry. Only the component origin and
     // bounding box exhibit sub-micro-mil drift on reopen. Pads, attributes, outline and IDs stay exact.
-    const previous=verifyPlacement({...saved.request,design:target.input.design,modules:target.input.modules},saved.placement.snapshot)
+    const previous=verifyPlacement(placementInput(target,saved.request),saved.placement.snapshot)
     assert(previous.ok)
     assert.deepEqual(previous.value,saved.placement)
     const snapshot=structuredClone(actual.placement.snapshot)

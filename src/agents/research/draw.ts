@@ -13,6 +13,8 @@ import {schematic} from '../open-schematic.ts'
 import {reject,type Gate} from './fact.ts'
 import {cliSession,type LibrarySession} from './library-session.ts'
 import {projectWindow,receipts} from './project-window.ts'
+import {checkStackReading,emptySeedPage,emptyStackProbe,verifyStackSeed,type StackSeed} from './pcb-stack-seed.ts'
+import type {PhysicalReading} from './pcb-stack-source.ts'
 import {lockDesign,verifyInstance,verifyPlaced,type InstanceBinding,type VerifiedDesign} from './placed.ts'
 import {runSheets,type SavedSheets} from './sheet-run.ts'
 import {activateSheet} from './sheet-readback.ts'
@@ -62,16 +64,23 @@ export function drawModules(request:Request,outputDir:string,offline?:DrawingSes
   return drawProject(request,outputDir,offline)
 }
 
+export function drawStackModules(request:Request,outputDir:string,seed:StackSeed,offline?:DrawingSession){
+  return drawProject(request,outputDir,offline,{seed})
+}
+
 type Single={goal:string,design:VerifiedDesign,provider:LlmProvider}
 function drawProject(request:Single,dir:string,io?:DrawSession):Promise<Pair<Readback>>
-function drawProject(request:Request,dir:string,io?:DrawingSession):Promise<Pair<SavedSheets>>
+function drawProject(request:Request,dir:string,io?:DrawingSession,copy?:{seed:StackSeed}):Promise<Pair<SavedSheets>>
 /** The second session must independently read the same project without rewriting it. */
-async function drawProject(request:Single|Request,outputDir:string,offline?:DrawingSession):Promise<Pair<Readback|SavedSheets>>{
+async function drawProject(request:Single|Request,outputDir:string,offline?:DrawingSession,copy?:{seed:StackSeed}):Promise<Pair<Readback|SavedSheets>>{
   let stage='input',cleanup=false,dir=''
   let projectWritten:boolean|'unknown'=false
   try{
     const verified=lockDesign(request.design),{plan,wiring}=verified.compiled
     const multi='modules' in request?structuredClone({...request,design:verified}):undefined
+    const seed=structuredClone(copy?.seed),checked=copy&&verifyStackSeed(seed!)
+    if(checked&&!checked.ok)return {...checked,projectWritten}
+    if(copy)assert(seed&&multi)
     if(multi){
       const refs=new Set(verified.library.keys()),ids=new Set<string>()
       for(const {id,refs:members} of multi.modules){
@@ -85,8 +94,12 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
     record('input',{plan,wiring,library:[...verified.library],modules:multi?.modules})
     stage='session'
     const session=Session.create(dir),io=offline??desktop(),seen=new Set<string>()
+    if(seed&&checked){
+      seen.add(seed.saved.sessionId);seen.add(seed.reopened.sessionId)
+      record('stack-seed',{target:seed.target,receiptSha256:checked.value.receiptSha256})
+    }
     const bindings=new Map<string,InstanceBinding>()
-    let projectId='',board:Board|undefined,sheet:SheetIntent|undefined,seq=0
+    let projectId=seed?.target.projectId??'',board:Board|undefined,sheet:SheetIntent|undefined,seq=0
     const ownedPages=new Set<string>()
     async function run(label:'saved'|'reopened',previous?:Readback|SavedSheets):Promise<Readback|SavedSheets>{
       stage=label+'/open'
@@ -96,7 +109,7 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
         if(!pending)record('closed-'+label,{projectId,sessionId:active})
       },async({read,sessionId,bind,reopen,watch})=>{
         active=sessionId
-        if(label==='saved'){
+        if(label==='saved'&&!seed){
           stage='create'
           record('intent-create',{sessionId})
           projectWritten='unknown'
@@ -107,8 +120,14 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
           record('created',{sessionId,projectId})
         }else{
           stage='reopen'
+          if(seed)record('intent-open-'+label,{sessionId,...seed.target})
         }
-        const projectGuard=await (label==='saved'?bind:reopen)(projectId)
+        const projectGuard=await (label==='saved'&&!seed?bind:reopen)(projectId)
+        const ownedDocument=(beforeSheet=false)=>`if(!await (async()=>{${projectGuard}})())return false;
+          const doc=await eda.dmt_SelectControl.getCurrentDocumentInfo();
+          const ids=${JSON.stringify(beforeSheet&&seed?[...ownedPages,seed.target.pageUuid,seed.target.pcbUuid]:[...ownedPages])};
+          return (${beforeSheet}&&!doc?.uuid||ids.includes(doc?.uuid))&&(!doc?.parentProjectUuid||doc.parentProjectUuid===${JSON.stringify(projectId)});`
+        if(seed)watch(()=>ownedDocument(true))
         stage=label+'/page'
         const actual=multi&&previous?board:await read(freshBoardProbe) as Board
         assert(actual?.pageUuid&&actual.schematicUuid&&actual.pageName&&actual.schematicName&&actual.pcbUuid?.trim())
@@ -118,6 +137,12 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
         assert.equal(actual.pcbUuid,board.pcbUuid)
         const {pageUuid}=board,ctx={sessionId,projectId,pageUuid}
         record(label+'-project',{...ctx,schematicUuid:board.schematicUuid,pcbUuid:board.pcbUuid})
+        if(seed){
+          stage=label+'/stack'
+          assert.deepEqual({projectId,pageUuid,schematicUuid:board.schematicUuid,pcbUuid:board.pcbUuid},seed.target)
+          const raw=await read(emptyStackProbe(seed)) as PhysicalReading
+          record(label+'-stack',checkStackReading(seed,sessionId,raw))
+        }
         if(multi&&previous){
           assert('binding' in previous)
           assert(await read(activateSheet(previous.binding,pageUuid))===true)
@@ -131,9 +156,13 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
         }
         if(multi){
           ownedPages.add(pageUuid)
-          watch(()=>`if(!await (async()=>{${projectGuard}})())return false;
-            const doc=await eda.dmt_SelectControl.getCurrentDocumentInfo();
-            return ${JSON.stringify([...ownedPages])}.includes(doc?.uuid)&&(!doc.parentProjectUuid||doc.parentProjectUuid===${JSON.stringify(projectId)});`)
+          watch(ownedDocument)
+          if(seed&&!previous){
+            stage='saved/empty'
+            assert(await read(emptySeedPage(seed))===true)
+            record('intent-draw',{sessionId,...seed.target})
+            projectWritten='unknown'
+          }
           const states=new Map<string,object>()
           const place=async(page:SheetContext,args:Record<string,unknown>)=>{
             assert(!previous&&page.projectId===projectId&&page.sessionId===sessionId&&ownedPages.has(page.pageUuid))
@@ -149,6 +178,7 @@ async function drawProject(request:Single|Request,outputDir:string,offline?:Draw
           const result=await runSheets(multi,{first:{...board,...ctx},read,place,stage:s=>{stage=s},
             geometry:offline?.geometry,wire:offline?.wire,label:offline?.label,
             onCreated:uuid=>ownedPages.add(uuid),record},previous as SavedSheets|undefined)
+          if(seed)projectWritten=true
           if(!offline&&!previous)await new Promise(resolve=>setTimeout(resolve,8000))
           return result
         }

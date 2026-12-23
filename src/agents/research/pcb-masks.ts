@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {readSingleEnded} from './pcb-differential.ts'
 import type {MaskEvidence} from './pcb-fabrication-copper.ts'
 import {pieces,type Path} from './pcb-pour-geometry.ts'
 import {pcbScope,type PcbPart,type PcbTarget} from './pcb-transfer.ts'
@@ -11,7 +12,7 @@ type Pin={num:string,centerX:number,centerY:number,layerId:number,padAngle:numbe
 
 // Use the footprint linked by the actual PCB instance, including project-local aliases.
 export async function readMasks(target:PcbTarget,read:(code:string)=>Promise<unknown>){
-  return await read(`${pcbScope(target)}
+  const code=`${pcbScope(target,target.stack?'stack':false)}
     const get=(p,k)=>typeof p['getState_'+k]==='function'?p['getState_'+k]():p[k[0].toLowerCase()+k.slice(1)];
     const seen=new Map(),footprints=[];
     for(const c of await eda.pcb_PrimitiveComponent.getAll()){
@@ -24,7 +25,8 @@ export async function readMasks(target:PcbTarget,read:(code:string)=>Promise<unk
       footprints.push({uuid,src});
     }
     const pads=(await eda.pcb_PrimitivePad.getAll()).map(p=>({id:get(p,'PrimitiveId'),mask:get(p,'SolderMaskAndPasteMaskExpansion')}));
-    await check();return {footprints:footprints.sort((a,b)=>a.uuid.localeCompare(b.uuid)),pads:pads.sort((a,b)=>a.id.localeCompare(b.id))};`) as MaskSource
+    await check();return {footprints:footprints.sort((a,b)=>a.uuid.localeCompare(b.uuid)),pads:pads.sort((a,b)=>a.id.localeCompare(b.id))};`
+  return await (target.stack?readSingleEnded(read,code):read(code)) as MaskSource
 }
 
 // 4.1 SDK mask fields are rounded to 0.1 mil. Exact explicit overrides come from the footprint.

@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import {readStackRoutedPcb,routeStackPcb,type StackRoutedBoard} from '../src/agents/research/pcb-stack-route-run.ts'
+import {routeBoard} from './research-pcb-route-fixture.ts'
+import {stackPcbFixture} from './research-pcb-stack-seed-fixture.ts'
+import {box} from './research-pcb-stack-return-fixture.ts'
+
+export async function stackRouteFixture(){
+  const base=await stackPcbFixture(),f=await routeBoard(base)
+  const {target,state,events,read,eda,current}=base
+  const p=await base.run();assert(p.ok,JSON.stringify(p));const placed=p.value
+  events.length=0
+  for(const pad of base.pads)Object.assign(pad,{heatWelding:null})
+  const createVia=Reflect.get(eda.pcb_PrimitiveVia,'create')
+  Object.assign(eda.pcb_PrimitiveVia,{create:(...args:unknown[])=>{
+    const result=createVia(...args)
+    if(state.fault==='stack-after-via')current.phys.pop()
+    if(state.fault==='blind')result.designRuleBlindViaName='1-2'
+    return result
+  }})
+  Object.assign(Reflect.get(eda,'pcb_Drc'),{checkDetailed:()=>{
+    events.push('detailed');return {state:'passed',failedItems:0,totalCount:state.fault==='detailed'?1:0,violations:[]}
+  }})
+  type Poly={getSource:()=>Array<number|string>}
+  const pours:{primitiveId:string,net:string,layer:number,complexPolygon:Poly,pourFillMethod:string,preserveSilos:boolean,
+    pourName:string,pourPriority:number,lineWidth:number}[]=[]
+  const fill=(p:typeof pours[number])=>({primitiveId:p.primitiveId,pourPrimitiveId:p.primitiveId,layer:p.layer,
+    pourFills:[{id:'f'+p.layer,fill:true,lineWidth:0,path:{getSourceStrictComplex:()=>{
+      const cuts=[box(18,-28,27,-37),box(10.4,-21.4,15.6,-26.6)]
+      if(state.fault==='missing-cut')cuts.pop()
+      return [box(1.6,-38.4,33.4,-1.6),...cuts]
+    }}}]})
+  const poured:ReturnType<typeof fill>[]=[]
+  Object.assign(eda,{pcb_PrimitivePour:{getAll:()=>pours,create:(net:string,layer:number,complexPolygon:Poly,pourFillMethod:string,
+    preserveSilos:boolean,pourName:string,pourPriority:number)=>{
+      events.push('pour')
+      const p={primitiveId:'p'+layer,net,layer,complexPolygon,pourFillMethod,preserveSilos,pourName,pourPriority,lineWidth:0.2}
+      pours.push(p)
+      if(state.fault==='unknown-pour')throw Error('private')
+      return state.fault==='pour-id'?{primitiveId:'wrong'+layer}:p
+    },rebuildCopperRegionsByLayer:(layers:number[])=>{
+      assert.deepEqual(layers,[15,16]);events.push('rebuild');poured.push(...pours.map(fill))
+      if(state.fault==='empty')poured[1].pourFills=[]
+      if(state.fault==='wrong-layer')poured[0].layer=1
+      if(state.fault==='broken')poured[1].pourFills[0].lineWidth=1
+      return state.fault==='stale'?[]:poured
+    }},pcb_PrimitivePoured:{getAll:()=>poured}})
+  const save=eda.pcb_Document.save
+  eda.pcb_Document.save=()=>{if(state.fault==='lost-fill')poured[1].pourFills.pop();return save()}
+  const options={supplyNets:['VCC'],minNeckMil:6,maxReturnMil:80,maxDetourMil:80}
+  const record=(name:string,_data:unknown)=>{
+    events.push(name)
+    if(name==='intent-stack-route'){
+      if(state.fault==='log')throw Error('log')
+      if(state.fault==='race')f.traces.push({...f.trace})
+      if(state.fault==='race-erc')state.fault='erc'
+      if(state.fault==='race-stack')current.phys.pop()
+    }
+    if(name==='intent-stack-pour'){
+      if(state.fault==='log-pour')throw Error('log')
+      if(state.fault==='race-pour')f.traces[0].startX++
+    }
+    if(name==='intent-stack-save'){
+      if(state.fault==='log-save')throw Error('log')
+      if(state.fault==='race-save')poured[0].pourFills[0].id+='x'
+    }
+  }
+  const io={read,sessionId:'route',record}
+  return {...f,...base,placed,options,io,poured,pours,run:()=>routeStackPcb(target,placed,options,io),
+    reopen:(saved:StackRoutedBoard)=>readStackRoutedPcb(target,saved,{read,sessionId:'verify'}),
+    writes:()=>events.filter(e=>['line','via','pour','rebuild','save'].includes(e))}
+}

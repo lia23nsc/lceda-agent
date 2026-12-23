@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict'
 import type {Box} from '../../lceda/body-collision.ts'
 import {auditPads} from '../../lceda/footprint-audit.ts'
-import {TWO_LAYER_GUARD_JS,type LayerEvidence} from '../../lceda/pcb-layers.ts'
+import {analyzeLayers,TWO_LAYER_GUARD_JS,type LayerEvidence} from '../../lceda/pcb-layers.ts'
 import {pageGuard} from '../../lceda/workflow.ts'
 import {reject,type Gate} from './fact.ts'
 import {sameManufacturer} from './library-match.ts'
 import {frozenIds} from './placed.ts'
 import {singleEndedGuard} from './pcb-differential.ts'
+import {stackGuard,verifyStackSeed,type StackSeed} from './pcb-stack-seed.ts'
 import {readVerifiedSheets,sheetScope,type SheetBinding} from './sheet-readback.ts'
 import type {SheetInput,SheetPlan} from './sheets.ts'
 
-export type PcbTarget={input:SheetInput,plan:SheetPlan,binding:SheetBinding,pcbUuid:string,uniqueIds:Record<string,string>}
+export type PcbTarget={input:SheetInput,plan:SheetPlan,binding:SheetBinding,pcbUuid:string,uniqueIds:Record<string,string>,stack?:StackSeed}
 // Absolute PCB coordinates in mil. BBox includes rotation, pad w/h are the unrotated SDK dimensions.
 export type PcbPad={id:string,number:string,net:string,x:number,y:number,w:number,h:number,rotation:number,
   layer:1|2|12,shape:'RECT'|'ELLIPSE'|'OVAL',plated:boolean,hole:number|null,round?:number}
@@ -44,7 +45,23 @@ export function auditPcbPart(part:PcbPart){
   assert.equal(auditPads(projected).verdict,'ok')
 }
 
-function scope({binding,pcbUuid}:PcbTarget,singleEnded=false){return `${sheetScope(binding)}
+export function checkPcbStack({binding,pcbUuid,stack}:PcbTarget){
+  if(stack===undefined)return
+  assert(verifyStackSeed(stack).ok)
+  assert.deepEqual(stack.target,{projectId:binding.projectId,schematicUuid:binding.schematicUuid,
+    pageUuid:binding.pages[0].pageUuid,pcbUuid})
+  assert.equal(binding.pcbUuid,pcbUuid)
+  return stack
+}
+
+function scope(target:PcbTarget,singleEnded:boolean|'stack'=false){
+  const {binding,pcbUuid}=target,seed=checkPcbStack(target)
+  if(singleEnded)assert.equal(singleEnded==='stack',!!seed)
+  const layers=seed?`const reading=${stackGuard(seed,true)};physical=reading.physical;return reading.evidence;`:
+    `${TWO_LAYER_GUARD_JS}
+    if(!layerEvidence.copperOrder||layerReadback.count!==2)return null;
+    return layerEvidence;`
+  return `${sheetScope(binding)}
   const pcb=${JSON.stringify(pcbUuid)},board=async()=>{
     await authorized();
     const all=await eda.dmt_Board.getAllBoardsInfo();
@@ -53,14 +70,12 @@ function scope({binding,pcbUuid}:PcbTarget,singleEnded=false){return `${sheetSco
   await board();await eda.dmt_EditorControl.openDocument(pcb);
   if(await eda.dmt_EditorControl.waitForDocumentReady(pcb,20000)!==true)return null;
   ${pageGuard({projectId:binding.projectId,pageUuid:pcbUuid})}
-  const layers=async()=>{${TWO_LAYER_GUARD_JS}
-    if(!layerEvidence.copperOrder||layerReadback.count!==2)return null;
-    return layerEvidence;
-  };
+  ${seed?'let physical;':''}
+  const layers=async()=>{${layers}};
   const check=async()=>{
     await board();await guard();
     const evidence=await layers();
-    if(evidence?.layerCount!==2)throw Error('layers');
+    if(evidence?.layerCount!==${seed?4:2})throw Error('layers');
     ${singleEnded?singleEndedGuard:''}
     await guard();return evidence;
   };
@@ -107,7 +122,8 @@ const observe=`
 function inspect(target:PcbTarget,raw:Observation,ids:Map<string,string>,nets:Map<string,string>){
   const {input,binding:{pages,projectId,schematicUuid},pcbUuid}=target
   const {components,pads,layers}=raw
-  assert.deepEqual(layers,{layerCount:2,activeCopper:[1,2],copperOrder:[1,2],issue:null})
+  const seed=checkPcbStack(target)
+  assert.deepEqual(layers,seed?analyzeLayers(seed.reopened.stack):{layerCount:2,activeCopper:[1,2],copperOrder:[1,2],issue:null})
   assert(components.length===ids.size&&unique(components.map(c=>c.ref)))
   assert(unique([...components,...pads].map(c=>c.id)))
   const parts=components.map(({uid,deviceUuid,libraryUuid,manufacturer,mpn,lcsc,...c}):PcbPart=>{
@@ -154,6 +170,7 @@ export async function pcbSource(original:PcbTarget,read:Read):Promise<Gate<Sourc
   let stage='/pcb/binding'
   try{
     const target=structuredClone(original),{input,plan,binding,pcbUuid}=target
+    checkPcbStack(target)
     assert(text(pcbUuid)&&pcbUuid!==binding.schematicUuid&&!binding.pages.some(p=>p.pageUuid===pcbUuid))
     assert(binding.pcbUuid===undefined||binding.pcbUuid===pcbUuid)
     const sheets=await readVerifiedSheets(input,plan,binding,read)
@@ -171,6 +188,7 @@ async function run(original:PcbTarget,{read,record}:IO,write:boolean):Promise<Ga
   let stage='/pcb/binding'
   try{
     const target=structuredClone(original),{binding,pcbUuid}=target
+    if(write&&target.stack!==undefined)assert(record)
     const source=await pcbSource(target,read)
     if(!source.ok)return source
     const {ids,nets}=source.value

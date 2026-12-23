@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import {readRoutedPcb,routePcb,type RoutedBoard} from '../src/agents/research/pcb-route-run.ts'
 import {pcbFixture} from './research-pcb-fixture.ts'
 
-export async function routeBoard(){
-  const f=await pcbFixture(),{eda,state,events,target,read}=f
+export async function routeBoard(given?:Awaited<ReturnType<typeof pcbFixture>>){
+  const f=given??await pcbFixture(),{eda,state,events,target,read}=f
   Object.assign(f.request.board,{maxX:350,minY:-400})
   Object.assign(f.request.ports[0],{edge:'bottom',reverse:true})
   const rules={signalMil:7,powerMil:10,groundMil:12,clearanceMil:6,edgeMil:12,viaDiameterMil:24,viaHoleMil:12,stepMil:5}

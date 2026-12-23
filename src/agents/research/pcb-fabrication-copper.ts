@@ -91,15 +91,16 @@ function fillRing(path:Path,width:number,strokes:Stroke[]){
 }
 
 // A hole may be reached by a zero-area horizontal cut-in and an exact retrace.
-// Unwind nested pairs. Only remove a split point on the original polygon edge.
+// Unwind nested pairs. Keep real corners and compare them to the independent
+// fill. Remove only the extra collinear vertices introduced by the cut-in.
 function uncut(raw:Point[]):Region{
   const rings:Region=[],pending:Point[]=[],cuts=new Set<Point>(),seen=new Map<string,number>()
   const finish=(ring:Point[])=>{
     const simple=ring.filter((p,k)=>{
       if(!cuts.has(p)||!k||k===ring.length-1)return true
       const a=ring[k-1],b=ring[k+1],dx=b.x-a.x,dy=b.y-a.y
-      assert((p.x-a.x)*(p.x-b.x)+(p.y-a.y)*(p.y-b.y)<0&&Math.abs((p.x-a.x)*dy-(p.y-a.y)*dx)<=.00001415*Math.hypot(dx,dy))
-      return false
+      const split=(p.x-a.x)*(p.x-b.x)+(p.y-a.y)*(p.y-b.y)<0&&Math.abs((p.x-a.x)*dy-(p.y-a.y)*dx)<=.00001415*Math.hypot(dx,dy)
+      return !split
     })
     assert(simple.length>=4);rings.push(simple)
   }

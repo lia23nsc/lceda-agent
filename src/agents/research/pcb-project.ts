@@ -11,7 +11,10 @@ import {pourGround} from './pcb-pour-run.ts'
 import type {GroundedBoard,PourPolicy} from './pcb-pour.ts'
 import {readRoutedPcb,routePcb,type RoutedBoard} from './pcb-route-run.ts'
 import type {RouteRules} from './pcb-route.ts'
-import {transferPcb,type PcbTarget} from './pcb-transfer.ts'
+import {verifyStackReadings,type StackReading} from './pcb-stack-evidence.ts'
+import {checkStackReading,verifyStackSeed,type StackSeed} from './pcb-stack-seed.ts'
+import type {PhysicalReading} from './pcb-stack-source.ts'
+import {checkPcbStack,pcbScope,transferPcb,type PcbTarget} from './pcb-transfer.ts'
 import type {PowerBudget} from './power-tree.ts'
 import {projectWindow,receipts} from './project-window.ts'
 
@@ -56,6 +59,18 @@ export function boardRequest(raw:unknown):Gate<BoardOptions>{
   return {ok:true,value:structuredClone(value),warnings:[]}
 }
 
+/** Only the independently verified copy may supply trace and via dimensions. */
+export function stackBoardRequest(raw:unknown,seed:StackSeed):Gate<BoardOptions>{
+  if(!(exact(raw,'version,board,ports,ground')||exact(raw,'version,board,ports,ground,sides'))||raw.version!==4)
+    return reject('INPUT_INVALID','/pcb/input','user','叠层副本需第四版机械与回流条件，不接受另设布线参数')
+  const checked=verifyStackSeed(seed)
+  if(!checked.ok)return checked
+  const {rules:{via,finish,...rules},copper}=checked.value.plan
+  if(seed.input.ground!=='GND'||copper.length!==4||copper.slice(1,-1).some(c=>c.role!=='ground'))
+    return reject('STACK_REFERENCE','/pcb/stack','user','当前采集板需双内层 GND 参考')
+  return boardRequest({...raw,version:3,rules})
+}
+
 /** Enter only from the same run's independently reopened schematic. No user-supplied project ID. */
 export async function buildPcb(original:PcbTarget,options:BoardOptions,path:string,offline?:LibrarySession,budget?:PowerBudget):Promise<Gate<BoardResult>>{
   let stage='/pcb/input',cleanup=false,dir=''
@@ -65,6 +80,8 @@ export async function buildPcb(original:PcbTarget,options:BoardOptions,path:stri
     // Bind the default only when creating a new board. Historical receipts without sides remain top-only.
     checked.value.sides??='prefer-top'
     const {rules,ground,...mechanical}=checked.value,target=structuredClone(original),{binding,pcbUuid,uniqueIds}=target,{projectId}=binding
+    const seed=checkPcbStack(target),readings:StackReading[]=[]
+    if(seed&&rules)return reject('INPUT_INVALID','/pcb/stack','operator','四层副本的布局验收不接受双层布线规则')
     const power=ground?structuredClone(budget):undefined
     assert(projectId.trim()&&pcbUuid.trim()&&binding.pcbUuid===pcbUuid&&Object.keys(uniqueIds).length===target.input.design.library.size)
     assert(mechanical.ports.every(p=>target.input.design.library.has(p.ref)))
@@ -73,7 +90,7 @@ export async function buildPcb(original:PcbTarget,options:BoardOptions,path:stri
       if(!signals.ok)return signals
     }
     mkdirSync(out.value,{mode:0o700});dir=out.value
-    const record=receipts(dir),seen=new Set<string>(),io=offline??cliSession()
+    const record=receipts(dir),seen=new Set(seed?[seed.saved.sessionId,seed.reopened.sessionId]:[]),io=offline??cliSession()
     const {compiled,library}=target.input.design
     record('pcb-source',{...target,input:{...target.input,design:{compiled:{...compiled,mapping:[...compiled.mapping]},library:[...library]}},...checked.value})
     async function run(label:string,saved?:BoardResult):Promise<Gate<BoardResult>>{
@@ -107,15 +124,24 @@ export async function buildPcb(original:PcbTarget,options:BoardOptions,path:stri
           result=await pourGround(target,saved,ground,{read,record})
         }else if(saved){
           const placed=await readPlacedPcb(target,saved,read)
-          if(!placed.ok||!rules)return placed
-          record('pcb-placement-reopened',placed.value)
-          result=await routePcb(target,placed.value,rules,{read,record},ground)
+          if(!placed.ok)return placed
+          if(rules){
+            record('pcb-placement-reopened',placed.value)
+            result=await routePcb(target,placed.value,rules,{read,record},ground)
+          }else result=placed
         }else{
           const transferred=await transferPcb(target,{read,record})
           if(!transferred.ok)return transferred
           result=await placePcb(target,{snapshot:transferred.value,...mechanical},{read,record})
         }
-        if(!offline&&result.ok)await new Promise(resolve=>setTimeout(resolve,8000))
+        if(!offline&&result.ok&&(!saved||rules))await new Promise(resolve=>setTimeout(resolve,8000))
+        if(seed&&result.ok){
+          stage='/pcb/'+label+'/stack'
+          const physical=await read(pcbScope(target)+'return physical;') as PhysicalReading
+          const reading=checkStackReading(seed,sessionId,physical)
+          record('pcb-stack-'+label,reading)
+          readings.push(reading)
+        }
         return result
       })
     }
@@ -124,6 +150,12 @@ export async function buildPcb(original:PcbTarget,options:BoardOptions,path:stri
     const routed=placed.ok&&'route' in placed.value?await run('route-reopened',placed.value):placed
     const result=routed.ok&&'ground' in routed.value?await run('pour-reopened',routed.value):routed
     if(!result.ok){record('pcb-stopped',{issues:result.issues,cleanup});return result}
+    if(seed){
+      stage='/pcb/stack/verify'
+      const verified=verifyStackReadings(seed.input,seed.target,readings[0],readings[1])
+      if(!verified.ok){record('pcb-stopped',{issues:verified.issues,cleanup});return verified}
+      record('pcb-stack-verified',verified.value)
+    }
     if(ground){
       stage='/pcb/fab/disk'
       assert('fabrication' in result.value)

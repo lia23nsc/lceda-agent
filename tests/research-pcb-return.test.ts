@@ -10,6 +10,23 @@ const solid=(...path:Path[])=>pieces({id:'f',fill:true,lineWidth:0,path},6)
 const box=rect(-15,-30,115,30),slot=rect(38,5,50,-5)
 const face=(...path:Path[])=>new Map([[2,solid(...path)]])
 
+test('回流宽于描边时，反焊盘切点的舍入仍需通过全宽覆盖，真实缺铜继续阻断',async()=>{
+  const {board:b}=await pourFixture(),area=routeArea({placement:b.placed.placement,board:b.placed.request.board,rules:{...b.rules,signalMil:10}})
+  const via={x:685,y:697.5,net:'S',hole:15,diameter:30}
+  const lines:Trace[]=[{net:'S',layer:1,width:10,x1:632.7,y1:709.3,x2:670,y2:709.3},
+    {net:'S',layer:1,width:10,x1:670,y1:709.3,x2:685,y2:697.5}]
+  const testRadius=(r:number)=>{
+    const {x,y}=via,plane=pieces({id:'solid',fill:true,lineWidth:8,path:[rect(590,610,780,790),
+      [x-r,y,'ARC',-180,x+r,y,'ARC',-180,x-r,y]]},6)
+    const layers=new Map([[2,plane]]),span=signalProjections(area,{placed:b.placed,lines,vias:[via]},'GND',6,layers)[0].projected!
+    return {distance:Math.hypot(x-span.x2,y-span.y2),covered:plane[0].projects(span)}
+  }
+  const valid=testRadius(29.09999999999991)
+  assert(valid.covered&&Math.abs(valid.distance-30.1)<1e-10)
+  const outside=testRadius(29.151)
+  assert(!outside.covered&&Math.abs(outside.distance-30)<1e-10)
+})
+
 test('仅按已绑定的过孔圆弧取实际交点，异网障碍、缺铜和错位轮廓不能扩大豁免',async()=>{
   const {board:b}=await pourFixture(),area=routeArea({placement:b.placed.placement,board:b.placed.request.board,rules:b.rules})
   const line:Trace={net:'S',layer:1,x1:50,y1:-110,x2:130,y2:-110,width:7}

@@ -55,7 +55,7 @@ export function planGround(board:RoutedBoard,policy:PourPolicy):Gate<Plan>{
   catch{return reject('PCB_POUR_UNVERIFIED','/pcb/pour/plan','proposal','需已核准双层布线、唯一回流网、铜颈和回流距离')}
 }
 
-export function verifyPadConnections(board:RoutedBoard,net:string,heat:PourObservation['heat']){
+export function verifyPadConnections(board:Pick<RoutedBoard,'placed'>,net:string,heat:PourObservation['heat']){
   const pads=board.placed.placement.snapshot.parts.flatMap(p=>p.pads)
   assert.deepEqual(heat.map(a=>a.id).sort(),pads.filter(p=>p.net===net).map(p=>p.id).sort())
   assert(heat.every(h=>h.connection===null||h.connection==='Direct-connected'||h.connection==='Divergent'))
@@ -87,7 +87,8 @@ export function verifyPourOutlines(o:PourObservation){
 }
 
 // The SDK may reverse the rectangle, use a 0.2 mil display outline and omit the region name.
-function boundaries(expected:Polygon[],observed:(PourObservation['pours'][number]|PourObservation['regions'][number])[]){
+type Boundary=Omit<Polygon,'layer'> & {layer:number}
+export function boundaries(expected:Boundary[],observed:(Omit<Boundary,'name'> & {name?:string,id:string})[]){
   const remaining=new Set(observed);assert(remaining.size===observed.length&&remaining.size===expected.length)
   return expected.map(q=>{
     const [x,y,,u,,,v]=q.source,region='rules' in q

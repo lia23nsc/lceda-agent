@@ -1,8 +1,9 @@
 import {isDeepStrictEqual as same} from 'node:util'
 import {auditBoard,type BoardRules} from '../../kernel/layout/board-rules.ts'
 import {clusterLayout,sharedNetWeights} from '../../kernel/layout/cluster.ts'
-import {twoLayerIssue} from '../../lceda/pcb-layers.ts'
+import {analyzeLayers,twoLayerIssue} from '../../lceda/pcb-layers.ts'
 import {reject,type Gate} from './fact.ts'
+import {verifyStackSeed,type StackSeed} from './pcb-stack-seed.ts'
 import {auditPcbPart,type PcbPad,type PcbPart,type PcbSnapshot} from './pcb-transfer.ts'
 import {lockDesign,type VerifiedDesign} from './placed.ts'
 import {shtDigest} from './review.ts'
@@ -13,7 +14,7 @@ type Point={x:number,y:number}
 type Edge='left'|'right'|'top'|'bottom'
 /** Vertical single-row headers. Increasing pad numbers run down or to the right unless reversed. */
 type Port={ref:string,edge:Edge,reverse?:boolean}
-export type PlacementInput={design:VerifiedDesign,snapshot:PcbSnapshot,modules?:{id:string,refs:string[]}[],
+export type PlacementInput={design:VerifiedDesign,snapshot:PcbSnapshot,modules?:{id:string,refs:string[]}[],stack?:StackSeed,
   board:Box & {marginMil:number,gapMil:number,maxBypassMm:number,minThermalMm:number},ports?:Port[],sides?:'top'|'prefer-top'}
 type Move=Pick<PcbPart,'ref'|'id'|'x'|'y'|'rotation'> & {layer?:1|2}
 export type Placement={snapshot:PcbSnapshot,moves:Move[],ports:Port[],keepouts:string[],
@@ -159,9 +160,13 @@ export function planPlacement(input:PlacementInput):Gate<Placement>{
     if(![b.minX,b.maxX,b.minY,b.maxY].every(Number.isFinite)||
       ![width(b),height(b),b.marginMil,b.gapMil,b.maxBypassMm,b.minThermalMm].every(positive))return bad('请核对矩形板框、板边和器件净距、去耦上限及隔热距离')
     const ids=parts.flatMap(p=>[p.id,...p.pads.map(a=>a.id)])
-    if(snapshot.unit!=='mil'||twoLayerIssue(layers)||!same(layers.activeCopper,[1,2])||layers.copperOrder&&!same(layers.copperOrder,[1,2])||
+    const seed=input.stack
+    const bound=seed===undefined?!twoLayerIssue(layers)&&same(layers.activeCopper,[1,2])&&(!layers.copperOrder||same(layers.copperOrder,[1,2])):
+      verifyStackSeed(seed).ok&&same(layers,analyzeLayers(seed.reopened.stack))&&seed.target.projectId===snapshot.projectId&&
+      seed.target.schematicUuid===snapshot.schematicUuid&&seed.target.pcbUuid===snapshot.pcbUuid
+    if(snapshot.unit!=='mil'||!bound||
       ![snapshot.projectId,snapshot.schematicUuid,snapshot.pcbUuid].every(v=>v?.trim())||parts.length!==library.size||
-      new Set(parts.map(p=>p.ref)).size!==parts.length||new Set(ids).size!==ids.length)return bad('工程、双层或器件清单不符')
+      new Set(parts.map(p=>p.ref)).size!==parts.length||new Set(ids).size!==ids.length)return bad('工程、叠层或器件清单不符')
     const groups=new Map<string,string>()
     if(modules){
       if(new Set(modules.map(m=>m.id)).size!==modules.length)return bad('功能模块编号冲突')
@@ -212,6 +217,7 @@ export function planPlacement(input:PlacementInput):Gate<Placement>{
     })
     if(chips.some(p=>!supplyPins.some(r=>r.ref===p.ref)))return bad('未识别芯片的供电脚和接地脚')
     const supplies=new Set(supplyPins.map(r=>r.v.net)),grounds=new Set(supplyPins.map(r=>r.g.net))
+    if(seed&&(grounds.size!==1||!grounds.has(seed.input.ground)))return bad('芯片接地网络与核准叠层不符')
     const caps:PcbPart[]=[]
     for(const p of passives)(p.pads.some(a=>supplies.has(a.net))?caps:aux).push(p)
     path='/ports'

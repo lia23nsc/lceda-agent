@@ -15,12 +15,13 @@ import {verifyPlacement} from './pcb-placement.ts'
 import {verifyGround,type GroundedBoard} from './pcb-pour.ts'
 import {readGroundedPcb} from './pcb-pour-run.ts'
 import {verifyRoutes} from './pcb-route.ts'
-import {pcbScope,type PcbTarget} from './pcb-transfer.ts'
+import {pcbScope,type PcbPart,type PcbTarget} from './pcb-transfer.ts'
 
 const names={gerber:'gerber.zip',bom:'bom.xlsx',pickplace:'pick-and-place.csv'}
 const kinds=Object.keys(names) as FabKind[],limit=4*1024*1024
 type Bytes=Record<FabKind,Buffer>
-type IO={read:(code:string)=>Promise<unknown>,record:(name:string,data:unknown)=>void,onReopened?:(board:GroundedBoard)=>void}
+export type FabIO<B>={read:(code:string)=>Promise<unknown>,record:(name:string,data:unknown)=>void,onReopened?:(board:B)=>void}
+export type FabReview<F>=(bytes:Bytes,dir:string,masks:MaskSource)=>Gate<F>
 export type Fabrication={projectId:string,schematicUuid:string,pcbUuid:string,routeSha256:string,maskSha256:string,files:VerifiedFile[],
   layers:number[],parts:number,pads:number,lines:number,vias:number,stitches:number,drills:number,chords:number}
 const sha=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
@@ -72,9 +73,26 @@ function readBundle(dir:string):Bytes{
   return bytes
 }
 
+type Board=Pick<GroundedBoard,'placed'>
+type Metrics=Pick<Fabrication,'layers'|'lines'|'vias'|'stitches'|'drills'|'chords'>
+export function finishFabrication(target:PcbTarget,board:Board,bytes:Bytes,dir:string,masks:MaskSource,
+  titles:Map<string,string>,measured:PcbPart[],metrics:Metrics):Gate<Fabrication>{
+  let stage='bom'
+  try{
+    const {projectId,schematicUuid,pcbUuid,parts}=board.placed.placement.snapshot
+    assert.deepEqual(compareBom(readFabArchive(bytes.bom),target,parts),titles)
+    stage='pickplace'
+    comparePick(bytes.pickplace,target,measured,titles)
+    const files=kinds.map(kind=>({kind,path:join(dir,'build','fab',names[kind]),bytes:bytes[kind].length,sha256:sha(bytes[kind])}))
+    return {ok:true,value:{projectId,schematicUuid,pcbUuid,routeSha256:sha(JSON.stringify(board)),maskSha256:sha(JSON.stringify(masks)),files,
+      parts:parts.length,pads:parts.flatMap(p=>p.pads).length,...metrics},warnings:[]}
+  }catch{return fail(stage)}
+}
+
 function review(target:PcbTarget,board:GroundedBoard,bytes:Bytes,dir:string,masks:MaskSource):Gate<Fabrication>{
   let path='design'
   try{
+    assert(target.stack===undefined)
     const {placed:{request,placement},lines,vias,rules,route}=board,{snapshot}=placement
     const {parts,projectId,schematicUuid,pcbUuid}=snapshot
     const signals=checkSingleEnded(target.input.design.compiled)
@@ -106,14 +124,8 @@ function review(target:PcbTarget,board:GroundedBoard,bytes:Bytes,dir:string,mask
       if(!check.ok)return check
       assert(check.value.signals===report.signals&&check.value.excluded===report.excluded)
     }
-    path='bom'
-    assert.deepEqual(compareBom(readFabArchive(bytes.bom),target,parts),titles)
-    path='pickplace'
-    comparePick(bytes.pickplace,target,measured,titles)
-    const files=kinds.map(kind=>({kind,path:join(dir,'build','fab',names[kind]),bytes:bytes[kind].length,sha256:sha(bytes[kind])}))
-    return {ok:true,value:{projectId,schematicUuid,pcbUuid,routeSha256:sha(JSON.stringify(board)),maskSha256:sha(JSON.stringify(masks)),files,layers,
-      parts:parts.length,pads:pads.length,lines:lines.length,vias:allVias.length,stitches:stitches.length,
-      drills:allVias.length+pads.filter(p=>p.plated).length,chords},warnings:[]}
+    return finishFabrication(target,board,bytes,dir,masks,titles,measured,{layers,lines:lines.length,vias:allVias.length,
+      stitches:stitches.length,drills:allVias.length+pads.filter(p=>p.plated).length,chords})
   }catch{return fail(path)}
 }
 
@@ -121,12 +133,30 @@ function review(target:PcbTarget,board:GroundedBoard,bytes:Bytes,dir:string,mask
 export async function verifyFabrication(original:PcbTarget,grounded:GroundedBoard,dir:string,expected:Fabrication):Promise<Gate<Fabrication>>{
   try{
     const {target,board,saved}=structuredClone({target:original,board:grounded,saved:expected})
+    return verifyBundle(dir,saved,(bytes,root,masks)=>review(target,board,bytes,root,masks))
+  }catch{return fail('disk')}
+}
+
+type EvidenceName='pcb-mask-source.json'|'stack-route-reopened.json'
+export function writeFabEvidence(dir:string,name:EvidenceName,data:unknown){
+  const raw=JSON.stringify(data)
+  assert(Buffer.byteLength(raw)<=limit*4)
+  writeFileSync(join(directory(dir),name),raw,{flag:'wx',mode:0o600})
+  return sha(raw)
+}
+
+export function readFabEvidence(dir:string,name:EvidenceName,digest:string):unknown{
+  const path=join(directory(dir),name),s=lstatSync(path)
+  assert(s.isFile()&&s.nlink===1&&s.size<=limit*4&&realpathSync(path)===path)
+  const raw=readFileSync(path)
+  assert(sha(raw)===digest)
+  return JSON.parse(raw.toString('utf8'))
+}
+
+export async function verifyBundle<F extends Fabrication>(dir:string,saved:F,inspect:FabReview<F>):Promise<Gate<F>>{
+  try{
     const root=directory(dir),bytes=readBundle(join(directory(join(root,'build')),'fab'))
-    const path=join(root,'build','pcb-mask-source.json'),s=lstatSync(path)
-    assert(s.isFile()&&s.nlink===1&&s.size<=limit*4&&realpathSync(path)===path)
-    const raw=readFileSync(path)
-    assert(sha(raw)===saved.maskSha256)
-    const result=review(target,board,bytes,root,JSON.parse(raw.toString('utf8')))
+    const result=inspect(bytes,root,readFabEvidence(join(root,'build'),'pcb-mask-source.json',saved.maskSha256) as MaskSource)
     if(!result.ok)return result
     assert.deepEqual(result.value,saved)
     const disk=await verifyFabFiles(root,{gate:{ok:true},files:result.value.files})
@@ -141,11 +171,20 @@ const api={gerber:`getGerberFile('gerber',false,'mm',undefined,undefined,undefin
   bom:`getBomFile('bom','xlsx')`,pickplace:`getPickAndPlaceFile('pick-and-place.csv','csv','mm')`}
 
 /** Use a fresh external task directory and the owner's non-retrying invoke. Leave failed captures in fab-pending. */
-export async function exportFabrication(original:PcbTarget,grounded:GroundedBoard,dir:string,{read,record,onReopened}:IO):Promise<Gate<Fabrication>>{
-  let stage='pour'
+export async function exportFabrication(original:PcbTarget,grounded:GroundedBoard,dir:string,io:FabIO<GroundedBoard>):Promise<Gate<Fabrication>>{
   try{
     const {target,board}=structuredClone({target:original,board:grounded})
-    assert(Array.isArray(board.ground?.stitches))
+    assert(target.stack===undefined&&Array.isArray(board.ground?.stitches))
+    return exportBundle(target,board,dir,io,()=>readGroundedPcb(target,board,io.read),()=>
+      (bytes,root,masks)=>review(target,board,bytes,root,masks))
+  }catch{return fail('pour')}
+}
+
+/** Each entry supplies its own validated board, SDK readback and independent copper checks. */
+export async function exportBundle<B extends Board,F extends Fabrication>(target:PcbTarget,board:B,dir:string,
+  {read,record,onReopened}:FabIO<B>,recheck:()=>Promise<Gate<B>>,reviewFor:(reopened:B)=>FabReview<F>):Promise<Gate<F>>{
+  let stage='design'
+  try{
     const signals=checkSingleEnded(target.input.design.compiled)
     if(!signals.ok)return signals
     stage='directory'
@@ -155,20 +194,18 @@ export async function exportFabrication(original:PcbTarget,grounded:GroundedBoar
     directory(build);assert(!lstatSync(fab,{throwIfNoEntry:false})&&!lstatSync(pending,{throwIfNoEntry:false}))
     stage='source'
     await record('intent-pcb-fabrication',{projectId:target.binding.projectId,pcbUuid:target.pcbUuid,routeSha256:sha(JSON.stringify(board))})
-    const recheck=()=>readGroundedPcb(target,board,read)
     const source=await recheck()
     if(!source.ok)return source
-    await onReopened?.(source.value)
+    await onReopened?.(structuredClone(source.value))
     stage='masks'
-    const masks=await readMasks(target,read),raw=JSON.stringify(masks)
-    assert(Buffer.byteLength(raw)<=limit*4)
+    const masks=await readMasks(target,read)
     measureFootprints(board.placed.placement.snapshot.parts,masks)
-    writeFileSync(join(directory(build),'pcb-mask-source.json'),raw,{flag:'wx',mode:0o600})
+    writeFabEvidence(build,'pcb-mask-source.json',masks)
     directory(build);mkdirSync(pending)
     const bytes={} as Bytes
     for(const kind of kinds){
       stage='export/'+kind
-      const data=await readSingleEnded(read,`${pcbScope(target,true)}
+      const data=await readSingleEnded(read,`${pcbScope(target,target.stack?'stack':true)}
         const file=await eda.pcb_ManufactureData.${api[kind]};await check();
         if(!Number.isSafeInteger(file?.size)||file.size<=0||file.size>${limit})return null;
         const bytes=new Uint8Array(await file.arrayBuffer());await check();
@@ -181,13 +218,14 @@ export async function exportFabrication(original:PcbTarget,grounded:GroundedBoar
     assert.deepEqual(await readMasks(target,read),masks)
     const current=await recheck()
     if(!current.ok)return current
-    const reviewed=review(target,board,bytes,root,masks)
+    const inspect=reviewFor(current.value),reviewed=inspect(bytes,root,masks)
     if(!reviewed.ok)return reviewed
     stage='publish'
     const written=readBundle(pending)
+    assert.deepEqual(readFabEvidence(build,'pcb-mask-source.json',reviewed.value.maskSha256),masks)
     assert(kinds.every(k=>bytes[k].equals(written[k]))&&!lstatSync(fab,{throwIfNoEntry:false}))
     renameSync(pending,fab)
-    const result=await verifyFabrication(target,board,root,reviewed.value)
+    const result=await verifyBundle(root,reviewed.value,inspect)
     if(result.ok)await record('pcb-fabrication',structuredClone(result.value))
     return result
   }catch(e){return pairFailure(e)??fail(stage)}

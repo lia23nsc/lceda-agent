@@ -4,7 +4,6 @@ import {existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSy
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test,{type TestContext} from 'node:test'
-import {buildZip} from '../src/lib/eprj3/epro2.ts'
 import {exportFabrication,readFabArchive,verifyFabrication} from '../src/agents/research/pcb-fabrication.ts'
 import {compareGerber,type MaskEvidence} from '../src/agents/research/pcb-fabrication-copper.ts'
 import {comparePick} from '../src/agents/research/pcb-fabrication-parts.ts'
@@ -14,89 +13,7 @@ import type {GroundedBoard} from '../src/agents/research/pcb-pour.ts'
 import type {PcbTarget} from '../src/agents/research/pcb-transfer.ts'
 import {pourFixture,rect} from './research-pcb-pour-fixture.ts'
 import {routeBoard} from './research-pcb-route-fixture.ts'
-
-const zip=(entries:Record<string,string>)=>buildZip(Object.entries(entries).map(([name,value])=>({name,data:Buffer.from(value)})))
-const mm=(n:number)=>(n*0.0254).toFixed(5)
-const xy=(x:number,y:number)=>`G01X${Math.round(x*2540)}Y${Math.round(y*2540)}`
-const format=(body:string)=>`G04 Example*\n%FSLAX45Y45*%\n%MOMM*%\n${body}\nM02*\n`
-const roundRect='%AMRoundRect*1,1,$1,$2,$3*1,1,$1,$4,$5*1,1,$1,0-$2,0-$3*1,1,$1,0-$4,0-$5*20,1,$1,$2,$3,$4,$5,0*20,1,$1,$4,$5,0-$2,0-$3,0*20,1,$1,0-$2,0-$3,0-$4,0-$5,0*20,1,$1,0-$4,0-$5,$2,$3,0*4,1,4,$2,$3,$4,$5,0-$2,0-$3,0-$4,0-$5,$2,$3,0*%'
-
-// Re-create only the export formats. All coordinates and net names come from the tested SDK fixture.
-function packageData(board:GroundedBoard){
-  const {lines,placed}=board,vias=[...board.vias,...board.ground.stitches]
-  const {parts}=placed.placement.snapshot,{minX,minY,maxX,maxY}=placed.request.board
-  const pads=parts.flatMap(p=>p.pads),pth=pads.filter(a=>a.hole)
-  function artwork(layer:number,kind:'mask'|'paste'|'copper'='copper'){
-    const ap:string[]=[],cmd:string[]=[]
-    const put=(tool:string,body:string)=>{
-      const id=ap.length+10;ap.push(`%ADD${id}${tool}*%`);cmd.push(`G54D${id}*`,body)
-    }
-    const expansion=kind==='mask'?4:0
-    for(const p of pads.filter(p=>p.layer===layer||kind!=='paste'&&p.plated)){
-      const [w,h]=p.rotation%180?[p.h,p.w]:[p.w,p.h],d=(p.round??0)*Math.min(w,h)/100
-      const a=mm((w-d)/2),b=mm((h-d)/2)
-      const tool=p.shape==='ELLIPSE'?'C,'+mm(w+expansion):p.shape==='OVAL'?`O,${mm(w+expansion)}X${mm(h+expansion)}`:
-        d+expansion?`RoundRect,${mm(d+expansion)}X-${a}X-${b}X-${a}X${b}`:`R,${mm(w)}X${mm(h)}`
-      put(tool,xy(p.x,p.y)+'D03*')
-    }
-    if(kind==='copper'){
-      for(const f of board.ground.observation.poured.find(p=>p.layer===layer)!.fills){
-        const paths=f.path.map(p=>{
-          const coords=p.filter(v=>typeof v==='number'),points:string[]=[]
-          while(coords.length)points.push(xy(coords.shift()!,coords.shift()!)+(points.length?'D01*':'D02*'))
-          return points.join('\n')
-        })
-        if(f.fill)cmd.push('G36*',...paths,'G37*')
-        else put('C,'+mm(f.lineWidth),paths.join('\n'))
-      }
-      for(const v of vias)put('C,'+mm(v.diameter),xy(v.x,v.y)+'D03*')
-      for(const l of lines.filter(l=>l.layer===layer))put('C,'+mm(l.width),xy(l.x2,l.y2)+'D02*\n'+xy(l.x1,l.y1)+'D01*')
-    }
-    if(ap.some(a=>a.includes('RoundRect')))ap.unshift(roundRect)
-    return format([...ap,'G75*',...cmd].join('\n'))
-  }
-  function drill(holes:{x:number,y:number,hole:number|null}[]){
-    const tools=holes.map((a,i)=>`T0${i+1}C${mm(a.hole!)}`),hits=holes.map((a,i)=>`T0${i+1}\nX${mm(a.x)}Y${mm(a.y)}`)
-    return [';TYPE=PLATED','M48','METRIC,LZ,0000.00000',...tools,'%','G05','G90',...hits,'M30'].join('\n')
-  }
-  const outline=[[minX,maxY],[maxX,maxY],[maxX,minY],[minX,minY],[minX,maxY]].map(([x,y],i)=>xy(x,y)+(i?'D01*':'D02*'))
-  const pins=parts.flatMap(p=>p.pads.flatMap(a=>{
-    const row=[p.ref+'_'+a.number,a.x,a.y,p.layer===1?'T':'B',a.plated?'DIP':'SMD',a.net,
-      {RECT:'R',OVAL:'O',ELLIPSE:'C'}[a.shape],a.w,a.h,a.hole??0,a.hole??0,a.rotation]
-    return a.plated?[row,row]:[row]
-  }))
-  const gerber:Record<string,string>={
-    'Gerber_TopLayer.GTL':artwork(1),'Gerber_BottomLayer.GBL':artwork(2),
-    'Layer.GTS':artwork(1,'mask'),'Layer.GBS':artwork(2,'mask'),'Layer.GTP':artwork(1,'paste'),
-    'Gerber_BoardOutlineLayer.GKO':format('%ADD10C,0.254*%\nG75*\nG54D10*\n'+outline.join('\n')),
-    'Drill_PTH_Through.DRL':drill([...pth,...vias]),'Drill_PTH_Through_Via.DRL':drill(vias),
-    'FlyingProbeTesting.json':JSON.stringify({lengthUnit:'mil',
-      components:{fields:['COMPONENT_NAME','LAYER','X_COORDINATE','Y_COORDINATE','ANGLE'],
-        rows:parts.map(p=>[p.ref,p.layer===1?'T':'B',p.x,p.y,p.rotation])},
-      pins:{fields:['PIN_NAME','PIN_X','PIN_Y','LAYER','PIN_TYPE','NET_NAME','PAD_SHAPE','PAD_SIZEX','PAD_SIZEY','HOLE_SIZE','HOLE_LEN','PAD_ANGLE'],rows:pins}})
-  }
-  if(pads.some(p=>p.layer===2))gerber['Layer.GBP']=artwork(2,'paste')
-  const values:string[]=[],rows=[['Quantity','Designator','Footprint','Manufacturer Part','Manufacturer','Supplier Part','Supplier'],
-    ...parts.map(({ref},i)=>[1,ref,'PKG',ref,'Example','C'+(i+1),'LCSC'])]
-  const cells=rows.map((row,i)=>`<row r="${i+1}">`+row.map((v,j)=>{
-    const key=String.fromCharCode(65+j)+(i+1),s=typeof v==='string'
-    return `<c r="${key}"${s?' t="s"':''}><v>${s?values.push(v)-1:v}</v></c>`
-  }).join('')+'</row>').join('')
-  const bom:Record<string,string>={
-    '[Content_Types].xml':'<Types/>','_rels/.rels':'<Relationships/>',
-    'xl/workbook.xml':'<workbook><sheets><sheet sheetId="1" name="bomxlsx" state="visible" r:id="rId4"/></sheets></workbook>',
-    'xl/_rels/workbook.xml.rels':'<Relationships><Relationship Id="rId4" Type="example/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-    'xl/sharedStrings.xml':'<sst>'+values.map(v=>`<si><t>${v}</t></si>`).join('')+'</sst>',
-    'xl/worksheets/sheet1.xml':`<worksheet><sheetData>${cells}</sheetData></worksheet>`
-  }
-  const pick=['Designator\tDevice\tFootprint\tMid X\tMid Y\tRef X\tRef Y\tPad X\tPad Y\tPins\tLayer\tRotation\tSMD\tSupplier',
-    ...parts.map(({ref,x,y,pads,rotation,layer})=>{
-      const first=pads.find(a=>a.number==='1')!
-      return [ref,ref,'PKG',...[x,y,x,y,first.x,first.y].map(n=>(n*0.0254).toFixed(3)+'mm'),
-        pads.length,layer===1?'T':'B',rotation,first.hole?'No':'Yes','LCSC'].map(v=>`"${v}"`).join('\t')
-    })].join('\r\n')
-  return {gerber,bom,pick}
-}
+import {format,mm,mockManufacture,packageData,xy,zip} from './research-pcb-fab-fixture.ts'
 
 async function fixture(t:TestContext,stitched=false){
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'agent-fab-')))
@@ -111,24 +28,11 @@ async function fixture(t:TestContext,stitched=false){
     if(state.fault==='switched')f.state.project='wrong'
     if(state.fault==='drift')f.traces[0].lineWidth++
     if(state.fault==='replaced'&&name==='bom')writeFileSync(join(dir,'build','fab-pending','gerber.zip'),'other')
+    if(state.fault==='mask-replaced'&&name==='bom')writeFileSync(join(dir,'build','pcb-mask-source.json'),'{}')
     if(state.fault==='timeout')throw Error('private')
     return new Blob([new Uint8Array(b)])
   }
-  for(const p of f.pads)Object.assign(p,{solderMaskAndPasteMaskExpansion:{topSolderMask:2,bottomSolderMask:2,topPasteMask:0,bottomPasteMask:0}})
-  const lib_Footprint={getDocumentSource:(uuid:string)=>{
-    const header=uuid==='fJ1',size=header?60:12
-    const meta='{"type":"META","id":"META"}||{"title":"PKG"}|\n'
-    return meta+['1','2'].map(num=>JSON.stringify({type:'PAD',id:'p'+num})+'||'+JSON.stringify({num,layerId:header?12:1,
-      centerX:(num==='1'?-1:1)*(header?50:20),centerY:0,padAngle:0,defaultPad:{padType:'RECT',width:size,height:size},
-      topSolderExpansion:state.fault==='mask'&&calls.length?1.95:2,bottomSolderExpansion:2,topPasteExpansion:0,bottomPasteExpansion:0})+'|').join('\n')
-  }}
-  Object.assign(f.eda,{lib_Footprint,pcb_ManufactureData:{
-    getGerberFile:(_name:string,_color:boolean,unit:string,...options:unknown[])=>{
-      assert.equal(unit,'mm');assert(!JSON.stringify(options).includes('TearDrop'))
-      return file('gerber',zip(data.gerber))},
-    getBomFile:(_name:string,type:string)=>{assert.equal(type,'xlsx');return file('bom',zip(data.bom))},
-    getPickAndPlaceFile:()=>file('pickplace',Buffer.from('\ufeff'+data.pick,'utf16le'))
-  }})
+  mockManufacture(f,data,file,()=>state.fault==='mask'&&calls.length>0)
   const {target,read,record}=f,run=(root=dir)=>exportFabrication(target,r.value,root,{read,record})
   return {...f,run,board:r.value,data,calls,dir,stateFab:state,output:join(dir,'build','fab')}
 }
@@ -351,6 +255,28 @@ test('实心铺铜、独立描边与孔在区域内逐条匹配，拒绝遗漏�
     assert.notEqual(s,text);assert.throws(()=>check(text))
   }
   fill.lineWidth=8;assert.throws(()=>check(s))
+})
+
+test('铺铜孔之间的往返接缝可从真实拐点出发，去掉接缝后仍逐点核对轮廓',async t=>{
+  const {board}=await fixture(t),key='Gerber_TopLayer.GTL'
+  const outer=[[5,10],[35,10],[35,30],[5,30],[5,10]]
+  const first=[[10,20],[10,25],[20,25],[22,20],[20,15],[10,15],[10,20]]
+  const second=[[25,20],[25,23],[30,23],[30,17],[25,17],[25,20]]
+  const path=[outer,first,second].map(p=>[...p[0],'L',...p.slice(1).flat()])
+  board.ground.observation.poured[0].fills.push({id:'nested-seams',fill:true,lineWidth:0,path})
+  const files=packageData(board).gerber,region=files[key].match(/G36\*[^]*?G37\*/g)!.at(-1)!
+  const seam=[5,20],corner=first[3]
+  const display=(hole:number[][],turn=corner,returnTo=corner)=>{
+    const points=[...outer.slice(0,-1),seam,...first.slice(0,3),turn,...hole,returnTo,...first.slice(4),seam,outer[0]]
+    return ['G36*',...points.map(([x,y],i)=>xy(x,y)+(i?'D01*':'D02*')),'G37*'].join('\n')
+  }
+  const check=(text:string)=>compareGerber(new Map(Object.entries({...files,[key]:files[key].replace(region,text)})),board)
+  check(region)
+  check(display(second))
+  assert.throws(()=>check(display(second,[22.01,20],[22.01,20])))
+  assert.throws(()=>check(display(second,corner,[22.01,20])))
+  assert.throws(()=>check(display(second.toReversed())))
+  assert.throws(()=>check(display(second.map(([x,y])=>[x+1,y]))))
 })
 
 test('实测双面铺铜用 G36 折线和往返接缝，8 mil 圆弧描边及 10 mil 热焊独立核验',async t=>{
@@ -576,6 +502,8 @@ test('ZIP 截断、CRC 损坏以及重封并重算摘要的错网均被独立拒
 })
 
 test('导出期间替换已写文件时保留失败批次，不建立正式制造目录',async t=>{
-  const f=await fixture(t);f.stateFab.fault='replaced'
-  assert(!(await f.run()).ok);assert(!existsSync(f.output));assert(existsSync(join(f.dir,'build','fab-pending')))
+  for(const fault of ['replaced','mask-replaced']){
+    const f=await fixture(t);f.stateFab.fault=fault
+    assert(!(await f.run()).ok);assert(!existsSync(f.output));assert(existsSync(join(f.dir,'build','fab-pending')))
+  }
 })

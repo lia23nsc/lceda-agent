@@ -22,7 +22,7 @@ function exitAt(p:Piece,{pin,shape}:Terminal,l:Trace,t:number,forward:boolean,wi
     let v:number
     if(e.arc){
       if(shape!=='circle')continue
-      const a=e.arc,r=a.radius-offset,h=dir*(dx*(a.x-x1)+dy*(a.y-y1))/length
+      const a=e.arc,h=dir*(dx*(a.x-x1)+dy*(a.y-y1))/length
       if(Math.hypot(a.x-pin.x,a.y-pin.y)>0.065||Math.abs(a.radius-radius-p.offset-pourClearanceMil-0.1)>0.05+eps)continue
       // A neighbouring clearance may truncate the arc. Intersect the near side of the
       // circular stroke cap at a real end only, never an intermediate subdivision.
@@ -34,7 +34,10 @@ function exitAt(p:Piece,{pin,shape}:Terminal,l:Trace,t:number,forward:boolean,wi
         const q={x:x1+dx*at,y:y1+dy*at}
         if(Math.hypot(q.x-pin.x,q.y-pin.y)<=bound&&p.covers(q,width/2))cap=at
       }
-      const d=(dx*(a.y-y1)-dy*(a.x-x1))/length
+      // When the return is wider than the outline, a rounded intersection can
+      // fall just inside the void. Round toward copper, then recheck full coverage.
+      const rounding=offset<0?Math.min(eps/10,8*Number.EPSILON*Math.max(Math.abs(a.x),Math.abs(a.y),length)):0
+      const r=a.radius-offset+rounding,d=(dx*(a.y-y1)-dy*(a.x-x1))/length
       v=dir*(h+Math.sqrt(r*r-d*d))/length
       if(!along(v))continue
       const x=x1+dx*v,y=y1+dy*v

@@ -4,8 +4,9 @@ import {compileProposal,type Candidate} from '../src/agents/research/compile.ts'
 import {placePcb,readPlacedPcb,type PlacedBoard} from '../src/agents/research/pcb-place-run.ts'
 import {readPcb} from '../src/agents/research/pcb-transfer.ts'
 import {planSheets} from '../src/agents/research/sheets.ts'
+import type {seedFixture} from './research-pcb-stack-seed-fixture.ts'
 
-export async function pcbFixture(){
+export async function pcbFixture(copy?:ReturnType<typeof seedFixture>){
   const refs=['C1','J1','U1'],nets=['VCC','GND'],pins=nets.map((name,i)=>({number:String(i+1),name}))
   const candidates:Candidate[]=refs.map((ref,i)=>({id:'K'+(i+1),source:ref,query:ref,purpose:'供电',
     identity:{manufacturer:'Example',mpn:ref,package:'P'},pins:pins.map(({number,name})=>({
@@ -22,9 +23,11 @@ export async function pcbFixture(){
     net,primitiveId:ref+net,line:[x-40,y+i*20,x-20,y+i*20]})))
   const intent={area:page.area,partCount:refs.length,expectedLabels:tracks.map(t=>t.net),expectedRoutes:tracks.map(({net,line:[x,y,z,w]})=>
     routeKey(net,[{x,y},{x:z,y:w}]))}
-  const binding={projectId:'p',schematicUuid:'sch',pages:[{id:page.id,pageUuid:'a',intent}]}
+  const {projectId,schematicUuid,pageUuid,pcbUuid}=copy?.seed.target??{projectId:'p',schematicUuid:'sch',pageUuid:'a',pcbUuid:'pcb'}
+  const binding={projectId,schematicUuid,pages:[{id:page.id,pageUuid,intent}],...(copy?{pcbUuid}:{})}
   const uniqueIds=Object.fromEntries(refs.map(ref=>[ref,'uid'+ref]))
-  const target={input,plan,binding,pcbUuid:'pcb',uniqueIds},state={active:'a',project:'p',pcb:'pcb',fault:'',count:2}
+  const target={input,plan,binding,pcbUuid,uniqueIds,...(copy?{stack:copy.seed}:{})}
+  const state={active:pageUuid,project:projectId,pcb:pcbUuid,fault:'',count:copy?4:2}
   const link=(uuid:string)=>({libraryUuid:'lib',uuid}),events:string[]=[]
   const schematic=page.parts.map(({ref,x,y,lcsc})=>({primitiveId:ref,designator:ref,x,y,uniqueId:'uid'+ref,
     manufacturer:'Example',manufacturerId:ref,supplier:'LCSC',supplierId:lcsc,component:link('d'+ref),symbol:link('s'+ref),footprint:link('f'+ref)}))
@@ -39,8 +42,8 @@ export async function pcbFixture(){
   const attrs=refs.map(ref=>({primitiveId:'attr'+ref,parentPrimitiveId:ref,layer:3,key:'Designator',value:ref}))
   const empty={getAll:()=>[]},extras:unknown[]=[]
   const eda={
-    dmt_Project:{getCurrentProjectInfo:()=>({uuid:state.project})},
-    dmt_Board:{getAllBoardsInfo:()=>[{schematic:{uuid:'sch',page:[{uuid:'a'}]},pcb:{uuid:state.pcb}}]},
+    dmt_Project:{getCurrentProjectInfo:()=>({uuid:state.project}),getProjectInfo:()=>copy?.owner},
+    dmt_Board:{getAllBoardsInfo:()=>[{schematic:{uuid:schematicUuid,page:[{uuid:pageUuid}]},pcb:{uuid:state.pcb}}]},
     dmt_EditorControl:{openDocument:(id:string)=>{state.active=id},waitForDocumentReady:()=>true},
     dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:state.active,parentProjectUuid:state.project})},
     sch_Document:{waitForAllDocsConsistent:()=>({ok:true})},
@@ -50,10 +53,10 @@ export async function pcbFixture(){
     sch_Primitive:{getPrimitivesBBox:([id]:string[])=>id==='frame'?frame:box},
     sch_PrimitiveWire:{getAll:()=>tracks},sch_PrimitiveAttribute:{getAll:()=>tracks.map(t=>({value:t.net,
       parentPrimitiveId:t.primitiveId,primitiveId:'attr'+t.primitiveId,valueVisible:true}))},
-    sch_Drc:{check:()=>state.fault==='erc'?[{}]:[]},sch_Net:{getCurrentProjectAllNets:()=>[{schematicUuid:'sch',
-      nets:nets.map(net=>({net,wires:refs.map(ref=>({pageUuid:'a',id:ref+net,globalNetName:net}))}))}]},
+    sch_Drc:{check:()=>state.fault==='erc'?[{}]:[]},sch_Net:{getCurrentProjectAllNets:()=>[{schematicUuid,
+      nets:nets.map(net=>({net,wires:refs.map(ref=>({pageUuid,id:ref+net,globalNetName:net}))}))}]},
     sch_ManufactureData:{getNetlistFile:(_:string,type:string)=>({text:()=>type==='Protel2'?'PROTEL NETLIST 2.0\n'+nets.map((n,i)=>
-      '(\n'+n+'\n'+refs.map(r=>r+'-'+(i+1)).join('\n')+'\n)').join('\n'):JSON.stringify({projectId:'p',components:Object.fromEntries(
+      '(\n'+n+'\n'+refs.map(r=>r+'-'+(i+1)).join('\n')+'\n)').join('\n'):JSON.stringify({projectId,components:Object.fromEntries(
         schematic.map(({uniqueId,designator})=>[uniqueId,{props:{'Unique ID':uniqueId,Designator:designator},
           pinInfoMap:Object.fromEntries(pins.map(p=>[p.number,{...p,net:p.name}]))}]))})})},
     pcb_Layer:{getTheNumberOfCopperLayers:()=>state.count,getAllLayers:()=>[1,2].map(id=>({id,type:'SIGNAL',layerStatus:1})),
@@ -97,6 +100,7 @@ export async function pcbFixture(){
       return state.fault!=='failed'
     }}
   }
+  if(copy)Object.assign(eda,{pcb_Layer:copy.extra.pcb_Layer,sys_FileManager:copy.extra.sys_FileManager})
   const read=async(code:string)=>structuredClone(await new Function('eda','return (async()=>{'+code+'})()')(eda))
   const baseline=await readPcb(target,read);assert(baseline.ok,JSON.stringify(baseline))
   const request={snapshot:baseline.value,ports:[{ref:'J1',edge:'left' as const}],

@@ -7,8 +7,9 @@ import test from 'node:test'
 import {compileProposal,type Candidate} from '../src/agents/research/compile.ts'
 import type {SheetIO} from '../src/agents/research/sheet-draw.ts'
 import {runSheets,type SavedSheets} from '../src/agents/research/sheet-run.ts'
+import {seedFixture} from './research-pcb-stack-seed-fixture.ts'
 
-function fixture(){
+function fixture(copy?:ReturnType<typeof seedFixture>){
   const pins=[{number:'1',name:'A'},{number:'2',name:'B'}],identity={mpn:'TEST',manufacturer:'Example',package:'P'}
   const candidate:Candidate={id:'K1',identity,source:'system',query:'TEST',purpose:'接口',pins:pins.map(({number,name})=>({
     number,label:name,role:'passive',policy:number==='1'?'connect':'must-open',evidenceIds:['e']}))}
@@ -17,11 +18,11 @@ function fixture(){
   assert(compiled.ok)
   const library=new Map(parts.map(({ref})=>[ref,{...identity,lcsc:'C1',libraryUuid:'lib',deviceUuid:'d',symbolUuid:'s',footprintUuid:'f',pins,pads:2}]))
   const input={design:{compiled:compiled.value,library},modules:parts.map(({ref})=>({id:ref,refs:[ref]})),separate:true}
-  const first={projectId:'p',sessionId:'new',schematicUuid:'sch',schematicName:'S',pageUuid:'a',pageName:'A'}
+  const first={projectId:'p',sessionId:'new',schematicUuid:'sch',schematicName:'S',pageUuid:'a',pageName:'A',...copy?.seed.target}
   const state={project:'p',page:'a',fault:''},events:string[]=[],records=new Set<string>()
   const uid=(ref:string)=>(state.fault==='uid'||state.fault==='renumber'&&events.includes('save:b')?'changed-':'id-')+ref
-  const entry=(uuid:string)=>({uuid,name:uuid.toUpperCase(),parentSchematicUuid:'sch'})
-  const pages=[entry('a')],devices=new Map<string,{x:number,y:number,designator:string}>()
+  const entry=(uuid:string)=>({uuid,name:uuid.toUpperCase(),parentSchematicUuid:first.schematicUuid})
+  const pages=[entry(first.pageUuid)],devices=new Map<string,{x:number,y:number,designator:string}>()
   const wires:{primitiveId:string,pageUuid:string,net:string,line:number[]}[]=[]
   const local=()=>wires.filter(w=>w.pageUuid===state.page),link=(uuid:string)=>({libraryUuid:'lib',uuid})
   const marked=new Set<string>()
@@ -29,11 +30,11 @@ function fixture(){
     return {x:x-30,y:y+10-i*20,pinId:number,pinNumber:number,pinName:name,side:'left',length:10,
       noConnected:state.fault!=='ncLost'&&marked.has(key),toAsync:()=>({setState_NoConnected:assert.ok,
         done:()=>{events.push('mark:'+key);marked.add(key)}})}})
-  const eda={
+  const eda={...copy?.extra,
     sys_Environment:{getUserInfo:()=>({ok:true})},
-    dmt_Project:{getCurrentProjectInfo:()=>state.project?{uuid:state.project}:null,waitForReady:()=>true,
+    dmt_Project:{getCurrentProjectInfo:()=>state.project?{uuid:state.project}:null,getProjectInfo:()=>copy?.owner,waitForReady:()=>true,
       getReadyState:()=>state.project?'ready':'notLoaded',openProject:(id:string)=>{state.project=id;return true}},
-    dmt_Board:{getAllBoardsInfo:()=>[{name:'Board1',pcb:{uuid:state.fault==='pcb'?'replaced':'pcb'},schematic:{uuid:'sch',name:'S',page:pages}}]},
+    dmt_Board:{getAllBoardsInfo:()=>[{name:'Board1',pcb:{uuid:state.fault==='pcb'?'replaced':first.pcbUuid??'pcb'},schematic:{uuid:first.schematicUuid,name:'S',page:pages}}]},
     dmt_Schematic:{createSchematicPage:()=>{events.push('create');pages.push(entry('b'));return 'b'},getSchematicPageInfo:entry},
     dmt_EditorControl:{openDocument:(id:string)=>{events.push('activate:'+id);state.page=id},waitForDocumentReady:()=>true},
     dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:state.page,parentProjectUuid:state.project})},
@@ -45,6 +46,7 @@ function fixture(){
     }},
     sch_PrimitiveComponent:{getAll:(kind:string)=>{
       if(kind==='sheet')return [{primitiveId:'frame'}]
+      if(state.fault==='occupied'&&kind==='netport')return [{}]
       const d=devices.get(state.page)
       return d?[{...d,primitiveId:d.designator,uniqueId:uid(d.designator),manufacturer:'Example',manufacturerId:'TEST',supplier:'LCSC',supplierId:'C1',
         component:link('d'),symbol:link('s'),footprint:link('f')}]:[]
@@ -52,10 +54,10 @@ function fixture(){
     sch_Primitive:{getPrimitivesBBox:([id]:string[])=>id==='frame'?{minX:0,minY:0,maxX:1170,maxY:825}:{minX:200,minY:200,maxX:800,maxY:600}},
     sch_PrimitiveWire:{getAll:local},sch_PrimitiveAttribute:{getAll:()=>local().map(w=>({primitiveId:'label',value:w.net,valueVisible:true,parentPrimitiveId:w.primitiveId}))},
     sch_Drc:{check:()=>state.fault==='erc'?[{warning:true}]:[]},
-    sch_Net:{getCurrentProjectAllNets:()=>[{schematicUuid:'sch',nets:[{net:'BUS',wires:wires.map(w=>({pageUuid:w.pageUuid,id:w.primitiveId,globalNetName:w.net}))}]}]},
+    sch_Net:{getCurrentProjectAllNets:()=>[{schematicUuid:first.schematicUuid,nets:[{net:'BUS',wires:wires.map(w=>({pageUuid:w.pageUuid,id:w.primitiveId,globalNetName:w.net}))}]}]},
     sch_ManufactureData:{getNetlistFile:(_:string,type:string)=>({text:()=>type==='Protel2'?
       `PROTEL NETLIST 2.0\n(\nBUS\nJ1-1\nJ2-${state.fault==='global'?2:1}\n)`:
-      JSON.stringify({projectId:'p',components:Object.fromEntries(parts.map(({ref})=>[uid(ref),{
+      JSON.stringify({projectId:first.projectId,components:Object.fromEntries(parts.map(({ref})=>[uid(ref),{
         props:{'Unique ID':uid(ref),Designator:ref},pinInfoMap:{1:{...pins[0],net:'BUS'},2:{...pins[1],net:''}}}]))})})}
   }
   const io:SheetIO={read:async code=>structuredClone(await new Function('eda','return (async()=>{'+code+'})()')(eda)),
@@ -73,6 +75,43 @@ function fixture(){
   const run=(saved?:SavedSheets)=>runSheets(input,ctx,saved)
   return {run,input,ctx,state,wires,events,records,pages,saves:()=>events.filter(e=>e.startsWith('save:'))}
 }
+
+test('四层副本先验回执再开窗，核实空板后绘图，重开前复核同一叠层，异常不重放',async t=>{
+  const {drawStackModules}=await import('../src/agents/research/draw.ts')
+  const root=mkdtempSync(join(realpathSync(tmpdir()),'sheets-stack-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  for(const fault of ['receipt','reuse','owner','pcb','occupied','via','switched','drift','valid']){
+    const copy=seedFixture(),{seed}=copy
+    if(fault==='receipt')seed.saved.phys.pop()
+    if(fault==='owner')copy.owner.teamUuid='foreign'
+    if(fault==='via')Object.assign(copy.extra,{pcb_PrimitiveVia:{getAll:()=>[{}]}})
+    const {input,ctx,state,pages,saves,events}=fixture(copy),closed:string[]=[]
+    if(fault==='switched'){
+      const read=copy.extra.sys_FileManager.getDocumentSource
+      copy.extra.sys_FileManager.getDocumentSource=()=>{state.page='other';return read()}
+    }
+    let round=0,creates=0
+    state.fault=fault
+    const io:DrawSession={list:async()=>[],open:async()=>{
+      state.project='';state.page='';round++
+      if(round===2){pages.reverse();if(fault==='drift')copy.current.phys.pop()}
+      return fault==='reuse'?seed.reopened.sessionId:'s'+round
+    },create:async()=>{creates++;throw Error('unexpected')},invoke:async(_,code)=>ctx.read(code),
+      close:async id=>{closed.push(id);return {status:'closed',sessionId:id}},
+      call:async(_,args)=>({ok:true,data:await ctx.place(ctx.first,args)})}
+    const dir=join(root,fault),result=await drawStackModules(input,dir,seed,{...io,geometry:ctx.geometry,wire:ctx.wire,label:ctx.label})
+    assert.equal(result.ok,fault==='valid',fault+JSON.stringify(result.ok?'':result))
+    assert.equal(creates,0);assert.equal(existsSync(join(dir,'pass.json')),result.ok)
+    if(fault==='receipt')assert.equal(round,0)
+    if(fault==='reuse')assert.equal(closed.length,0)
+    if(fault==='switched'){assert(!result.ok&&result.issues[0].code==='CLEANUP_PENDING');assert.deepEqual(closed,[])}
+    if(fault==='drift'||result.ok){
+      assert.deepEqual(saves(),['save:'+seed.target.pageUuid,'save:b'])
+      assert.deepEqual(closed,['s1','s2'])
+      if(result.ok){assert.equal(result.value.reopened.binding.pcbUuid,seed.target.pcbUuid);assert.equal(result.value.reopened.summary.pages,2)}
+    }else assert(!events.some(s=>s==='create'||s.startsWith('place:')||s.startsWith('save:')),fault)
+  }
+})
 
 test('多页工程仅接管新窗口，跨页独立放置，重开不要求首页排第一，不得改写或遗漏图页',async t=>{
   const {drawModules}=await import('../src/agents/research/draw.ts')

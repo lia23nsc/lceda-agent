@@ -26,7 +26,7 @@ export function routeMeasure(withPour=false){return `${pcbInventory(true,withPou
     await check();return {board,copper:{lines,vias}};
   };`}
 const measure=routeMeasure()
-export {checks as routeChecks,inspect as inspectRoute,type Measurement}
+export {checks as routeChecks,inspect as inspectRoute,type Measurement,bindLines,ownedIds}
 
 // A zero-length first page is insufficient if there is a cursor or an inconsistent total.
 const checks=`
