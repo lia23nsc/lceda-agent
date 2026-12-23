@@ -27,6 +27,15 @@ test('系统规划与逻辑目录互斥，资料或条件有误时不得调用�
   await researchCommand([...args.slice(0,-1),...draw,...pcb])
   const r=JSON.parse(reports.pop()!)
   assert.deepEqual([r.issues[0].path,r.projectWritten,r.http],['/pcb/input',false,0])
+  const board={minX:0,minY:0,maxX:1600,maxY:1200,marginMil:40,gapMil:20,maxBypassMm:5,minThermalMm:10}
+  const rules={signalMil:7,powerMil:10,groundMil:10,clearanceMil:6,edgeMil:12,stepMil:5,viaHoleMil:12,viaDiameterMil:24}
+  for(const hole of [24,12]){
+    writeFileSync(pcb[1],JSON.stringify({version:2,board,ports:[],rules:{...rules,viaHoleMil:hole}}))
+    await researchCommand([...args.slice(0,-1),...draw,...pcb])
+    const reported=JSON.parse(reports.pop()!)
+    assert.equal(reported.issues[0].path==='/pcb/input',hole===24)
+    assert.deepEqual([reported.status,reported.projectWritten,reported.http],['BLOCKED',false,0])
+  }
   for(const file of ['source.pdf','sensor.pdf'])writeFileSync(join(dir,file),'private-content')
   const input={version:1,conditions:{},documents:{controller:'source.pdf',sensor:'sensor.pdf'}}
   for(const [raw,code] of [[{...input,version:2},'INPUT_INVALID'],[{...input,mpn:'private-name'},'INPUT_INVALID'],

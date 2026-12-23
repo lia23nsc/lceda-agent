@@ -124,9 +124,14 @@ export async function researchCommand([goal,...args]:string[]){
     const {binding,receipt,plan:pages,input:sheets}=reopened
     const pcb=await buildPcb({input:sheets,plan:pages,binding,pcbUuid:binding.pcbUuid!,uniqueIds:receipt.uniqueIds},mechanical.value,join(output,'pcb'))
     if(!pcb.ok)return report('BLOCKED',{...verified,issues:pcb.issues})
-    const {snapshot,ports,thermal,capacitors}=pcb.value.placement
-    return report('PCB_PLACEMENT_VERIFIED',{...verified,pcb:{parts:snapshot.parts.length,pads:snapshot.parts.flatMap(p=>p.pads).length,
-      ports,thermal,capacitors:capacitors.length,layers:snapshot.layers.layerCount,windowsClosed:true}})
+    const {snapshot,ports,thermal,capacitors}='placement' in pcb.value?pcb.value.placement:pcb.value.placed.placement
+    const summary={parts:snapshot.parts.length,pads:snapshot.parts.flatMap(p=>p.pads).length,
+      ports,thermal,capacitors:capacitors.length,layers:snapshot.layers.layerCount,windowsClosed:true}
+    if('route' in pcb.value){
+      const {lines,vias,drc,ratlines,route:{loops,exits}}=pcb.value
+      return report('PCB_ROUTING_VERIFIED',{...verified,pcb:{...summary,lines:lines.length,vias:vias.length,drc,ratlines,loops,exits}})
+    }
+    return report('PCB_PLACEMENT_VERIFIED',{...verified,pcb:summary})
   }
   const brief=designBrief(goal)
   let table:TruthTable|undefined

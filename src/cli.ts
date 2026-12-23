@@ -67,7 +67,7 @@ function usage(): void {
   wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]
       核查器件或编译网表，向模型发送手册摘录并按需开启嘉立创只读查库。--blind 跳过工程经验。
   wish agent research "需求" --online --system 仓外系统条件 (--netlist | --draw 仓外新目录 [--pcb 仓外机械条件])
-      依照已审核的主控与传感器资料规划单电源温湿度采集系统。加 --pcb 后将核对封装、导入双层 PCB、布局并重开核查。
+      依照已审核的主控与传感器资料规划单电源温湿度采集系统。--pcb 版本 1 执行双层布局，版本 2 按 rules 继续布线并重开核查。
   wish agent power-review <已验收目录> [规则.json]
   wish agent power-plan <需求.json> [--budget-only | [--from 已验收目录] [--build 新目录]]
   wish agent typec-reference <新目录> (--reference-parts | --auto-parts) --require-fab [--deterministic] [--goal "需求"] [--max-steps 24]
