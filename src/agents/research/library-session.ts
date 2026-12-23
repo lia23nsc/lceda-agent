@@ -12,10 +12,10 @@ export type LibrarySession={
   invoke:(id:string,code:string)=>Promise<unknown>,close:(id:string)=>Promise<unknown>
 }
 
-export function cliSession():LibrarySession{
+export function cliSession(options:{timeoutMs?:number}={}):LibrarySession{
   const cliPath=locateCli(process.env.LCEDA_CLI).path
   if(!cliPath)throw Error('CLI unavailable')
-  const opts={cliPath,retries:0,timeoutMs:25000}
+  const opts={cliPath,retries:0,timeoutMs:options.timeoutMs??25000}
   function value(r:{ok:boolean,value?:unknown}){
     if(r.ok!==true)throw Error('CLI call failed')
     return r.value
