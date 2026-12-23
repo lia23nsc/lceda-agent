@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import type {GroundedBoard} from './pcb-pour.ts'
-import {pieces,readContour,type Path} from './pcb-pour-geometry.ts'
+import {pieces,readContour,type Path,type PourFill} from './pcb-pour-geometry.ts'
+import type {Copper,RouteInput} from './pcb-route-check.ts'
 import type {PcbPad,PcbPart} from './pcb-transfer.ts'
 
 type Aperture={shape:string,w:number,h:number,diameter?:number}
@@ -301,29 +302,34 @@ function openings(side:PcbPad[],layer:1|2,evidence?:MaskEvidence[]){
   return {masks,stencil,regions}
 }
 
-/** Validate every copper object and every plated hole against the approved, read-back board. */
-export function compareGerber(files:Map<string,string>,board:GroundedBoard,masks?:MaskEvidence[]){
-  const {placed:{placement:{snapshot:{layers,parts}},request,outline},ground,lines}=board
-  const vias=[...board.vias,...ground.stitches],observation=structuredClone(ground.observation),{poured}=observation
+type Artwork=Copper & {parts:PcbPart[],board:RouteInput['board'],width:number,order:number[]}
+
+/** Compare artwork only. The two entry points separately verify their own stack and return geometry. */
+export function compareArtwork<T extends {poured:{layer:number,fills:PourFill[]}[]}>(files:Map<string,string>,
+  {parts,board,width,order,lines,vias}:Artwork,raw:T,masks?:MaskEvidence[]){
+  const observation=structuredClone(raw),{poured}=observation,inner=order.slice(1,-1)
   let chords=0
-  assert(poured.length===2)
-  assert.deepEqual(layers.copperOrder,[1,2])
+  assert.deepEqual(order,inner.length?[1,15,16,2]:[1,2])
+  assert.deepEqual(poured.map(p=>p.layer).sort((a,b)=>a-b),inner.length?inner:order)
   assert(masks===undefined||Array.isArray(masks))
   const layersByExt=new Map<string,string>(),pending=masks?.slice()
   const through='Drill_PTH_Through.DRL',viaFile='Drill_PTH_Through_Via.DRL',test='FlyingProbeTesting.json'
   const measured=probe(files.get(test)!,parts),pads=measured.flatMap(p=>p.pads),holes=pads.filter(p=>p.plated)
   for(const [name,value] of files){
     if([through,viaFile,test,'PCB下单必读.txt'].includes(name))continue
-    const ext=/^[^./]+\.(GTL|GBL|GKO|GTS|GBS|GTP|GBP|GTO|GBO|GDL|GDD)$/.exec(name)?.[1]
+    const ext=/^[^./]+\.(GTL|GBL|GKO|GTS|GBS|GTP|GBP|GTO|GBO|GDL|GDD|G[12])$/.exec(name)?.[1]
+    if(ext==='G1'||ext==='G2')assert(inner.length&&name===`Gerber_InnerLayer${ext[1]}.${ext}`)
     assert(ext&&!layersByExt.has(ext));layersByExt.set(ext,value)
   }
-  for(const [layer,copper,mask,paste] of [[1,'GTL','GTS','GTP'],[2,'GBL','GBS','GBP']] as const){
+  for(const [index,layer] of order.entries()){
+    const copper=layer===1?'GTL':layer===2?'GBL':`G${index}`
     const side=pads.filter(p=>p.layer===layer||p.plated),smd=side.filter(p=>!p.plated)
     const flashes=side.map(p=>pad(p))
     for(const v of vias)flashes.push({shape:'C',w:v.diameter,h:v.diameter,x:v.x,y:v.y})
     const strokes:Stroke[]=lines.filter(l=>l.layer===layer),regions:Region[]=[]
-    const child=poured.find(p=>p.layer===layer);assert(child?.fills.length)
-    for(const {fill,lineWidth:width,path} of child.fills){
+    const child=poured.find(p=>p.layer===layer)
+    if(child)assert(child.fills.length)
+    for(const {fill,lineWidth:width,path} of child?.fills??[]){
       assert(path.length&&typeof fill==='boolean'&&(fill?width===0||width===8:width>0))
       if(fill)regions.push(path.map(r=>fillRing(r,width,strokes)))
       else for(const points of path.map(readContour))for(let i=1;i<points.length;i++){
@@ -331,16 +337,35 @@ export function compareGerber(files:Map<string,string>,board:GroundedBoard,masks
         strokes.push({x1,y1,x2,y2,width})
       }
     }
-    chords+=compareLayer(layersByExt.get(copper)!,flashes,strokes,regions)
+    const file=layersByExt.get(copper)!
+    if(inner.length){
+      // LCEDA's inner file suffix is the physical inner index, not the numeric SDK layer ID.
+      const title=layer===1?'TopLayer':layer===2?'BottomLayer':`InnerLayer${index}`
+      const headers=file.split(/\r?\n/).filter(l=>l.startsWith('G04 Layer'))
+      assert(headers.length===2&&headers[0]===`G04 Layer: ${title}*`)
+      const ids=/^G04 Layer Configs: (\d+(?:,\d+)*)\*$/.exec(headers[1])
+      assert(ids);assert.deepEqual(ids[1].split(',').map(Number).filter(id=>id===1||id===2||id>=15&&id<=44),order)
+    }
+    chords+=compareLayer(file,flashes,strokes,regions)
+    if(layer!==1&&layer!==2)continue
+    const [mask,paste]=layer===1?['GTS','GTP']:['GBS','GBP']
     const artwork=openings(side,layer,pending)
     if(side.length||layersByExt.has(mask))compareLayer(layersByExt.get(mask)!,artwork.masks,[])
     if(smd.length||layersByExt.has(paste))compareLayer(layersByExt.get(paste)!,artwork.stencil,[],artwork.regions)
   }
   assert(!pending?.length)
-  const {minX,minY,maxX,maxY}=request.board,{width}=outline
+  const {minX,minY,maxX,maxY}=board
   const corners=[[minX,maxY],[maxX,maxY],[maxX,minY],[minX,minY],[minX,maxY]]
   compareLayer(layersByExt.get('GKO')!,[],corners.slice(1).map(([x2,y2],i)=>({x1:corners[i][0],y1:corners[i][1],x2,y2,width})))
   if(holes.length||vias.length||files.has(through))drills(files.get(through)!,[...holes,...vias])
   if(vias.length||files.has(viaFile))drills(files.get(viaFile)!,[...vias])
   return {parts:measured,observation,chords}
+}
+
+/** The original two-face workflow must never consume a multilayer board or archive. */
+export function compareGerber(files:Map<string,string>,board:GroundedBoard,masks?:MaskEvidence[]){
+  const {placed:{placement:{snapshot:{layers,parts}},request,outline},ground,lines}=board
+  assert.deepEqual(layers,{layerCount:2,activeCopper:[1,2],copperOrder:[1,2],issue:null})
+  return compareArtwork(files,{parts,board:request.board,width:outline.width,order:[1,2],lines,vias:[...board.vias,...ground.stitches]},
+    ground.observation,masks)
 }
