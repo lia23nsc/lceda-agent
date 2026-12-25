@@ -1,4 +1,4 @@
-/** Read-only acquisition of a previously closed, isolated four-layer coupon. Never export a product project. */
+/** Export only a previously closed isolated coupon. Never export a product project. */
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {lstatSync,mkdirSync,readFileSync,realpathSync,writeFileSync} from 'node:fs'
@@ -11,7 +11,7 @@ import type {StackInput} from '../src/agents/research/pcb-stack.ts'
 import {projectWindow,receipts} from '../src/agents/research/project-window.ts'
 import {READ_LAYERS_JS,type LayerReadback} from '../src/lceda/pcb-layers.ts'
 import {projectGuard} from './pcb-layer-probe.ts'
-import {applyStackChanges,checkStackDocument,readFactory} from './pcb-stack-probe.ts'
+import {applyStackChanges,captureBlank,checkStackDocument,readFactory,stackSession,stackShape} from './pcb-stack-probe.ts'
 import {copyTemplate,readTemplateArchive} from './pcb-stack-template-archive.ts'
 
 const sha=(b:string|Buffer)=>createHash('sha256').update(b).digest('hex')
@@ -28,8 +28,8 @@ export function readCoupon(get:(name:string)=>unknown){
     sessionId?.trim()&&created.sessionId!==sessionId)
   assert.deepEqual(get('closed-reopened'),{projectId,sessionId})
   assert(reading.projectId===projectId&&reading.pcbUuid===pcbUuid&&reading.sessionId===sessionId)
-  assert(input.profile==='JLC04161H-7628'&&reading.phys.length===13&&planStackChanges(input,reading).ok)
-  return {board,name:intent.name,reading,input}
+  assert(reading.phys.length===stackShape(input).physical.length&&planStackChanges(input,reading).ok)
+  return {board,name:intent.name,reading,input,createdSession:created.sessionId}
 }
 
 export function scope(board:Board,name:string){
@@ -53,7 +53,7 @@ export async function captureTemplate(coupon:ReturnType<typeof readCoupon>,io:Li
   const {board,name,reading,input}=coupon,{projectId,pcbUuid,pageUuid}=board
   let stage='open',cleanupPending=false,active=''
   try{
-    const archive=await projectWindow(io,new Set([board.sessionId]),pending=>{
+    const archive=await projectWindow(io,new Set([coupon.createdSession,board.sessionId]),pending=>{
       cleanupPending=pending
       if(!pending)record('closed',{projectId,sessionId:active})
     },async({read,sessionId,watch,reopen})=>{
@@ -117,9 +117,14 @@ export function templateSource(coupon:ReturnType<typeof readCoupon>,archive:Get,
   assert.deepEqual(archive('closed'),{projectId,sessionId})
   assert(/^[a-f\d]{64}$/.test(exported.sourceSha256))
   assert.deepEqual(exported,{...board,sessionId,stack:reading.stack,phys:reading.phys,sourceSha256:exported.sourceSha256})
-  assert.deepEqual(twice('intent'),{projectId,pcbUuid});assert.deepEqual(twice('closed'),{projectId})
   const [a,b]=['first','second'].map(k=>twice(k) as StackReading & {source:string})
-  assert(a.sessionId?.trim()&&sessionId?.trim()&&new Set([board.sessionId,sessionId,a.sessionId]).size===3)
+  const countOnly=stackShape(coupon.input).n>4
+  const extra=countOnly?{sessionId:board.sessionId}:{}
+  assert.deepEqual(twice('intent'),{projectId,pcbUuid,...extra});assert.deepEqual(twice('closed'),{projectId,...extra})
+  assert(a.sessionId?.trim()&&sessionId?.trim()&&new Set([coupon.createdSession,board.sessionId,sessionId]).size===3)
+  if(countOnly){
+    assert(a.sessionId===board.sessionId&&'sourceSha256' in reading&&sha(a.source)===reading.sourceSha256)
+  }else assert(![coupon.createdSession,board.sessionId,sessionId].includes(a.sessionId))
   for(const r of [a,b]){
     assert.deepEqual(r,{projectId,pcbUuid,sessionId:a.sessionId,source:r.source,stack:reading.stack,phys:reading.phys})
     checkStackDocument(r.source,pcbUuid,()=>{})
@@ -147,8 +152,9 @@ export function prepareTemplate(probeDir:string,exportDir:string,request:string,
   const original=exported.file('original.epro2'),originalSha256=sha(original)
   assert.deepEqual(exported.get('archive'),{bytes:original.length,sha256:originalSha256})
   const bytes=copyTemplate(coupon,source,original),sha256=sha(bytes)
+  const addedDefinitions=stackShape(checked.input).n-2
   const summary={bytes:bytes.length,sha256,originalSha256,sourceSha256:sha(source),profile:checked.input.profile,
-    addedDefinitions:2,addedPhysical:4,changedPhysical:1,imported:false,verified:false,deliverable:false}
+    addedDefinitions,addedPhysical:2*addedDefinitions,changedPhysical:1,imported:false,verified:false,deliverable:false}
   return {bytes,sha256,coupon,...checked,summary}
 }
 
@@ -159,6 +165,19 @@ function save(dir:string,name:string,bytes:Buffer){
 }
 
 async function main([action,probe,output,...rest]:string[]){
+  if(action==='collect'){
+    assert(rest.length===2)
+    const {input,factory}=readFactory(probe,output);assert(stackShape(input).n>4)
+    const dir=drawDirectory(rest[0]),exported=drawDirectory(rest[1])
+    assert(dir.ok&&exported.ok&&relative(dir.value,exported.value))
+    const twice=join(dir.value,'read-twice'),io=stackSession()
+    for(const d of [dir.value,twice,exported.value])mkdirSync(d,{mode:0o700})
+    const record=receipts(dir.value);record('factory',factory)
+    await captureBlank(input,io,record,receipts(twice))
+    const coupon=readCoupon(external(dir.value).get)
+    const summary=await captureTemplate(coupon,io,receipts(exported.value),bytes=>save(exported.value,'original.epro2',bytes))
+    console.log(JSON.stringify({profile:input.profile,...summary}));return
+  }
   if(action==='prepare'){
     assert(rest.length===3)
     const dir=drawDirectory(rest[2]);assert(dir.ok)
@@ -175,8 +194,8 @@ async function main([action,probe,output,...rest]:string[]){
 
 if(process.argv[1]&&resolve(process.argv[1])===import.meta.filename){
   await main(process.argv.slice(2)).catch(error=>{
-    console.error(String(error?.message).startsWith('template stopped at ')?error.message:
-      '用法 node scripts/pcb-stack-template.ts export <试片回执> <仓外新目录> 或 prepare <试片回执> <导出回执> <请求> <板厂资料> <仓外新目录>。')
+    console.error(/^(template|stack probe) stopped at /.test(String(error?.message))?error.message:
+      '用法 node scripts/pcb-stack-template.ts collect <六或八层请求> <板厂资料> <新试片目录> <新导出目录> 或 export <试片回执> <仓外新目录> 或 prepare <试片回执> <导出回执> <请求> <板厂资料> <仓外新目录>。')
     process.exitCode=1
   })
 }

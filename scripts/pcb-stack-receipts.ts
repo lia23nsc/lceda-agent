@@ -8,15 +8,15 @@ import {verifyStackEvidence,type StackReading} from '../src/agents/research/pcb-
 import {verifyStackSeed,type StackSeed} from '../src/agents/research/pcb-stack-seed.ts'
 import {planStackChanges} from '../src/agents/research/pcb-stack-source.ts'
 import {analyzeLayers} from '../src/lceda/pcb-layers.ts'
-import {advanceStackTickets,applyStackChanges} from './pcb-stack-probe.ts'
-import {prepareTemplate} from './pcb-stack-template.ts'
+import {advanceStackTickets,applyStackChanges,stackShape} from './pcb-stack-probe.ts'
+import {prepareTemplate,templateSource} from './pcb-stack-template.ts'
 
 type Origin={coupon:{board:StackSeed['target'],name:string},factory:{input:StackSeed['input'],profileLine:number},
   summary:{sha256:string,bytes:number}}
 type Reading=StackReading & {sourceSha256:string}
 const unverified={deliverable:false,referenceContinuity:'UNVERIFIED',impedance:'UNVERIFIED',finishedBoard:'UNVERIFIED'}
 const digest=(value:string)=>typeof value==='string'&&/^[a-f\d]{64}$/.test(value)
-const sha=(text:string)=>createHash('sha256').update(text).digest('hex')
+const sha=(text:string|Buffer)=>createHash('sha256').update(text).digest('hex')
 
 function directory(dir:string){
   const root=resolve(dir),rel=relative(resolve(import.meta.dirname,'..'),root)
@@ -69,22 +69,41 @@ export function readCopyReceipts(copyDir:string,{coupon,factory,summary}:Origin,
   return copy
 }
 
-function sourceSessions(probeDir:string,exportDir:string,prepared:ReturnType<typeof prepareTemplate>){
+type Prepared=Pick<ReturnType<typeof prepareTemplate>,'coupon'|'input'|'documents'> & {
+  factory:{input:StackSeed['input']},summary:{sourceSha256:string,originalSha256:string}}
+export function sourceSessions(probeDir:string,exportDir:string,prepared:Prepared){
   const dir=directory(probeDir),archive=directory(exportDir),twice=directory(join(probeDir,'read-twice'))
   const {coupon,input,documents,summary}=prepared,{sessionId:original,...target}=coupon.board,{projectId,pcbUuid}=target
-  const layers=session(dir,target,'layers'),saved=session(dir,target,'saved'),reopened=session(dir,target,'reopened')
+  const {n,active}=stackShape(input)
+  const layers=session(dir,target,'layers'),reopened=session(dir,target,'reopened')
   assert(reopened.sessionId===original);assert.deepEqual(reopened,coupon.reading)
   dir.expect('factory',prepared.factory);dir.expect('intent-create',{name:coupon.name,sessionId:layers.sessionId})
   dir.expect('created',{projectId,sessionId:layers.sessionId});dir.expect('layers-set',{changed:true})
-  dir.expect('intent-layers',{projectId,pcbUuid,sessionId:layers.sessionId,count:4})
+  dir.expect('intent-layers',{projectId,pcbUuid,sessionId:layers.sessionId,count:n})
   const {count,layers:table}=layers.stack
-  assert(count===4&&layers.phys.length);assert.deepEqual(analyzeLayers({count,layers:table}).activeCopper,[1,2,15,16])
-  for(const [key,{sessionId}] of Object.entries({layers,saved})){
-    dir.expect('intent-save-'+key,{projectId,pcbUuid,sessionId});dir.expect('save-'+key,{saved:true})
+  assert(count===n&&layers.phys.length);assert.deepEqual(analyzeLayers({count,layers:table}).activeCopper,active)
+  dir.expect('intent-save-layers',{projectId,pcbUuid,sessionId:layers.sessionId});dir.expect('save-layers',{saved:true})
+  // Recheck the live files against the exact source and archive used for preparation.
+  const source=templateSource(coupon,archive.get,twice.get)
+  const {sessionId:twiceId}=twice.get('second') as StackReading
+  assert(sha(source)===summary.sourceSha256);twice.finish()
+  const {sessionId:exportId}=archive.get('reading') as StackReading
+  const raw=readFileSync(archive.file('original.epro2'))
+  const meta={bytes:raw.length,sha256:sha(raw)};assert(meta.sha256===summary.originalSha256)
+  archive.expect('archive',meta)
+  // The old four-layer reader stopped after a complete export. Do not apply this exception to new acquisitions.
+  if(n===4&&archive.has('stopped'))archive.expect('stopped',{stage:'zip',cleanupPending:false})
+  else archive.expect('summary',{...meta,entries:4,imported:false,verified:false,deliverable:false})
+  archive.finish()
+  const prior=[layers.sessionId,original,exportId]
+  assert(new Set(prior).size===3)
+  if(n>4){
+    assert(twiceId===original)
+    dir.expect('summary',{profile:input.profile,mode:'count-only',verified:false,deliverable:false})
+    dir.finish('read-twice');return prior
   }
-  // prepareTemplate already compares both documents, including every nonvolatile DOCHEAD field, to the export.
-  const {sessionId:twiceId,source}=twice.get('second') as {sessionId:string,source:string}
-  assert(sha(source)===summary.sourceSha256);twice.get('first');twice.get('intent');twice.get('closed');twice.finish()
+  const saved=session(dir,target,'saved')
+  dir.expect('intent-save-saved',{projectId,pcbUuid,sessionId:saved.sessionId});dir.expect('save-saved',{saved:true})
   const before=dir.get('before') as Reading,plan=planStackChanges(input,before)
   assert(plan.ok&&digest(before.sourceSha256));assert.deepEqual(before,{...reopened,sourceSha256:before.sourceSha256,sessionId:saved.sessionId})
   const {advanceTickets,previewSha256}=dir.get('intent-physical') as {advanceTickets:boolean,previewSha256:string}
@@ -107,15 +126,7 @@ function sourceSessions(probeDir:string,exportDir:string,prepared:ReturnType<typ
   }
   dir.expect('summary',{profile:input.profile,verified:result.ok,...unverified,
     ...(result.ok?{sha256:result.value.receiptSha256}:{stage:'verify'})});dir.finish('read-twice')
-  const {sessionId:exportId}=archive.get('reading') as StackReading
-  archive.get('intent-export');archive.get('intent-reopen');archive.get('closed')
-  const meta={bytes:lstatSync(archive.file('original.epro2')).size,sha256:summary.originalSha256}
-  archive.expect('archive',meta)
-  // An older ZIP reader stopped after the complete export. prepareTemplate reparses and CRC-checks the original.
-  if(archive.has('stopped'))archive.expect('stopped',{stage:'zip',cleanupPending:false})
-  else archive.expect('summary',{...meta,entries:4,imported:false,verified:false,deliverable:false})
-  archive.finish()
-  return [layers.sessionId,saved.sessionId,original,twiceId,exportId]
+  return [...prior,saved.sessionId,twiceId]
 }
 
 export function loadStackCopy(probeDir:string,exportDir:string,request:string,factoryDir:string,copyDir:string):StackSeed{

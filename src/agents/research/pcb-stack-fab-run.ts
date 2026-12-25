@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {isDeepStrictEqual} from 'node:util'
 import {reject,type Gate} from './fact.ts'
 import {exportBundle,finishFabrication,readFabArchive,readFabEvidence,verifyBundle,writeFabEvidence,
   type FabIO,type Fabrication,type FabReview} from './pcb-fabrication.ts'
@@ -12,12 +13,14 @@ import type {PcbTarget} from './pcb-transfer.ts'
 
 export type StackFabrication=Fabrication & {reopened:StackReading,reopenedSha256:string,stackSha256:string,report:StackReturnReport}
 const receipt='stack-route-reopened.json'
-const fail=()=>reject('FABRICATION_UNVERIFIED','/stack/fab','operator','需同一四层副本的保存、独立重开、实填与制造证据')
+const fail=()=>reject('FABRICATION_UNVERIFIED','/stack/fab','operator','需同一多层板副本的保存、独立重开、实填与制造证据')
 
 function review(target:PcbTarget,board:StackRoutedBoard,reopened:StackReading,reopenedSha256:string):FabReview<StackFabrication>{
   return (bytes,dir,masks)=>{
     const seed=target.stack!,{plan,input,reading}=board
     const actual=readFabEvidence(dir,receipt,reopenedSha256) as StackRoutedBoard
+    if(!isDeepStrictEqual(actual.signalEvidence,board.signalEvidence))
+      return reject('STACK_SIGNAL_BINDING','/stack/fab/signals','research','重开工程的信号分组证据与保存时不一致')
     const proof=verifyStackRoutedBoard(target,actual);if(!proof.ok)return proof
     const {observed}=actual
     assert.deepEqual(actual.reading,reopened)

@@ -98,15 +98,24 @@ test('热焊辐条须同时以足宽接入地孔与该面的实铜，仅点接�
   spoke[0]=374;assert(!f.run().ok)
 })
 
-test('同一信号跨层后不重置绕行预算，按实体层及图元编号记录每次绕行',()=>{
+for(const flipped of [false,true])test('同一信号跨层后不重置绕行预算，按实体层及图元编号记录每次绕行'+(flipped?'（换面）':''),()=>{
   const {input,plan,observed}=fixture(),a=observed.poured[0].fills[0],b=observed.poured[1].fills[0]
+  if(flipped){
+    for(const part of input.placement.snapshot.parts.filter(p=>p.pads.some(pin=>pin.net==='SIG'))){
+      part.layer=part.layer===1?2:1
+      for(const pad of part.pads)pad.layer=part.layer
+    }
+    for(const line of observed.lines)if(line.net==='SIG')line.layer=line.layer===1?2:1
+  }
   const check=(maxDetourMil:number)=>verifyStackReturn(plan,{...input,maxDetourMil},observed)
-  a.path.push(box(110,218,130,182));assert(check(30).ok)
-  b.path.push(box(250,218,270,182));assert(!check(30).ok)
+  const [first,second]=flipped?[b,a]:[a,b]
+  first.path.push(box(110,218,130,182));assert(check(30).ok)
+  second.path.push(box(250,218,270,182));const over=check(30)
+  assert(!over.ok);assert.equal(over.issues[0].path,'/stack/return/projection/'+(flipped?'t':'b'))
   const r=check(80);assert(r.ok,JSON.stringify(r))
-  assert.deepEqual(r.value.detours.map(d=>[d.layer,d.lines]),[[15,['t']],[16,['b']]])
+  assert.deepEqual(r.value.detours.map(d=>[d.layer,d.lines]),flipped?[[15,['b']],[16,['t']]]:[[15,['t']],[16,['b']]])
   const total=r.value.detours.reduce((n,d)=>n+d.extraMil,0);assert(total>30&&total<=80)
-  a.path.pop();assert(check(30).ok)
+  first.path.pop();assert(check(30).ok)
 })
 
 test('只消除 SDK 浮点尾差，孔位偏移不能冒充端点',()=>{

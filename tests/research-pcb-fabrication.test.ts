@@ -273,6 +273,11 @@ test('铺铜孔之间的往返接缝可从真实拐点出发，去掉接缝后�
   const check=(text:string)=>compareGerber(new Map(Object.entries({...files,[key]:files[key].replace(region,text)})),board)
   check(region)
   check(display(second))
+  // LCEDA may emit zero-length moves on both sides of a retraced cut-in.
+  const repeated=(hole:number[][],back=corner)=>display([...hole,hole[0],corner],corner,back)
+  check(repeated(second))
+  assert.throws(()=>check(repeated(second,[22.01,20])))
+  assert.throws(()=>check(repeated(second.toReversed())))
   assert.throws(()=>check(display(second,[22.01,20],[22.01,20])))
   assert.throws(()=>check(display(second,corner,[22.01,20])))
   assert.throws(()=>check(display(second.toReversed())))

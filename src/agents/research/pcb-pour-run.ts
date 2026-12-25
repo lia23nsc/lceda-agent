@@ -44,7 +44,7 @@ export function comparePour<T extends Fills>(actual:T,saved:T){
   assert.deepEqual(copy,saved)
 }
 
-function observe(net:string){return `${routeMeasure(true)}
+function observe(net:string|readonly string[]){return `${routeMeasure(true)}
   const byId=(a,b)=>a.id.localeCompare(b.id),id=p=>field(p,'PrimitiveId');
   const poly=p=>({id:id(p),layer:field(p,'Layer'),source:field(p,'ComplexPolygon').getSource(),lineWidth:field(p,'LineWidth')});
   const pouredItem=p=>({id:id(p),parent:field(p,'PourPrimitiveId'),layer:field(p,'Layer'),
@@ -55,8 +55,11 @@ function observe(net:string){return `${routeMeasure(true)}
     const pours=(await eda.pcb_PrimitivePour.getAll()).map(p=>({...poly(p),name:field(p,'PourName'),net:field(p,'Net'),
       priority:field(p,'PourPriority'),preserveSilos:field(p,'PreserveSilos'),fillMethod:field(p,'PourFillMethod')})).sort(byId);
     const poured=(await eda.pcb_PrimitivePoured.getAll()).map(pouredItem).sort(byId);
-    const heat=(await eda.pcb_PrimitivePad.getAll()).filter(p=>field(p,'Net')===${JSON.stringify(net)}).map(p=>{
-      const h=field(p,'HeatWelding');return {id:id(p),connection:h===null?null:h?.connectionMethod};
+    const heat=(await eda.pcb_PrimitivePad.getAll()).filter(p=>${JSON.stringify(typeof net==='string'?[net]:net)}.includes(field(p,'Net'))).map(p=>{
+      const h=field(p,'HeatWelding');
+      ${typeof net==='string'?'':`if(h&&(Array.isArray(h)||Object.values(h).some(v=>v&&typeof v==='object')||
+        Object.keys(h).some(k=>/layer/i.test(k))))throw Error('layer-specific heat');`}
+      return {id:id(p),connection:h===null?null:h?.connectionMethod};
     }).sort(byId);
     await check();return {...raw,observation:{pours,regions,poured,heat}};
   };`}

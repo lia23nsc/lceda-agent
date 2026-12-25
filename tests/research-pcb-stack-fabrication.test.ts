@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {compareGerber,type MaskEvidence} from '../src/agents/research/pcb-fabrication-copper.ts'
+import {compareArtwork,compareGerber,type MaskEvidence} from '../src/agents/research/pcb-fabrication-copper.ts'
 import {verifyStackGerber} from '../src/agents/research/pcb-stack-fabrication.ts'
 import {verifyStackReturn} from '../src/agents/research/pcb-stack-return.ts'
 import {box,stackReturnFixture} from './research-pcb-stack-return-fixture.ts'
@@ -15,7 +15,7 @@ const ring=(path:(string|number)[])=>{
   return rows.join('\n')
 }
 
-function fixture(chordX?:number){
+function fixture(chordX?:number,order=[1,15,16,2]){
   const {input,observed,plan}=stackReturnFixture(),{parts}=input.placement.snapshot
   const files=new Map<string,string>(),masks:MaskEvidence[]=[],pads=parts.flatMap(p=>p.pads)
   const vias=[...observed.vias,...observed.stitches],holes=pads.filter(p=>p.plated)
@@ -24,8 +24,9 @@ function fixture(chordX?:number){
     const hole=i===0?box(171,229,229,171):[171,229,'L',229,229,229,171,171,171,chordX,199.6,'ARC',-4,chordX,200.4,'L',171,229]
     Object.assign(plane.fills[0],{lineWidth:8,path:[box(16,16,544,364),hole]})
   }
-  // Keep a different void on G2, away from all connections, to catch swaps even if labels are rewritten.
-  observed.poured[1].fills[0].path.push(box(450,330,490,300))
+  // Distinct voids catch swaps even if labels are rewritten. Extra layers exercise artwork only.
+  for(const layer of order.slice(3,-1))observed.poured.push({...structuredClone(observed.poured[0]),layer})
+  for(const [i,p] of observed.poured.entries())if(i)p.fills[0].path.push(box(450-i*10,330,490,300))
   for(const p of pads)p.shape='ELLIPSE'
   function artwork(name:string,layerName:string){
     const tool:string[]=[],draw:string[]=[]
@@ -33,12 +34,12 @@ function fixture(chordX?:number){
       const id=10+tool.length
       tool.push(`%ADD${id}C,${mm(d)}*%`);draw.push(`G54D${id}*`,path)
     }
-    return {add,draw,save:()=>files.set(name,[`G04 Layer: ${layerName}*`,'G04 Layer Configs: 1,15,16,2,3,4,5,6,7,8,9,10,11,13,14,56*',
+    return {add,draw,save:()=>files.set(name,[`G04 Layer: ${layerName}*`,`G04 Layer Configs: ${order},3,4,5,6,7,8,9,10,11,13,14,56*`,
       '%FSLAX45Y45*%','%MOMM*%',...tool,'G75*',...draw,'M02*'].join('\n'))}
   }
-  for(const [layer,name,title] of [[1,'Gerber_TopLayer.GTL','TopLayer'],[15,inner1,'InnerLayer1'],
-    [16,inner2,'InnerLayer2'],[2,'Gerber_BottomLayer.GBL','BottomLayer']] as const){
-    const copper=artwork(name,title),side=pads.filter(p=>p.layer===layer||p.plated)
+  for(const [i,layer] of order.entries()){
+    const title=layer===1?'TopLayer':layer===2?'BottomLayer':`InnerLayer${i}`,ext=layer===1?'GTL':layer===2?'GBL':`G${i}`
+    const copper=artwork(`Gerber_${title}.${ext}`,title),side=pads.filter(p=>p.layer===layer||p.plated)
     for(const p of side)copper.add(p.w,xy(p.x,p.y)+'D03*')
     for(const v of vias)copper.add(v.diameter,xy(v.x,v.y)+'D03*')
     for(const l of observed.lines.filter(l=>l.layer===layer))copper.add(l.width,xy(l.x1,l.y1)+'D02*\n'+xy(l.x2,l.y2)+'D01*')
@@ -70,8 +71,24 @@ function fixture(chordX?:number){
         return a.plated?[row,row]:[row]
       }))}}))
   const run=()=>verifyStackGerber(files,plan,input,observed,masks)
-  return {files,plan,input,observed,masks,run}
+  const compare=()=>compareArtwork(files,{parts,board:input.board,width:10,order,lines:observed.lines,vias},observed,masks)
+  return {files,plan,input,observed,masks,run,compare}
 }
+
+test('六、八层按实际内层序号复核每层实铜，替换图形并保留正确层名也拒绝',()=>{
+  for(const order of [[1,15,16,17,18,2],[1,15,16,17,18,19,20,2]]){
+    const f=fixture(undefined,order);f.compare()
+    for(let n=1;n<=order.length-2;n++){
+      const key=`Gerber_InnerLayer${n}.G${n}`,raw=f.files.get(key)!
+      f.files.delete(key);assert.throws(f.compare)
+      f.files.set(key,raw.replace(xy(200,255)+'D03*',''));assert.throws(f.compare)
+      f.files.set(key,f.files.get(n===1?inner2:inner1)!.replace(/InnerLayer\d/,`InnerLayer${n}`));assert.throws(f.compare)
+      f.files.set(key,raw)
+    }
+    f.files.set('Gerber_InnerLayer7.G7',f.files.get(inner1)!);assert.throws(f.compare)
+  }
+  for(const order of [[1,15,16,17,2],[1,15,16,18,17,2],[1,15,16,17,18,19,2]])assert.throws(fixture(undefined,order).compare)
+})
 
 test('四层拒绝错层、漏层、多层、伪装内层及替换层头后的互换',()=>{
   for(const mutate of [
@@ -82,6 +99,7 @@ test('四层拒绝错层、漏层、多层、伪装内层及替换层头后的�
     (m:Map<string,string>)=>m.set(inner2,m.get(inner2)!.replace('InnerLayer2','InnerLayer1')),
     (m:Map<string,string>)=>m.set(inner2,m.get(inner2)!.replace('1,15,16,2','1,16,15,2')),
     (m:Map<string,string>)=>m.set(inner2,m.get(inner2)!.replace('1,15,16,2','1,15,16,44,2')),
+    (m:Map<string,string>)=>m.set(inner2,'  G04 Layer: InnerLayer1*\n'+m.get(inner2)),
     (m:Map<string,string>)=>m.set(inner2,m.get(inner1)!.replace('InnerLayer1','InnerLayer2')),
     (m:Map<string,string>)=>{m.set('Gerber_InnerLayer1.GL1',m.get(inner1)!);m.delete(inner1)}
   ]){const f=fixture();mutate(f.files);assert(!f.run().ok)}
@@ -141,4 +159,7 @@ test('双层制造入口拒绝与铜序矛盾的层数及启用层证据',()=>{
   assert.throws(check)
   placed.placement.snapshot.layers={layerCount:2,activeCopper:[1,2],copperOrder:[1,2],issue:null}
   check()
+  const bottom='Gerber_BottomLayer.GBL'
+  files.set(bottom,files.get(bottom)!.replace('Configs: 1,2','Configs: 1,15,16,17,18,2'))
+  assert.throws(check)
 })

@@ -1,7 +1,46 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {routeRequest} from '../src/agents/research/pcb-stack-route-evidence.ts'
 import {readStackRoutedPcb,verifyStackRoutedBoard} from '../src/agents/research/pcb-stack-route-run.ts'
+import {prepareStackSignals,verifyStackSignalEvidence} from '../src/agents/research/pcb-stack-signal-evidence.ts'
 import {stackRouteFixture} from './research-pcb-stack-route-fixture.ts'
+import {signalGroupFixture} from './research-pcb-signal-groups-fixture.ts'
+
+for(const count of [6,8] as const)test(`${count} 层缺少绑定分组证据时，路由入口在任一板写入前拒绝`,async()=>{
+  const f=await stackRouteFixture(count),r=await f.run()
+  assert(!r.ok);assert.equal(r.issues[0].path,'/pcb/stack/signals')
+  assert.deepEqual(f.writes(),[]);assert.deepEqual(f.events.filter(e=>e.startsWith('intent-')),[])
+})
+
+test('六层和八层出现其他故障时，缺少分组证据仍优先阻断并保持零写入',async()=>{
+  for(const count of [6,8] as const)for(const fault of ['heat','layer-heat','missing-power-cut']){
+    const f=await stackRouteFixture(count)
+    if(fault==='heat'||fault==='layer-heat')Object.assign(f.pads.find(p=>p.net==='VCC')!,{heatWelding:fault==='heat'?
+      {connectionMethod:'Non-connected'}:{connectionMethod:'Direct-connected',layers:[{connectionMethod:'Non-connected'}]}})
+    f.state.fault=fault
+    const r=await f.run();assert(!r.ok,fault);assert.equal(r.issues[0].path,'/pcb/stack/signals')
+    assert.deepEqual(f.writes(),[],fault);assert.deepEqual(f.events.filter(e=>e.startsWith('intent-')),[],fault)
+  }
+})
+
+test('六层和八层接受绑定到当前测试目标且按实际设计独立复核的分组证据，拒绝错绑并零写入',async()=>{
+  for(const count of [6,8] as const){
+    const f=await stackRouteFixture(count),system=signalGroupFixture({},'I2C2','VCC','GND')
+    const prepared=prepareStackSignals(f.target.stack!,system);assert(prepared.ok)
+    const evidence=prepared.value.evidence
+    assert.deepEqual(evidence.target,f.target.stack!.target)
+    assert(verifyStackSignalEvidence(f.target.stack!,system.design,evidence,['VCC']).ok)
+    const boundTarget={...f.target,input:{...f.target.input,design:system.design}}
+    assert.doesNotThrow(()=>routeRequest(boundTarget,f.placed,{...f.options,signalEvidence:evidence}))
+
+    f.options.signalEvidence={...evidence,target:{...evidence.target,projectId:'f'.repeat(32)}}
+    assert(!verifyStackSignalEvidence(f.target.stack!,system.design,f.options.signalEvidence,['VCC']).ok)
+    const r=await f.run()
+    assert(!r.ok)
+    assert.equal(r.issues[0].path,'/pcb/stack/signals')
+    assert.deepEqual(f.writes(),[]);assert.deepEqual(f.events.filter(e=>e.startsWith('intent-')),[])
+  }
+})
 
 test('四层布线在写入前锁定副本、物理层、布局、单端登记及空铜快照',async()=>{
   for(const fault of ['stack','team','session','placed','line','via','pair','log','supply','budget','race','race-erc','race-stack']){

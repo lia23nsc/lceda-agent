@@ -7,21 +7,24 @@ import {copyTemplate,readTemplateArchive} from '../scripts/pcb-stack-template-ar
 import type {LibrarySession} from '../src/agents/research/library-session.ts'
 import type {StackInput} from '../src/agents/research/pcb-stack.ts'
 import {captureTemplate,readCoupon,templateSource} from '../scripts/pcb-stack-template.ts'
+import {seedFixture} from './research-pcb-stack-seed-fixture.ts'
 
-function fixture(fault=''){
+function fixture(fault='',n:4|6|8=4){
   const projectId='a'.repeat(32),pcbUuid='b'.repeat(16),pageUuid='c'.repeat(16),schematicUuid='d'.repeat(16)
   const name='stack-probe-12345678-ab1',sessionId='reopened',events:string[]=[],files=new Map<string,unknown>()
   const input:StackInput={profile:'JLC04161H-7628',ground:'GND',roles:[{kind:'signal',reference:2},{kind:'ground'},
     {kind:'ground'},{kind:'signal',reference:3}],rules:{via:'through',finish:'ENIG',signalMil:10,powerMil:10,
       groundMil:10,clearanceMil:6,edgeMil:12,stepMil:5,viaHoleMil:15,viaDiameterMil:30}}
-  const types=['TOP_SILK','TOP_PASTE_MASK','TOP_SOLDER_MASK','TOP','SUBSTRATE','SIGNAL','SUBSTRATE',
-    'SIGNAL','SUBSTRATE','BOTTOM','BOT_SOLDER_MASK','BOT_PASTE_MASK','BOT_SILK']
-  const rows=[3,7,5,1,361,15,362,16,363,2,6,8,4].map((layerId,i)=>({layerId,layerType:types[i],
-    kind:layerId>360?'dielectric':[1,15,16,2].includes(layerId)?'copper':'other',material:null,
+  const seed=seedFixture(n).seed
+  if(n!==4)Object.assign(input,seed.input)
+  const core=seed.saved.stack.stackup.layers
+  const types=['TOP_SILK','TOP_PASTE_MASK','TOP_SOLDER_MASK',...core.map(r=>r.layerType),'BOT_SOLDER_MASK','BOT_PASTE_MASK','BOT_SILK']
+  const rows=[3,7,5,...core.map(r=>r.layerId),6,8,4].map((layerId,i)=>({layerId,layerType:types[i],
+    kind:layerId>360?'dielectric':core.some(r=>r.layerId===layerId)?'copper':'other',material:null,
     thickness:1.378,permittivity:0,lossTangent:0,isKeepIsland:true,zIndex:1000+i}))
   const phys=rows.map(({layerId,layerType,kind,...p},i)=>JSON.stringify({type:'LAYER_PHYS',ticket:i+1,
     id:JSON.stringify(['LAYER_PHYS',layerId])})+'||'+JSON.stringify(p)+'|')
-  const stack={count:4,layers:[1,15,16,2].map(id=>({id,type:'SIGNAL',layerStatus:1})),
+  const stack={count:n,layers:seed.saved.stack.layers,
     stackup:{unit:'mil',layers:rows,totalThickness:rows.length*1.378}}
   const opened={projectId,pcbUuid,pageUuid,schematicUuid,sessionId}
   const probe:Record<string,unknown>={'intent-create':{sessionId:'made',name},created:{sessionId:'made',projectId},
@@ -40,7 +43,7 @@ function fixture(fault=''){
     dmt_Board:{getAllBoardsInfo:()=>[{schematic:{uuid:schematicUuid,page:[{uuid:pageUuid}]},pcb:{uuid:fault==='board'?'wrong':pcbUuid}}]},
     dmt_EditorControl:{openDocument:(id:string)=>{active=id},waitForDocumentReady:()=>true},
     dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:active,parentProjectUuid:project})},
-    pcb_Layer:{getTheNumberOfCopperLayers:()=>4,getAllLayers:()=>stack.layers,
+    pcb_Layer:{getTheNumberOfCopperLayers:()=>n,getAllLayers:()=>stack.layers,
       getStackup:()=>fault==='unit'?{...stack.stackup,unit:'mm'}:stack.stackup},
     sys_FileManager:{getDocumentSource:()=>fault==='drift'?source.replace('1.378','1.379'):source,
       getProjectFile:(base:string,password:unknown,format:string)=>{
@@ -109,22 +112,22 @@ function streaming(entries:{name:string,data:Buffer}[]){
   return Buffer.concat([...local,...index,end])
 }
 
-function blank(){
-  const coupon=fixture().target(),{name,board:{pcbUuid,schematicUuid,pageUuid},reading:{phys}}=coupon
+function blank(n:4|6|8=4){
+  const coupon=fixture('',n).target(),{name,board:{pcbUuid,schematicUuid,pageUuid},reading:{phys}}=coupon
   let ticket=100
   const row=(type:string,payload:unknown={},id?:string)=>JSON.stringify({type,ticket:++ticket,id})+'||'+JSON.stringify(payload)+'|'
   const doc=(docType:string,uuid:string)=>row('DOCHEAD',{docType,uuid})
   const board='e'.repeat(16),device='f'.repeat(16),symbol='0'.repeat(16),frame='Drawing-Symbol_A4'
-  const layers=[...Array.from({length:59},(_,i)=>i+1),361,362,363].map(id=>row('LAYER',{
+  const layers=[...Array.from({length:59},(_,i)=>i+1),...Array.from({length:n-1},(_,i)=>361+i)].map(id=>row('LAYER',{
     layerId:id,layerName:id>360?'Dielectric'+(id-360):'L'+id,layerType:id>360?'SUBSTRATE':id===1?'TOP':id===2?'BOTTOM':'SIGNAL',
-    use:[1,2,15,16].includes(id),show:false,locked:false},JSON.stringify(['LAYER',id])))
+    use:id<=2||id>=15&&id<13+n,show:false,locked:false},JSON.stringify(['LAYER',id])))
   const rules=[row('RULE_TEMPLATE',{active:'default'}),...Array.from({length:16},(_,i)=>row('RULE',{mm:0.2},'rule-'+i))]
   const source=[`{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"${pcbUuid}","client":"0123456789abcdef","updateTime":1,"version":"1"}|`,
     ...layers,...phys,...rules].join('\n').slice(0,-1)
   const lines=[doc('SYMBOL',symbol),row('PART',{},'frame'),row('META'),doc('DEVICE',device),row('META',{title:frame,attributes:{Symbol:symbol}}),
     doc('BOARD',board),row('META'),doc('SCH',schematicUuid),row('META',{board}),doc('SCH_PAGE',pageUuid),row('META',{schematic:schematicUuid}),
     row('COMPONENT',{partId:'frame',attrs:{DeviceName:JSON.stringify({name:frame,uuid:device})}}),doc('PCB',pcbUuid),row('META',{board}),
-    ...layers.slice(0,-2),...phys.slice(0,5),...phys.slice(9),...rules,doc('CONFIG','cfg'),row('META'),doc('PANEL','panel'),row('META'),
+    ...layers.slice(0,60),...phys.slice(0,5),...phys.slice(-4),...rules,doc('CONFIG','cfg'),row('META'),doc('PANEL','panel'),row('META'),
     doc('BLOB','blob'),row('BLOB')]
   const text=lines.join('\n').slice(0,-1),entry=name+'.epru'
   const members=[{name:'IMAGE/',data:Buffer.alloc(0)},{name:'IMAGE/0000000000000001.webp',data:Buffer.from('RIFF0000WEBP\xff','latin1')},
@@ -132,6 +135,26 @@ function blank(){
   const zip=(epru=text)=>streaming([...members,{name:entry,data:Buffer.from(epru)}])
   return {coupon,source,text,entry,members,zip,lines,layers,phys,rules,pcbUuid}
 }
+
+test('六八层只读导出后补足获批介质和物理行，拒绝缺定义、未启用内层、串版和介质错序',async()=>{
+  for(const n of [6,8] as const){
+    const f=fixture('',n);await f.run();assert.deepEqual(f.events,['open','export','archive','close'])
+    const {coupon,source,zip,entry,layers,phys,text,lines}=blank(n)
+    const original=zip(),bytes=copyTemplate(coupon,source,original)
+    assert.deepEqual(copyTemplate(coupon,source,original),bytes)
+    const records=readTemplateArchive(bytes).get(entry)!.toString().split('\n').map(l=>parseRecord(l)!)
+    assert.equal(records.length,lines.length+3*(n-2))
+    assert.equal(records.filter(r=>r.head.type==='LAYER').length,58+n)
+    const table=records.filter(r=>r.head.type==='LAYER_PHYS')
+    assert.equal(table.length,2*n+5)
+    const expected=n===6?['PP 3313','Core','PP 2116','Core','PP 3313']:['PP 7628','Core','PP 7628','Core','PP 7628','Core','PP 7628']
+    assert.deepEqual(table.filter(r=>JSON.parse(r.head.id!)[1]>=361).map(r=>(r.payload as {material:string}).material),expected)
+    for(const broken of [source.replace(layers.at(-1)!+'\n',''),source.replace(phys[6],phys[8])])assert.throws(()=>copyTemplate(coupon,broken,original))
+    const last=layers[12+n-1],bad=last.replace('"use":true','"use":false')
+    assert.throws(()=>copyTemplate(coupon,source.replace(last,bad),zip(text.replace(last,bad))))
+    assert.throws(()=>copyTemplate(blank(n===6?8:6).coupon,source,original))
+  }
+})
 
 test('流式导出包检查压缩描述符、CRC、路径、重复成员和压缩大小，拒绝虚构文件',()=>{
   const {zip,members}=blank(),original=zip()

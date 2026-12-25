@@ -6,16 +6,18 @@ import test,{type TestContext} from 'node:test'
 import {buildPcb} from '../src/agents/research/pcb-project.ts'
 import {finishStackPcb,recoverStackPours} from '../src/agents/research/pcb-stack-project.ts'
 import {routeStackPcb} from '../src/agents/research/pcb-stack-route-run.ts'
+import {prepareStackSignals} from '../src/agents/research/pcb-stack-signal-evidence.ts'
 import {receipts} from '../src/agents/research/project-window.ts'
 import {mockManufacture,packageData} from './research-pcb-fab-fixture.ts'
 import {stackRouteFixture} from './research-pcb-stack-route-fixture.ts'
 import {stackPcbFixture} from './research-pcb-stack-seed-fixture.ts'
+import {signalGroupFixture} from './research-pcb-signal-groups-fixture.ts'
 
-async function fixture(t:TestContext){
+async function fixture(t:TestContext,count:4|6|8=4){
   const root=realpathSync(mkdtempSync(join(tmpdir(),'stack-project-'))),dir=join(root,'pcb')
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const file=(name:string)=>join(dir,name+'.json'),get=(name:string)=>JSON.parse(readFileSync(file(name),'utf8'))
-  const f=await stackRouteFixture(),fresh=await stackPcbFixture()
+  const f=await stackRouteFixture(count),fresh=await stackPcbFixture(count)
   const {target,components,pads,attrs,lines,eda,state,events,request:{board,ports}}=f
   for(const list of [components,pads,attrs,lines])list.length=0
   Object.assign(eda,{sys_Environment:{getUserInfo:()=>({ok:true})}})
@@ -50,7 +52,8 @@ async function fixture(t:TestContext){
   const placed=layout.value
   history.length=events.length=0
   return {...f,dir,file,get,control,history,calls,placed,run:()=>finishStackPcb(target,placed,f.options,dir,io),
-    recover:()=>recoverStackPours(target,placed,f.options,dir,io)}
+    recover:(inspection?:{classification:'RETAINED'|'POUR_ONLY',sessionId:string})=>
+      recoverStackPours(target,placed,f.options,dir,io,inspection)}
 }
 
 // Simulate an older projection checker stopping with valid copper but no save intent.
@@ -71,8 +74,36 @@ async function interrupted(t:TestContext){
   return f
 }
 
+test('离线还原中断回执，重复映射、来源冲突和后续写入须在开窗前拒绝',async t=>{
+  const f=await interrupted(t),{dir,file,get,target,placed}=f
+  const {loadStackInterruption}=await import('../src/agents/research/pcb-stack-project.ts')
+  const load=()=>loadStackInterruption(dir,target.stack)
+  const good=load();assert(good.ok)
+  assert.deepEqual(good.value.target.input.design,target.input.design)
+  assert.deepEqual(good.value.snapshot.placed,placed)
+  assert.deepEqual(good.value.snapshot.data,get('stack-poured').data)
+  const {report}=good.value
+  assert.equal(report.ok,true,'回放摘要应包含完整的回流核验结果')
+  assert(Array.isArray(report.warnings))
+  assert.equal(report.value.net,'GND')
+  for(const field of ['mapping','library','seed','extra']){
+    const source=get('pcb-source'),{design}=source.input
+    if(field==='mapping')design.compiled.mapping.push(design.compiled.mapping[0])
+    if(field==='library')design.library.push(design.library[0])
+    if(field==='seed')source.stack.target.projectId='other'
+    if(field==='extra')source.spurious=true
+    const old=readFileSync(file('pcb-source'))
+    writeFileSync(file('pcb-source'),JSON.stringify(source))
+    const bad=load();assert(!bad.ok&&bad.issues[0].code==='REPLAY_MISMATCH',field)
+    writeFileSync(file('pcb-source'),old)
+  }
+  writeFileSync(file('intent-stack-save'),'{}')
+  const bad=load();assert(!bad.ok&&bad.issues[0].code==='WRITE_UNCERTAIN')
+  assert.deepEqual(f.history,[]);assert.deepEqual(f.writes(),[]);assert.deepEqual(f.calls,[])
+})
+
 test('恢复须有原始投影失败、关窗、未保存、同一布局与线孔回执，现场变化一律零写入',async t=>{
-  for(const fault of ['close','stage','intent','changed','plan','via','line','partial','fill','changed-pad','pair','live']){
+  for(const fault of ['close','stage','intent','changed','plan','via','line','missing-via','missing-line','fake-success','orphan-export','partial','fill','changed-pad','pair','live']){
     const f=await interrupted(t),{get,file}=f
     const alter=(name:string,fields:object)=>writeFileSync(file(name),JSON.stringify({...get(name),...fields}))
     if(fault==='close')alter('closed-stack-route',{sessionId:'other'})
@@ -81,6 +112,10 @@ test('恢复须有原始投影失败、关窗、未保存、同一布局与线�
     if(fault==='changed')alter('intent-stack-finish',{options:{...f.options,minNeckMil:1}})
     if(fault==='plan')alter('intent-stack-route',{expected:{}})
     if(fault==='via')f.vias[0].diameter++
+    if(fault==='missing-via')assert(f.vias.pop())
+    if(fault==='fake-success')writeFileSync(file('stack-finish-pass'),'{}')
+    if(fault==='orphan-export')writeFileSync(file('pcb-fabrication'),'{}')
+    if(fault==='missing-line')assert(f.traces.pop())
     if(fault==='line')f.traces[0].primitiveId+='x'
     if(fault==='changed-pad')f.pads[0].x++
     if(fault==='pair')Object.assign(Reflect.get(f.eda,'pcb_Drc'),{getAllDifferentialPairs:()=>[{}]})
@@ -89,6 +124,31 @@ test('恢复须有原始投影失败、关窗、未保存、同一布局与线�
     if(fault!=='fill')f.poured.length=0
     assert(!(await f.recover()).ok,fault);assert.deepEqual(f.writes(),[],fault);assert.deepEqual(f.calls,[])
   }
+})
+
+test('检查后铜形变化不能切换恢复分支或触发写入',async t=>{
+  for(const classification of ['RETAINED','POUR_ONLY'] as const){
+    const f=await interrupted(t)
+    if(classification==='RETAINED')f.pours.length=f.poured.length=0
+    const r=await f.recover({classification,sessionId:'inspection'})
+    assert.deepEqual(f.writes(),[]);assert.deepEqual(f.calls,[])
+    assert(!r.ok&&r.issues[0].code==='REPLAY_MISMATCH')
+    assert.deepEqual(f.history,['open:s3','close:s3'])
+  }
+})
+
+test('重开已持久化的完整铜形不重画、不保存，只允许独立核对和制造一次',async t=>{
+  const f=await interrupted(t),old=f.get('stack-finish-stopped')
+  const [r,duplicate]=await Promise.all([f.recover(),f.recover()])
+  assert(r.ok,JSON.stringify(r.ok?'':r.issues));assert(!duplicate.ok)
+  assert.deepEqual(f.writes(),[])
+  assert.deepEqual(f.calls,['gerber','bom','pickplace'])
+  assert.deepEqual(f.history,['open:s3','close:s3','open:s4','close:s4'])
+  assert.deepEqual(f.get('stack-finish-stopped'),old)
+  assert(!existsSync(f.file('recovery-01/intent-stack-save')))
+  assert(!existsSync(f.file('recovery-01/stack-saved')))
+  assert.deepEqual(f.get('recovery-01/stack-route-verified').raw,f.get('stack-poured').data)
+  assert(!(await f.recover()).ok);assert.equal(f.history.length,4)
 })
 
 test('仅补全丢失的铺铜，线孔不重建，保存、独立重开和制造只执行一次并保留失败证据',async t=>{
@@ -166,12 +226,35 @@ test('独立重开时叠层变化、关窗后制品或重开回执被替换均�
   }
 })
 
-test('同一次四层布局只执行一次布线保存、串行重开制造、关窗后独立核验',async t=>{
+test('六层和八层整板缺失信号分组时，在开布线窗口前停止',async t=>{
+  for(const count of [6,8] as const){
+    const f=await fixture(t,count),r=await f.run()
+    assert(!r.ok)
+    assert.equal(r.issues[0].path,'/pcb/stack/signals')
+    assert.deepEqual(f.history,[]);assert.deepEqual(f.writes(),[]);assert.deepEqual(f.calls,[])
+  }
+})
+
+test('六层和八层整板拒绝绑定到另一叠层的有效夹具证据，仍在开窗前停止',async t=>{
+  for(const count of [6,8] as const){
+    const f=await fixture(t,count),other=await stackPcbFixture(count===6?8:6)
+    const prepared=prepareStackSignals(other.seed,signalGroupFixture({},'I2C2','VCC','GND'))
+    assert(prepared.ok)
+    f.options.signalEvidence=prepared.value.evidence
+    const r=await f.run()
+    assert(!r.ok);assert.equal(r.issues[0].path,'/pcb/stack/signals')
+    assert.deepEqual(f.history,[]);assert.deepEqual(f.writes(),[]);assert.deepEqual(f.calls,[])
+  }
+})
+
+test('四层布局只执行一次布线保存、串行重开制造、关窗后独立核验',async t=>{
   const f=await fixture(t),[r,duplicate]=await Promise.all([f.run(),f.run()])
   assert(r.ok,JSON.stringify(r.ok?'':r.issues));assert(!duplicate.ok)
   assert.deepEqual(f.history,['open:s3','close:s3','open:s4','close:s4']);assert.deepEqual(f.calls,['gerber','bom','pickplace'])
   assert.equal(f.writes().filter(w=>w==='save').length,1)
   assert.equal(r.value.routed.reading.sessionId,'s3');assert.equal(r.value.fabrication.reopened.sessionId,'s4')
+  assert.deepEqual(r.value.fabrication.layers,r.value.routed.plan.copper.map(p=>p.layerId))
+  assert.equal(r.value.fabrication.report.powerPlanes,undefined)
   const reopened=f.get('stack-route-reopened')
   assert.deepEqual(reopened.reading,r.value.fabrication.reopened);assert.deepEqual(reopened.raw,f.get('stack-route-verified').raw)
   assert.deepEqual(f.get('stack-finish-pass').fabrication,r.value.fabrication)

@@ -5,18 +5,25 @@ import type {LibrarySession} from '../src/agents/research/library-session.ts'
 import {verifyStackReadings} from '../src/agents/research/pcb-stack-evidence.ts'
 import type {StackInput} from '../src/agents/research/pcb-stack.ts'
 import {captureCopy} from '../scripts/pcb-stack-import.ts'
+import {seedFixture} from './research-pcb-stack-seed-fixture.ts'
 
 const input:StackInput={profile:'JLC04161H-7628',roles:[{kind:'signal',reference:2},{kind:'ground'},
   {kind:'ground'},{kind:'signal',reference:3}],ground:'GND',rules:{via:'through',finish:'ENIG',signalMil:10,
   powerMil:10,groundMil:10,clearanceMil:6,edgeMil:12,stepMil:5,viaHoleMil:15,viaDiameterMil:30}}
 
-function fixture(fault=''){
+function fixture(fault='',n:4|6|8=4){
+  const fixture=seedFixture(n).seed,config=n===4?input:fixture.input
   const original='a'.repeat(32),projectId='b'.repeat(32),pcbUuid='c'.repeat(16),teamUuid='test-team'
   const sourceName='stack-probe-12345678-ab1',bytes=Buffer.from('approved test coupon')
   const sha256=createHash('sha256').update(bytes).digest('hex'),files=new Map<string,unknown>(),events:string[]=[]
   let project='',active='',round=0,name=''
   function layers(){
     const drift=fault==='initial'||fault==='reopen'&&round===2
+    if(n!==4){
+      const rows=structuredClone(fixture.saved.stack.stackup.layers)
+      if(drift)rows.at(-2)!.permittivity+=0.1
+      return rows
+    }
     return [1,361,15,362,16,363,2].map((id,i)=>({layerId:id,zIndex:1000+i,kind:i%2?'dielectric':'copper',
       layerType:i%2?'SUBSTRATE':id===1?'TOP':id===2?'BOTTOM':'SIGNAL',
       thickness:[1.378,drift?59.449:8.283,0.598,41.929,0.598,8.283,1.378][i],material:i%2?i===3?'Core':'PP 7628':null,
@@ -35,7 +42,7 @@ function fixture(fault=''){
     dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:active,parentProjectUuid:project})},
     sch_PrimitiveComponent:{getAll:()=>[]},sch_PrimitiveWire:{getAll:()=>fault==='wire'?[{}]:[]},
     pcb_Document:{save:()=>{assert(project===projectId&&active===pcbUuid&&files.has('intent-save'));events.push('save');return fault!=='save'}},
-    pcb_Layer:{getTheNumberOfCopperLayers:()=>4,getAllLayers:()=>[1,15,16,2].map(id=>({id,type:'SIGNAL',layerStatus:1})),
+    pcb_Layer:{getTheNumberOfCopperLayers:()=>n,getAllLayers:()=>fixture.saved.stack.layers,
       getStackup:()=>({unit:'mil',layers:layers(),totalThickness:layers().reduce((n,r)=>n+r.thickness,0)})},
     sys_FileManager:{getDocumentSource:()=>[`{"type":"DOCHEAD"}||{"docType":"PCB","client":"test","uuid":"${pcbUuid}","updateTime":1,"version":"1"}|`,
       ...(fault==='change'&&files.has('intent-save')?['{"type":"CANVAS","ticket":80}||{"grid":10}|']:[]),
@@ -59,10 +66,25 @@ function fixture(fault=''){
       if(fault==='switch'&&code.includes('pcb_Document.save'))active='another-board'
       return Function('eda',`return (async()=>{${code}})()`)(eda)
     }}
-  const run=()=>captureCopy({input,bytes,sha256:fault==='digest'?'0'.repeat(64):sha256,original,sourceName},io,
+  const run=()=>captureCopy({input:config,bytes,sha256:fault==='digest'?'0'.repeat(64):sha256,original,sourceName,
+    prior:fault==='prior'?['s1']:[],board:{pcbUuid:fault==='pcb'?'7'.repeat(16):pcbUuid,schematicUuid:'d'.repeat(16),pageUuid:'e'.repeat(16)}},io,
     (k,v)=>{assert(!files.has(k));files.set(k,v)},async()=>{})
   return {run,events,files}
 }
+
+test('六八层导入前拒绝旧会话，保存前拒绝换板或介质漂移，重开再次独立核对',async()=>{
+  for(const n of [6,8] as const){
+    const good=fixture('',n),{input,target,saved,reopened}=await good.run()
+    assert(verifyStackReadings(input,target,saved,reopened).ok)
+    assert.deepEqual(good.events,['open','import','load','save','close','open','load','close'])
+    for(const fault of ['initial','prior','pcb']){
+      const bad=fixture(fault,n);await assert.rejects(bad.run(),Error,fault)
+      assert(!bad.events.includes('save'));if(fault==='prior')assert.deepEqual(bad.events,['open'])
+    }
+    const drift=await fixture('reopen',n).run()
+    assert(!verifyStackReadings(input,target,drift.saved,drift.reopened).ok)
+  }
+})
 
 test('副本只能从核对过的来源导入一次，出错不重试，不保存不可信的工程',async()=>{
   for(const fault of ['digest','source','uncertain','reuse','team','wire','Via','initial','change']){

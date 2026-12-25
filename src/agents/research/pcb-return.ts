@@ -241,6 +241,16 @@ function joinedReturn(span:GeomLine,face:readonly Surface[],holes:Drill[],limit:
   }
 }
 
+// Opposing antipads may require crossing the projection axis. At most 5 × 32 × 2 paths.
+function* staggeredPaths(a:Point,b:Point,length:number,r:number,limit:number){
+  const ux=(b.x-a.x)/length,uy=(b.y-a.y)/length,step=Math.min(1,r/2)
+  const leads=new Set([1,2,2.5,3,4].map(k=>Math.min(length/4,k*r)))
+  for(const t of leads)for(let i=1;i<=32&&i*step<=limit;i++)for(const sign of [-1,1]){
+    const d=sign*i*step,x=t*ux-d*uy,y=t*uy+d*ux
+    yield [a,{x:a.x+x,y:a.y+y},{x:b.x-x,y:b.y-y},b]
+  }
+}
+
 /** Every leg, including both ends, must fit at full width on the specified reference face after drilling. */
 export function witnessReturn(span:GeomLine,surfaces:ReadonlyMap<number,ReadonlyArray<Surface>>,holes:Drill[],limit=0,
   reference?:Reference):ReturnWitness|undefined{
@@ -259,16 +269,26 @@ export function witnessReturn(span:GeomLine,surfaces:ReadonlyMap<number,Readonly
   // maximum deviation from the original segment occurs at a vertex by convexity.
   const steps=Math.min(64,Math.ceil(limit/(width/2)))
   let best:ReturnWitness|undefined
+  const consider=(path:Point[],offsetMil:number)=>{
+    const legs=path.slice(1).map((q,j)=>leg(path[j],q))
+    const extraMil=legs.reduce((sum,l)=>sum+Math.hypot(l.x2-l.x1,l.y2-l.y1),0)-length
+    if(!(extraMil>0&&extraMil<=limit&&offsetMil<=limit))return
+    if(best&&(extraMil>best.extraMil||extraMil===best.extraMil&&offsetMil>=best.offsetMil))return
+    if(!path.slice(1).every((q,j)=>clear(path[j],q))||!candidates.some(p=>legs.every(l=>p.projects(l))))return
+    best={path,extraMil,offsetMil}
+  }
   for(let i=1;i<=steps;i++)for(const sign of [-1,1]){
     const d=sign*limit*i/steps
     const at=(t:number)=>({x:x1+dx*t-dy*d/length,y:y1+dy*t+dx*d/length})
     for(const path of [[a,at(0.5),b],[a,at(0.25),at(0.75),b],[a,at(0),at(1),b]]){
-      const legs=path.slice(1).map((q,j)=>leg(path[j],q))
-      const extraMil=legs.reduce((sum,l)=>sum+Math.hypot(l.x2-l.x1,l.y2-l.y1),0)-length
-      if(extraMil<=0||extraMil>limit||best&&extraMil>=best.extraMil)continue
-      if(!path.slice(1).every((q,j)=>clear(path[j],q))||!candidates.some(p=>legs.every(l=>p.projects(l))))continue
-      best={path,extraMil,offsetMil:Math.abs(d)}
+      consider(path,Math.abs(d))
     }
   }
-  return best??joined()
+  const prior=best??joined()
+  if(prior)return prior
+  for(const path of staggeredPaths(a,b,length,width/2,limit)){
+    const offset=Math.max(...path.slice(1,-1).map(p=>pointSegmentDistance(p.x,p.y,x1,y1,x2,y2)))
+    consider(path,offset)
+  }
+  return best
 }

@@ -93,7 +93,9 @@ function fillRing(path:Path,width:number,strokes:Stroke[]){
 // A hole may be reached by a zero-area horizontal cut-in and an exact retrace.
 // Unwind nested pairs. Keep real corners and compare them to the independent
 // fill. Remove only the extra collinear vertices introduced by the cut-in.
-function uncut(raw:Point[]):Region{
+function uncut(points:Point[]):Region{
+  // Collapse zero-length moves before consuming both ends of a retraced cut.
+  const raw=points.filter((p,i)=>!i||p.x!==points[i-1].x||p.y!==points[i-1].y)
   const rings:Region=[],pending:Point[]=[],cuts=new Set<Point>(),seen=new Map<string,number>()
   const finish=(ring:Point[])=>{
     const simple=ring.filter((p,k)=>{
@@ -106,7 +108,6 @@ function uncut(raw:Point[]):Region{
   }
   for(let k=0;k<raw.length;k++){
     const p=raw[k],next=raw[k+1],key=`${p.x},${p.y}`,start=seen.get(key)
-    if(p.x===next?.x&&p.y===next.y)continue
     if(start!==undefined&&next){
       const a=pending[start-1]
       assert(a&&a.x===next.x&&a.y===next.y&&a.y===p.y&&a.x<p.x)
@@ -307,10 +308,11 @@ type Artwork=Copper & {parts:PcbPart[],board:RouteInput['board'],width:number,or
 
 /** Compare artwork only. The two entry points separately verify their own stack and return geometry. */
 export function compareArtwork<T extends {poured:{layer:number,fills:PourFill[]}[]}>(files:Map<string,string>,
-  {parts,board,width,order,lines,vias}:Artwork,raw:T,masks?:MaskEvidence[]){
+  {parts,board,width,order,lines:traces,vias}:Artwork,raw:T,masks?:MaskEvidence[]){
   const observation=structuredClone(raw),{poured}=observation,inner=order.slice(1,-1)
   let chords=0
-  assert.deepEqual(order,inner.length?[1,15,16,2]:[1,2])
+  assert([2,4,6,8].includes(order.length))
+  assert.deepEqual(order,[1,...inner.map((_,i)=>15+i),2])
   assert.deepEqual(poured.map(p=>p.layer).sort((a,b)=>a-b),inner.length?inner:order)
   assert(masks===undefined||Array.isArray(masks))
   const layersByExt=new Map<string,string>(),pending=masks?.slice()
@@ -318,8 +320,8 @@ export function compareArtwork<T extends {poured:{layer:number,fills:PourFill[]}
   const measured=probe(files.get(test)!,parts),pads=measured.flatMap(p=>p.pads),holes=pads.filter(p=>p.plated)
   for(const [name,value] of files){
     if([through,viaFile,test,'PCB下单必读.txt'].includes(name))continue
-    const ext=/^[^./]+\.(GTL|GBL|GKO|GTS|GBS|GTP|GBP|GTO|GBO|GDL|GDD|G[12])$/.exec(name)?.[1]
-    if(ext==='G1'||ext==='G2')assert(inner.length&&name===`Gerber_InnerLayer${ext[1]}.${ext}`)
+    const ext=/^[^./]+\.(GTL|GBL|GKO|GTS|GBS|GTP|GBP|GTO|GBO|GDL|GDD|G[1-6])$/.exec(name)?.[1]
+    if(ext?.length===2)assert(+ext[1]<=inner.length&&name===`Gerber_InnerLayer${ext[1]}.${ext}`)
     assert(ext&&!layersByExt.has(ext));layersByExt.set(ext,value)
   }
   for(const [index,layer] of order.entries()){
@@ -327,7 +329,7 @@ export function compareArtwork<T extends {poured:{layer:number,fills:PourFill[]}
     const side=pads.filter(p=>p.layer===layer||p.plated),smd=side.filter(p=>!p.plated)
     const flashes=side.map(p=>pad(p))
     for(const v of vias)flashes.push({shape:'C',w:v.diameter,h:v.diameter,x:v.x,y:v.y})
-    const strokes:Stroke[]=lines.filter(l=>l.layer===layer),regions:Region[]=[]
+    const strokes:Stroke[]=traces.filter(l=>l.layer===layer),regions:Region[]=[]
     const child=poured.find(p=>p.layer===layer)
     if(child)assert(child.fills.length)
     for(const {fill,lineWidth:width,path} of child?.fills??[]){
@@ -338,11 +340,10 @@ export function compareArtwork<T extends {poured:{layer:number,fills:PourFill[]}
         strokes.push({x1,y1,x2,y2,width})
       }
     }
-    const file=layersByExt.get(copper)!
-    if(inner.length){
+    const file=layersByExt.get(copper)!,headers=lines(file).filter(l=>/^G04\s+Layer/i.test(l))
+    if(inner.length||headers.length){
       // LCEDA's inner file suffix is the physical inner index, not the numeric SDK layer ID.
       const title=layer===1?'TopLayer':layer===2?'BottomLayer':`InnerLayer${index}`
-      const headers=file.split(/\r?\n/).filter(l=>l.startsWith('G04 Layer'))
       assert(headers.length===2&&headers[0]===`G04 Layer: ${title}*`)
       const ids=/^G04 Layer Configs: (\d+(?:,\d+)*)\*$/.exec(headers[1])
       assert(ids);assert.deepEqual(ids[1].split(',').map(Number).filter(id=>id===1||id===2||id>=15&&id<=44),order)

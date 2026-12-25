@@ -55,9 +55,10 @@ export function planGround(board:RoutedBoard,policy:PourPolicy):Gate<Plan>{
   catch{return reject('PCB_POUR_UNVERIFIED','/pcb/pour/plan','proposal','需已核准双层布线、唯一回流网、铜颈和回流距离')}
 }
 
-export function verifyPadConnections(board:Pick<RoutedBoard,'placed'>,net:string,heat:PourObservation['heat']){
+export function verifyPadConnections(board:Pick<RoutedBoard,'placed'>,net:string|readonly string[],heat:PourObservation['heat']){
   const pads=board.placed.placement.snapshot.parts.flatMap(p=>p.pads)
-  assert.deepEqual(heat.map(a=>a.id).sort(),pads.filter(p=>p.net===net).map(p=>p.id).sort())
+  const nets=typeof net==='string'?[net]:net
+  assert.deepEqual(heat.map(a=>a.id).sort(),pads.filter(p=>nets.includes(p.net)).map(p=>p.id).sort())
   assert(heat.every(h=>h.connection===null||h.connection==='Direct-connected'||h.connection==='Divergent'))
 }
 

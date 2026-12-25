@@ -4,20 +4,24 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
 import {researchCommand} from '../src/agents/research/command.ts'
+import {prepareStackSignals,verifyStackSignalEvidence} from '../src/agents/research/pcb-stack-signal-evidence.ts'
 import {stackBoardRequest} from '../src/agents/research/pcb-project.ts'
+import {signalGroupFixture} from './research-pcb-signal-groups-fixture.ts'
 import {seedFixture} from './research-pcb-stack-seed-fixture.ts'
 
 const board={minX:0,minY:0,maxX:1600,maxY:1200,marginMil:40,gapMil:20,maxBypassMm:5,minThermalMm:10}
 const ground={minNeckMil:6,maxReturnMil:80,maxDetourMil:80}
 const raw={version:4,board,ports:[],sides:'prefer-top',ground}
 
-test('整板只接受核准副本的物理层和布线规则，旧版、额外字段、回流冲突和过期副本均停止',()=>{
+test('整板机械输入拒绝过期读回，电源和参考地由绑定分组证据核验',()=>{
   const {seed}=seedFixture(),{via,finish,...rules}=seed.input.rules
   for(const invalid of [null,{...raw,version:3},{...raw,rules},{...raw,projectId:seed.target.projectId},
     {...raw,ground:{...ground,minNeckMil:6.1}},{...raw,ground:{...ground,maxReturnMil:60}},
     {...raw,board:{...board,maxX:1e7}},{...raw,sides:'bottom'}])assert(!stackBoardRequest(invalid,seed).ok)
-  for(const other of [{...seed,target:{...seed.target,pcbUuid:'f'.repeat(16)}},
-    {...seed,input:{...seed.input,ground:'VCC'}},{...seed,reopened:seed.saved}])assert(!stackBoardRequest(raw,other).ok)
+  for(const other of [{...seed,target:{...seed.target,pcbUuid:'f'.repeat(16)}},{...seed,reopened:seed.saved}])
+    assert(!stackBoardRequest(raw,other).ok)
+  // Mechanical stack reads cannot establish a ground net. The routing evidence gate does that later.
+  assert(stackBoardRequest(raw,{...seed,input:{...seed.input,ground:'VCC'}}).ok)
   const parsed=stackBoardRequest(raw,seed)
   assert(parsed.ok);assert.deepEqual(parsed.value,{board,ports:[],sides:'prefer-top',ground,rules})
 })
@@ -41,4 +45,44 @@ test('整板必须有独立输出和系统条件，拒绝错误输入时零模�
     assert(!s.includes(seed.target.projectId)&&!s.includes('private-')&&!existsSync(output))
     if(item!==raw)assert.match(r.issues[0].path,/^\/pcb/)
   }
+})
+
+for(const count of [6,8] as const)test(`${count} 层整板调用前绑定核准供电与相邻参考地，重开后复算分组`,()=>{
+  const {seed}=seedFixture(count),system=signalGroupFixture({},'I2C2','VCC','GND')
+  const mechanical=stackBoardRequest(raw,seed);assert(mechanical.ok)
+  const groups=prepareStackSignals(seed,system);assert(groups.ok)
+  const {plan,evidence}=groups.value
+  assert.deepEqual(plan.copper.filter(c=>c.role==='power').map(c=>c.net),['VCC','VCC'])
+  assert.deepEqual(plan.copper.filter(c=>c.role==='signal').map(c=>c.referenceId),[15,count===6?18:20])
+  assert.deepEqual(evidence.report.supplyNets,['VCC']);assert.equal(evidence.report.groups.length,6)
+  const reopened=structuredClone(system.design),retained=JSON.parse(JSON.stringify(evidence))
+  assert.deepEqual(retained.target,seed.target);assert.deepEqual(retained.stack,plan)
+  assert(verifyStackSignalEvidence(seed,reopened,retained,['VCC']).ok)
+  assert(!verifyStackSignalEvidence(seed,reopened,retained,['GND']).ok)
+  assert(!verifyStackSignalEvidence(seed,reopened,{...retained,report:{...retained.report,groups:[]}},['VCC']).ok)
+  const misbound={...retained,target:{...retained.target,pcbUuid:'e'.repeat(16)}}
+  assert(!verifyStackSignalEvidence(seed,reopened,misbound,['VCC']).ok)
+  const wrongStack={...retained,stack:{...retained.stack,rules:{...retained.stack.rules,clearanceMil:retained.stack.rules.clearanceMil+1}}}
+  assert(!verifyStackSignalEvidence(seed,reopened,wrongStack,['VCC']).ok)
+  const wrongGround={...seed,input:{...seed.input,ground:'VCC'}}
+  assert(!verifyStackSignalEvidence(wrongGround,reopened,retained,['VCC']).ok)
+  reopened.compiled.wiring.nets[0].pins.pop()
+  assert(!verifyStackSignalEvidence(seed,reopened,retained,['VCC']).ok)
+
+  const wrong=structuredClone(seed)
+  for(const role of wrong.input.roles)if(role.kind==='power')role.net='SDA'
+  assert(stackBoardRequest(raw,wrong).ok)
+  assert(!prepareStackSignals(wrong,system).ok)
+  const split=structuredClone(seed)
+  split.input.roles[2]={kind:'power',net:'SDA'}
+  assert(!stackBoardRequest(raw,split).ok)
+  const ref=structuredClone(seed)
+  ref.input.roles[1]={kind:'power',net:'VCC'}
+  assert(!stackBoardRequest(raw,ref).ok)
+  const named=signalGroupFixture()
+  assert(!prepareStackSignals(seed,named).ok)
+  const renamed=structuredClone(seed)
+  renamed.input.ground='RETURN'
+  for(const role of renamed.input.roles)if(role.kind==='power')role.net='VIN'
+  assert(prepareStackSignals(renamed,named).ok)
 })

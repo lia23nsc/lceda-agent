@@ -5,7 +5,7 @@ import {planStackChanges} from '../src/agents/research/pcb-stack-source.ts'
 import {listZipEntries,sniffImage} from '../src/lceda/zip-image.ts'
 import {buildZip} from '../src/lib/eprj3/epro2.ts'
 import {parseRecord,TicketClock} from '../src/lib/eprj3/record.ts'
-import {checkStackDocument} from './pcb-stack-probe.ts'
+import {checkStackDocument,stackShape} from './pcb-stack-probe.ts'
 import type {readCoupon} from './pcb-stack-template.ts'
 
 type Coupon=ReturnType<typeof readCoupon>
@@ -110,7 +110,7 @@ function physical(r:Row){
   return JSON.stringify(r.head)+'||'+JSON.stringify(p)+'|'
 }
 
-function checkPcb(pcb:Row[],sdk:Row[]){
+function checkPcb(pcb:Row[],sdk:Row[],shape:ReturnType<typeof stackShape>){
   for(const rows of [pcb,sdk]){
     assert(new Set(rows.map(key)).size===rows.length&&new Set(rows.map(r=>r.head.ticket)).size===rows.length)
     assert(rows.every(r=>allowed.PCB.includes(r.head.type)))
@@ -123,20 +123,20 @@ function checkPcb(pcb:Row[],sdk:Row[]){
     .map(r=>[key(r),{type:r.head.type,p:r.p}]))
   assert.deepEqual(stable(pcb),stable(sdk))
   const layers=(rows:Row[])=>rows.filter(r=>r.head.type==='LAYER'),original=layers(pcb),all=layers(sdk)
-  const ids=[...Array.from({length:59},(_,i)=>i+1),361,362,363]
-  assert.deepEqual(original.map(layerId),ids.slice(0,-2));assert.deepEqual(all.map(layerId),ids)
+  const ids=[...Array.from({length:59},(_,i)=>i+1),...shape.media]
+  assert.deepEqual(original.map(layerId),ids.slice(0,60));assert.deepEqual(all.map(layerId),ids)
   const view=({inactiveTransparency,inactiveColor,...rest}:Row['p'])=>rest
   for(const [i,r] of all.entries()){
     const id=layerId(r),p=r.p;assert(p.layerId===id)
     if(i<original.length)assert.deepEqual(view(original[i].p),view(p))
     if(id===1||id===2)assert(p.use===true&&p.layerType===(id===1?'TOP':'BOTTOM'))
-    if(id>=15&&id<=44)assert(p.layerType==='SIGNAL'&&p.use===(id<=16))
+    if(id>=15&&id<=44)assert(p.layerType==='SIGNAL'&&p.use===shape.ids.includes(id))
     if(id>=361){
       assert(p.layerType==='SUBSTRATE'&&p.layerName==='Dielectric'+(id-360)&&p.use===false&&p.show===false&&p.locked===false)
       assert.deepEqual(p,{...all[59].p,layerId:id,layerName:p.layerName})
     }
   }
-  return all.slice(-2)
+  return all.slice(original.length)
 }
 
 /** Reconstruct only the missing layer definitions and the approved physical rows on an independent copy. */
@@ -146,18 +146,18 @@ export function copyTemplate(coupon:Coupon,source:string,archive:Buffer){
   assert(files.size===4&&files.has(entry)&&project.title===name&&project.cbb_project===false&&project.editorVersion==='4.1.128')
   checkStackDocument(source,board.pcbUuid,()=>{})
   const sdk=records(source.slice(source.indexOf('\n')+1)),rows=records(utf.decode(files.get(entry)!))
-  const pcb=blankPcb(rows,board),extra=checkPcb(pcb,sdk)
+  const shape=stackShape(input),pcb=blankPcb(rows,board),extra=checkPcb(pcb,sdk,shape)
   const physicalRows=(items:Row[])=>items.filter(r=>r.head.type==='LAYER_PHYS')
   const original=physicalRows(pcb),all=physicalRows(sdk)
   assert.deepEqual(all.map(r=>r.line),reading.phys)
-  assert.deepEqual(all.map(layerId),[3,7,5,1,361,15,362,16,363,2,6,8,4])
+  assert.deepEqual(all.map(layerId),shape.physical)
   assert.deepEqual(original.map(layerId),[3,7,5,1,361,2,6,8,4])
   for(const r of original)assert.deepEqual(parseRecord(physical(r))!.payload,all.find(a=>layerId(a)===layerId(r))!.p)
   const plan=planStackChanges(input,reading);assert(plan.ok)
   const {changes,expected}=plan.value
-  assert.deepEqual(changes.map(c=>c.layerId),[361,15,362,16,363])
+  assert.deepEqual(changes.map(c=>c.layerId),shape.middle)
   const clock=new TicketClock();for(const r of rows)clock.observe(r.head.ticket)
-  assert(Number.isSafeInteger(clock.peek()+6))
+  assert(Number.isSafeInteger(clock.peek()+extra.length+changes.length-1))
   const add=(line:string)=>{
     const r=parseRecord(line)!;return JSON.stringify({...r.head,ticket:clock.next()})+'||'+JSON.stringify(r.payload)+'|'
   }

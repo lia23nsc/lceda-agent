@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import {readStackRoutedPcb,routeStackPcb,type StackRoutedBoard} from '../src/agents/research/pcb-stack-route-run.ts'
+import {readStackRoutedPcb,routeStackPcb,type StackRoutedBoard,type StackRouteOptions} from '../src/agents/research/pcb-stack-route-run.ts'
 import {routeBoard} from './research-pcb-route-fixture.ts'
 import {stackPcbFixture} from './research-pcb-stack-seed-fixture.ts'
 import {box} from './research-pcb-stack-return-fixture.ts'
 
-export async function stackRouteFixture(){
-  const base=await stackPcbFixture(),f=await routeBoard(base)
+export async function stackRouteFixture(count:4|6|8=4){
+  const base=await stackPcbFixture(count),f=await routeBoard(base)
   const {target,state,events,read,eda,current}=base
   const p=await base.run();assert(p.ok,JSON.stringify(p));const placed=p.value
   events.length=0
@@ -25,8 +25,10 @@ export async function stackRouteFixture(){
     pourName:string,pourPriority:number,lineWidth:number}[]=[]
   const fill=(p:typeof pours[number])=>({primitiveId:p.primitiveId,pourPrimitiveId:p.primitiveId,layer:p.layer,
     pourFills:[{id:'f'+p.layer,fill:true,lineWidth:0,path:{getSourceStrictComplex:()=>{
-      const cuts=[box(18,-28,27,-37),box(10.4,-21.4,15.6,-26.6)]
+      const cuts=p.net==='VCC'?[box(8,-28,17,-37),box(7.4,-21.4,12.6,-26.6)]:
+        [box(18,-28,27,-37),box(10.4,-21.4,15.6,-26.6)]
       if(state.fault==='missing-cut')cuts.pop()
+      if(state.fault==='missing-power-cut'&&p.net==='VCC')cuts.pop()
       return [box(1.6,-38.4,33.4,-1.6),...cuts]
     }}}]})
   const poured:ReturnType<typeof fill>[]=[]
@@ -38,7 +40,7 @@ export async function stackRouteFixture(){
       if(state.fault==='unknown-pour')throw Error('private')
       return state.fault==='pour-id'?{primitiveId:'wrong'+layer}:p
     },rebuildCopperRegionsByLayer:(layers:number[])=>{
-      assert.deepEqual(layers,[15,16]);events.push('rebuild');poured.push(...pours.map(fill))
+      assert.deepEqual(layers,Array.from({length:count-2},(_,i)=>15+i));events.push('rebuild');poured.push(...pours.map(fill))
       if(state.fault==='empty')poured[1].pourFills=[]
       if(state.fault==='wrong-layer')poured[0].layer=1
       if(state.fault==='broken')poured[1].pourFills[0].lineWidth=1
@@ -46,7 +48,7 @@ export async function stackRouteFixture(){
     }},pcb_PrimitivePoured:{getAll:()=>poured}})
   const save=eda.pcb_Document.save
   eda.pcb_Document.save=()=>{if(state.fault==='lost-fill')poured[1].pourFills.pop();return save()}
-  const options={supplyNets:['VCC'],minNeckMil:6,maxReturnMil:80,maxDetourMil:80}
+  const options:StackRouteOptions={supplyNets:['VCC'],minNeckMil:6,maxReturnMil:80,maxDetourMil:80}
   const record=(name:string,_data:unknown)=>{
     events.push(name)
     if(name==='intent-stack-route'){

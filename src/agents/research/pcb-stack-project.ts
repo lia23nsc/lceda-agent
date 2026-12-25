@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {drawDirectory} from './draw.ts'
-import {reject,type Gate} from './fact.ts'
+import {exact,reject,type Gate} from './fact.ts'
 import {cliSession,type LibrarySession} from './library-session.ts'
 import {readPlacedPcb,verifyPlacedBoard,type PlacedBoard} from './pcb-place-run.ts'
 import {verifyPlacement} from './pcb-placement.ts'
 import {verifyStackReadings,type StackReading} from './pcb-stack-evidence.ts'
 import {exportStackFabrication,verifyStackFabrication,type StackFabrication} from './pcb-stack-fab-run.ts'
 import {ownedIds} from './pcb-route-run.ts'
-import {bindStackCopper,inspectStackPour,planeIntent,routeRequest} from './pcb-stack-route-evidence.ts'
+import {bindStackCopper,inspectStackPour,planeIntent,routeFailure,routeRequest} from './pcb-stack-route-evidence.ts'
 import {planStackRoutes} from './pcb-stack-route-plan.ts'
 import {verifyStackReturn} from './pcb-stack-return.ts'
+import type {RetentionSnapshot} from './pcb-stack-retention.ts'
 import {routeStackPcb,type RoutedSample,type StackRoutedBoard,type StackRouteOptions} from './pcb-stack-route-run.ts'
 import {checkStackReading} from './pcb-stack-seed.ts'
 import {checkPcbStack,type PcbTarget} from './pcb-transfer.ts'
@@ -73,10 +74,14 @@ function layout(dir:string,target:PcbTarget,placed:PlacedBoard){
   return {seen,layoutSha256:verified.value.receiptSha256}
 }
 
+function laterWrites(dir:string){
+  return readdirSync(dir).some(n=>/^(?:(?:intent-)?stack-save|stack-route-(?:verified|reopened)|stack-finish-pass|(?:open-|closed-)?stack-export|(?:intent-)?pcb-fabrication)/i.test(n))
+}
+
 // An old projection failure is recoverable only if its original fill now passes the full check.
 function retained(dir:string,target:PcbTarget,placed:PlacedBoard,options:StackRouteOptions,layoutSha256:string,seen:Set<string>){
   const get=(name:string)=>receipt(dir,name),{projectId,pcbUuid}=target.stack!.target
-  assert(!readdirSync(dir).some(n=>/^(?:(?:intent-)?stack-save|stack-route-(?:verified|reopened)|stack-finish-pass|(?:open-|closed-)?stack-export|(?:intent-)?pcb-fabrication)/i.test(n)))
+  assert(!laterWrites(dir))
   assert.deepEqual(get('intent-stack-finish'),{projectId,pcbUuid,options,layoutSha256})
   const {sessionId}=get('open-stack-route');assert(!seen.has(sessionId));seen.add(sessionId)
   assert.deepEqual(get('open-stack-route'),{projectId,pcbUuid,sessionId});assert.deepEqual(get('closed-stack-route'),{projectId,sessionId})
@@ -97,37 +102,89 @@ function retained(dir:string,target:PcbTarget,placed:PlacedBoard,options:StackRo
   assert.deepEqual(get('intent-stack-pour'),{reading,intent:planeIntent(plan,input),owned})
   const lineIds=copper.lines.map(l=>l.id)
   assert(lineIds.some(id=>stage==='/stack/return/projection/'+id))
-  const observed=inspectStackPour(plan,input,placed,expected,poured.data,{...made.ids,...poured.ids,lineIds})
-  assert(verifyStackReturn(plan,input,observed).ok)
-  return made
+  assert(exact(made.ids,'lineIds,viaIds,stitchIds')&&exact(poured.ids,'regionIds,pourIds'))
+  const ids={...made.ids,...poured.ids,lineIds}
+  const observed=inspectStackPour(plan,input,placed,expected,poured.data,ids)
+  const report=verifyStackReturn(plan,input,observed);assert(report.ok)
+  const snapshot:RetentionSnapshot={plan,target:target.stack!.target,binding:target.binding,placed,options,reading,data:poured.data,ids}
+  return {made,snapshot,report:report.value,ids,verification:report}
+}
+
+function entries<V>(rows:unknown){
+  assert(Array.isArray(rows))
+  const map=new Map<string,V>()
+  for(const pair of rows){
+    assert(Array.isArray(pair)&&pair.length===2)
+    const [id,value]=pair
+    assert(typeof id==='string'&&id&&id.trim()===id&&!map.has(id))
+    assert(value&&typeof value==='object'&&!Array.isArray(value))
+    map.set(id,value)
+  }
+  return map
+}
+
+/** The independently verified copy determines the project. Disk records cannot select a new target. */
+export function loadStackInterruption(path:string,seed:NonNullable<PcbTarget['stack']>):Gate<{
+  target:PcbTarget,seen:Set<string>,snapshot:RetentionSnapshot,report:ReturnType<typeof retained>['verification']
+}>{
+  let stage='/stack/replay/source'
+  try{
+    const dir=resolve(path),get=(key:string)=>receipt(dir,key)
+    assert(path.trim()&&realpathSync(dir)===dir&&drawDirectory(join(dir,'build')).ok)
+    if(laterWrites(dir)||readdirSync(dir).some(n=>/^recovery-/i.test(n)))
+      return reject('WRITE_UNCERTAIN',stage,'operator','存在保存、导出或恢复记录，禁止重放')
+    const source=get('pcb-source')
+    assert(exact(source,'input,plan,binding,pcbUuid,uniqueIds,stack,board,ports,sides'))
+    assert.deepEqual(source.stack,seed)
+    const {input,plan,binding,pcbUuid,uniqueIds}=get('pcb-source')
+    const {design}=input
+    assert(exact(design,'compiled,library'))
+    const {compiled,library}=input.design
+    const target:PcbTarget={input:{...input,design:{compiled:{...compiled,mapping:entries(compiled.mapping)},
+      library:entries(library)}},plan,binding,pcbUuid,uniqueIds,stack:seed}
+    stage='/stack/replay/layout'
+    const placed:PlacedBoard=get('pcb-pass'),{seen,layoutSha256}=layout(dir,target,placed)
+    stage='/stack/replay/route'
+    const {snapshot,verification:report}=retained(dir,target,placed,get('intent-stack-finish').options,layoutSha256,seen)
+    return {ok:true,value:{target,seen,snapshot,report},warnings:[]}
+  }catch{return reject('REPLAY_MISMATCH',stage,'operator','工程来源、布局或中断回执不一致，禁止写入')}
 }
 
 export function finishStackPcb(target:PcbTarget,placed:PlacedBoard,policy:StackRouteOptions,path:string,offline?:LibrarySession){
   return finish(target,placed,policy,path,false,offline)
 }
 
-export function recoverStackPours(target:PcbTarget,placed:PlacedBoard,policy:StackRouteOptions,path:string,offline?:LibrarySession){
-  return finish(target,placed,policy,path,true,offline)
+type Inspection={classification:'RETAINED'|'POUR_ONLY',sessionId:string}
+export function recoverStackPours(target:PcbTarget,placed:PlacedBoard,policy:StackRouteOptions,path:string,offline?:LibrarySession,inspection?:Inspection){
+  return finish(target,placed,policy,path,true,offline,inspection)
 }
 
 /** Continue only a completed placement. An intent survives every failure, including an unknown close. */
 async function finish(original:PcbTarget,previous:PlacedBoard,policy:StackRouteOptions,path:string,
-  recover:boolean,offline?:LibrarySession):Promise<Gate<{routed:StackRoutedBoard,fabrication:StackFabrication}>>{
+  recover:boolean,offline?:LibrarySession,inspection?:Inspection):Promise<Gate<{routed:StackRoutedBoard,fabrication:StackFabrication}>>{
   let stage='/stack/finish/layout',cleanup=false,owned=false,dir=''
   function stop(failure:Gate<never>){
     if(owned&&!failure.ok)try{receipts(dir)('stack-finish-stopped',{stage,cleanup,issues:failure.issues})}catch{}
     return failure
   }
   try{
-    const {target,placed,options}=structuredClone({target:original,placed:previous,options:policy})
+    const {target,placed,options,inspected}=structuredClone({target:original,placed:previous,options:policy,inspected:inspection})
     const root=resolve(path)
     dir=recover?join(root,'recovery-01'):root
     assert(path.trim()&&drawDirectory(join(root,'build')).ok)
     const {seen,layoutSha256}=layout(root,target,placed),{binding,pcbUuid}=target,{projectId}=binding
-    let previousCopper:RoutedSample|undefined
+    stage='/stack/finish/options'
+    routeRequest(target,placed,options)
+    let previousCopper:ReturnType<typeof retained>|undefined
     if(recover){
       assert(drawDirectory(dir).ok)
       previousCopper=retained(root,target,placed,options,layoutSha256,seen)
+      if(inspected){
+        const {sessionId,classification}=inspected
+        assert(exact(inspected,'sessionId,classification')&&typeof sessionId==='string'&&sessionId&&sessionId.trim()===sessionId)
+        assert(!seen.has(sessionId)&&(classification==='POUR_ONLY'||classification==='RETAINED'))
+        seen.add(sessionId)
+      }
       mkdirSync(dir,{mode:0o700})
     }else assert(!readdirSync(root).some(name=>/^(?:(?:intent-|open-|closed-)?stack-|(?:intent-)?pcb-fabrication|recovery-)/i.test(name)))
     const record=receipts(dir),allowed=[pcbUuid,...binding.pages.map(p=>p.pageUuid)]
@@ -166,7 +223,8 @@ async function finish(original:PcbTarget,previous:PlacedBoard,policy:StackRouteO
       if(previousCopper)assert.deepEqual(retained(root,target,placed,options,layoutSha256,check.seen),previousCopper)
       record('stack-placement-reopened',actual.value)
       stage='/stack/finish/route'
-      const result=await routeStackPcb(target,actual.value,options,{sessionId,read,record},previousCopper)
+      const prior=previousCopper&&{...previousCopper,classification:inspected?.classification}
+      const result=await routeStackPcb(target,actual.value,options,{sessionId,read,record},previousCopper?.made,prior)
       if(!offline&&result.ok)await new Promise(resolve=>setTimeout(resolve,8000))
       return result
     })
@@ -174,6 +232,7 @@ async function finish(original:PcbTarget,previous:PlacedBoard,policy:StackRouteO
     const routed=saved.value
     stage='/stack/finish/saved'
     assert.deepEqual(receipt(dir,'stack-route-verified'),disk(routed))
+    assert.deepEqual(routed.signalEvidence,options.signalEvidence)
     let reopened:StackRoutedBoard|undefined
     const exported=await run<StackFabrication>('stack-export',async(sessionId,read)=>{
       stage='/stack/finish/export'
@@ -184,6 +243,7 @@ async function finish(original:PcbTarget,previous:PlacedBoard,policy:StackRouteO
     if(!exported.ok){stage=exported.issues[0].path;return stop(exported)}
     stage='/stack/finish/disk'
     assert(reopened);assert.deepEqual(reopened.reading,exported.value.reopened)
+    assert.deepEqual(reopened.signalEvidence,options.signalEvidence)
     assert.deepEqual(receipt(dir,'stack-route-reopened'),disk(reopened))
     assert.deepEqual(receipt(dir,'stack-route-verified'),disk(routed))
     assert.deepEqual(receipt(dir,'pcb-fabrication'),disk(exported.value))
@@ -192,8 +252,9 @@ async function finish(original:PcbTarget,previous:PlacedBoard,policy:StackRouteO
     const fabrication=checked.value
     record('stack-finish-pass',{layoutSha256,fabrication})
     return {ok:true,value:{routed,fabrication},warnings:[...saved.warnings,...exported.warnings]}
-  }catch{
-    return stop(cleanup?reject('CLEANUP_PENDING',stage,'operator','未确认四层工程窗口已安全关闭，请先核对会话'):
-      reject('STACK_PCB_UNVERIFIED',stage,'operator','无法核实四层整板回执，请检查当前阶段，禁止重放写入'))
+  }catch(e){
+    return stop(routeFailure(e)??(cleanup?reject('CLEANUP_PENDING',stage,'operator','未确认多层工程窗口已安全关闭，请先核对会话'):
+      reject('STACK_PCB_UNVERIFIED',stage,'operator','无法核实多层整板回执，请检查当前阶段，禁止重放写入'))
+    )
   }
 }

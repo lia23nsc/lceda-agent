@@ -137,7 +137,7 @@ export function verifyStackRouting(plan:StackPlan,geometry:StackGeometry):Gate<G
         assert(padLineDistance(pad,trace)+eps>=clearance)
       for(const d of drills){
         if(l.net!==d.net)assert(clear(d,trace,outer))
-        if(l.net===ground||power.has(l.net)||d.net===ground||clear(d,trace))continue
+        if(l.net===ground||d.net===ground||clear(d,trace))continue
         assert(l.net===d.net)
         if(!exits.has(d))exits.set(d,new Set())
         exits.get(d)!.add(trace)
@@ -158,7 +158,7 @@ export function verifyStackRouting(plan:StackPlan,geometry:StackGeometry):Gate<G
     const grounds=drills.filter(d=>d.net===ground)
     for(const d of drills){
       const {net,source,index}=d
-      if(!net||net===ground||power.has(net))continue
+      if(!net||net===ground)continue
       path=`/${source}s/${index}`
       const contacts=tracks.filter(l=>l.netName===net&&endpoint(d,l)),layers=new Set(contacts.map(l=>l.layerId))
       if(source==='via')assert(layers.size>=2)
@@ -175,7 +175,7 @@ export function verifyStackRouting(plan:StackPlan,geometry:StackGeometry):Gate<G
     const signalNets=new Set<string>()
     for(const group of new Set(groups.values())){
       const [{netName:net}]=group
-      if(net!==ground&&!power.has(net))assert(!signalNets.has(net))
+      if(net!==ground)assert(!signalNets.has(net))
       signalNets.add(net)
     }
     return {ok:true,value:{...map.value,antiPads,returns},warnings:map.warnings}

@@ -4,6 +4,7 @@ import {requiresPairRouting} from './pcb-differential.ts'
 import {planRoutes,verifyRoutes,type RouteInput,type RoutePlan,type Via} from './pcb-route.ts'
 import {freeVia,routeArea,routeCoordinate} from './pcb-route-check.ts'
 import {planStitches} from './pcb-stitch.ts'
+import {planeAnchors,stackPlanes} from './pcb-stack-power.ts'
 import {stackRouting,verifyStackRouting,type GeometryReport} from './pcb-stack-routing.ts'
 import type {StackPlan} from './pcb-stack.ts'
 
@@ -39,24 +40,19 @@ function headerReturns(input:RouteInput,route:RoutePlan,added:Via[],ground:strin
   return true
 }
 
-/** Geometry-only four-layer candidate. The caller binds the real stack and layout
+/** Geometry-only surface candidate. The caller binds the real stack and layout
  * to one PCB and verifies the actual inner copper after filling and reopening. */
 export function planStackRoutes(plan:StackPlan,input:StackRouteInput):Gate<StackRoutePlan>{
   const map=stackRouting(plan);if(!map.ok)return map
   const {copperOrder,signalLayers,ground}=map.value
   let path='/stack/layers'
   try{
-    const {placement,board,supplyNets,differentialPairs,maxReturnMil,minNeckMil}=input,{snapshot,capacitors}=placement
-    assert(copperOrder.length===4&&signalLayers.length===2&&plan.copper.slice(1,-1).every(c=>c.role==='ground'))
-    assert.deepEqual(snapshot.layers,{layerCount:4,activeCopper:[...copperOrder].sort((a,b)=>a-b),copperOrder,issue:null})
+    const {placement,board,supplyNets,differentialPairs,maxReturnMil,minNeckMil}=input,{snapshot}=placement
+    const planes=stackPlanes(plan,input)
     const pads=snapshot.parts.flatMap(p=>p.pads)
     if(!Array.isArray(differentialPairs))return reject('DIFFERENTIAL_UNVERIFIED','/pairs','operator','缺少差分登记回读')
     if(differentialPairs.length||requiresPairRouting(pads.map(p=>p.net)))
       return reject('DIFFERENTIAL_REQUIRED','/pairs','research','需先核对差分配对、阻抗及偏斜')
-    path='/stack/supplyNets'
-    assert(capacitors.length&&capacitors.every(c=>c.ground===ground))
-    assert(Array.isArray(supplyNets)&&supplyNets.length===new Set(supplyNets).size)
-    assert.deepEqual(new Set(supplyNets),new Set(capacitors.map(c=>c.supply)))
     path='/stack/return'
     assert([maxReturnMil,minNeckMil].every(n=>Number.isFinite(n)&&n>0)&&minNeckMil<=plan.rules.groundMil)
     const {via,finish,...rules}=plan.rules
@@ -74,6 +70,9 @@ export function planStackRoutes(plan:StackPlan,input:StackRouteInput):Gate<Stack
       if(!result.ok){failure??=result;continue}
       const checked=verifyRoutes(surface,result.value)
       if(!checked.ok){failure=checked;continue}
+      if(planes.some(p=>p.role==='power')&&!planeAnchors(input,checked.value.vias,planes)){
+        failure=reject('STACK_POWER','/stack/supplyNets','proposal','电源及地层都需连接同网通孔，且铜环足宽');continue
+      }
       const route=checked.value,links=planStitches(surface,route,{maxReturnMil,minNeckMil})
       if(!links.ok){failure=links;continue}
       const {added}=links.value
@@ -86,5 +85,5 @@ export function planStackRoutes(plan:StackPlan,input:StackRouteInput):Gate<Stack
       return {ok:true,value:{route:{...route,vias},stitches,geometry:g.value},warnings:g.warnings}
     }
     return failure!
-  }catch{return reject('STACK_ROUTE_INPUT',path,'proposal','需经核定的四层双地结构、匹配的实测层序、供电分组和回流规则')}
+  }catch{return reject('STACK_ROUTE_INPUT',path,'proposal','核对四、六或八层外层布线结构、实测层序、整面供电分组和回流规则')}
 }

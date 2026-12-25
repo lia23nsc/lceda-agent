@@ -15,7 +15,7 @@ import {logicRequest,selectPart,staticRequest,type Selection} from './selection.
 import {reject,type Gate} from './fact.ts'
 import type {SupportMatch,SupportSpec} from './support-library.ts'
 import {planSystem} from './system-plan.ts'
-import {checkSingleEnded} from './pcb-differential.ts'
+import {prepareStackSignals,verifyStackSignalEvidence} from './pcb-stack-signal-evidence.ts'
 import {boardRequest,buildPcb,stackBoardRequest} from './pcb-project.ts'
 import {finishStackPcb} from './pcb-stack-project.ts'
 import type {StackSeed} from './pcb-stack-seed.ts'
@@ -122,10 +122,8 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
     if(!output)return finish(design,detail)
     if(mechanical?.ok&&mechanical.value.ports.some(p=>!design.library.has(p.ref)))
       return report('BLOCKED',{...detail,...reject('INPUT_INVALID','/pcb/ports','user','请核对实际排针位号')})
-    if(stack){
-      const signals=checkSingleEnded(design.compiled)
-      if(!signals.ok)return report('BLOCKED',{...detail,issues:signals.issues})
-    }
+    const signals=stack?prepareStackSignals(stack,plan.value):undefined
+    if(signals&&!signals.ok)return report('BLOCKED',{...detail,issues:signals.issues})
     const sheetsRequest={design,modules,separate:true}
     const drawing=stack?await drawStackModules(sheetsRequest,output,stack):await drawModules(sheetsRequest,output)
     const {projectWritten}=drawing
@@ -135,6 +133,11 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
       schematic:{...saved.summary,links:saved.plan.links.length,reopenedErc:reopened.summary.erc,windowsClosed:true}}
     if(!mechanical?.ok)return report('SCHEMATIC_VERIFIED',verified)
     const {binding,receipt,plan:pages,input:sheets}=reopened
+    const signalEvidence=signals?.ok?signals.value.evidence:undefined
+    if(stack&&signalEvidence){
+      const grouped=verifyStackSignalEvidence(stack,sheets.design,signalEvidence,signalEvidence.report.supplyNets)
+      if(!grouped.ok)return report('BLOCKED',{...verified,issues:grouped.issues})
+    }
     const target={input:sheets,plan:pages,binding,pcbUuid:binding.pcbUuid!,uniqueIds:receipt.uniqueIds,...(stack?{stack}:{})}
     const {rules,ground,...layout}=mechanical.value,pcbDir=join(output,'pcb')
     const pcb=await buildPcb(target,stack?layout:mechanical.value,pcbDir,undefined,power.budget)
@@ -145,14 +148,15 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
       top:snapshot.parts.length-bottomRefs.length,bottom:bottomRefs.length,bottomRefs,
       ports,thermal,capacitors:capacitors.length,layers:snapshot.layers.layerCount,windowsClosed:true}
     if(stack){
-      if(!ground||!('placement' in pcb.value))return report('BLOCKED',{...verified,
+      if(!ground||!signalEvidence||!('placement' in pcb.value))return report('BLOCKED',{...verified,
         ...reject('STACK_PLACEMENT','/pcb/placement','operator','缺少独立布局回执或回流条件')})
-      const supplyNets=[...new Set(capacitors.map(c=>c.supply))]
-      const result=await finishStackPcb(target,pcb.value,{...ground,supplyNets},pcbDir)
+      const {supplyNets}=signalEvidence.report
+      const result=await finishStackPcb(target,pcb.value,{...ground,supplyNets,signalEvidence},pcbDir)
       if(!result.ok)return report('BLOCKED',{...verified,issues:result.issues})
       const {routed:{drc,ratlines},fabrication}=result.value
-      const {lines,vias,stitches,drills,layers,report:{planes,returns,detours}}=fabrication
-      return report('PCB_FABRICATION_FILES_VERIFIED',{...verified,pcb:{...summary,lines,vias,stitches,drills,drc,ratlines,
+      const {lines,vias,stitches,drills,layers,report:{planes,powerPlanes,returns,detours}}=fabrication
+      return report('PCB_FABRICATION_FILES_VERIFIED',{...verified,signalGroups:signalEvidence.report,pcb:{...summary,lines,vias,stitches,drills,drc,ratlines,
+        ...(powerPlanes?{powerPlanes:powerPlanes.map(({layer,net,solids,supplyIds})=>({layer,net,solids,anchors:supplyIds.length}))}:{}),
         copperOrder:layers,planes:planes.map(({layer,solids,strokes,signals,excluded})=>({layer,solids,strokes,signals,excluded})),
         transitions:returns.length,farthestReturnMil:Math.max(0,...returns.map(r=>r.distanceMil)),detours:detours.length,
         files:fabrication.files.map(({kind,sha256,bytes})=>({kind,sha256,bytes})),

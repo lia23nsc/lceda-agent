@@ -17,9 +17,8 @@ export function verifyStackSeed(seed:StackSeed):ReturnType<typeof verifyStackRea
     assert(typeof name==='string'&&/^stack-copy-[a-f\d]{8}$/.test(name)&&typeof team==='string'&&team.trim()===team&&team)
     assert(exact(target,'projectId,pcbUuid,schematicUuid,pageUuid')&&typeof projectId==='string'&&/^[a-f\d]{32}$/i.test(projectId))
     assert(ids.every(id=>typeof id==='string'&&/^[a-f\d]{16}$/i.test(id))&&new Set(ids).size===3)
-    assert(input.profile==='JLC04161H-7628')
     return verifyStackReadings(input,target,saved,reopened)
-  }catch{return reject('STACK_IDENTITY','/stack/seed','operator','需核准的独立四层空板副本及两次完整回执')}
+  }catch{return reject('STACK_IDENTITY','/stack/seed','operator','需核准的独立空板副本及两次完整回执')}
 }
 
 export function checkStackReading(seed:StackSeed,sessionId:string,reading:PhysicalReading):StackReading{
@@ -59,7 +58,7 @@ export function stackGuard(seed:StackSeed,includeLayers=false){
        rows.some(line=>line.includes('DOCHEAD')))throw Error('document');
     const phys=rows.filter(line=>line.includes('LAYER_PHYS'));
     const evidence=(${analyzeLayers.toString()})(stack);
-    if(stack.count!==4||JSON.stringify(evidence)!==${JSON.stringify(JSON.stringify(analyzeLayers(stack)))}||
+    if(stack.count!==${stack.count}||JSON.stringify(evidence)!==${JSON.stringify(JSON.stringify(analyzeLayers(stack)))}||
        !stack.layers.every(l=>Number.isSafeInteger(l.id))||new Set(stack.layers.map(l=>l.id)).size!==stack.layers.length||
        !evidence.activeCopper.every(id=>stack.layers.find(l=>l.id===id)?.type==='SIGNAL')||
        JSON.stringify(stack.stackup)!==${JSON.stringify(JSON.stringify(stack.stackup))}||

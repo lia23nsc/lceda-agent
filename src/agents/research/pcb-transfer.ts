@@ -75,7 +75,7 @@ function scope(target:PcbTarget,singleEnded:boolean|'stack'=false){
   const check=async()=>{
     await board();await guard();
     const evidence=await layers();
-    if(evidence?.layerCount!==${seed?4:2})throw Error('layers');
+    if(evidence?.layerCount!==${seed?seed.reopened.stack.count:2})throw Error('layers');
     ${singleEnded?singleEndedGuard:''}
     await guard();return evidence;
   };

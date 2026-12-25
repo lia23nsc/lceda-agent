@@ -10,6 +10,48 @@ const solid=(...path:Path[])=>pieces({id:'f',fill:true,lineWidth:0,path},6)
 const box=rect(-15,-30,115,30),slot=rect(38,5,50,-5)
 const face=(...path:Path[])=>new Map([[2,solid(...path)]])
 
+test('交错反焊盘之间允许全宽双向绕行，端点、层和预算不变',()=>{
+  const sheet=face(box,rect(10,22,22,-1),rect(78,1,90,-22))
+  const covers=(path:{x:number,y:number}[])=>sheet.get(2)!.some(s=>path.slice(1).every(({x,y},i)=>
+    s.projects({...span,x1:path[i].x,y1:path[i].y,x2:x,y2:y})))
+  const a={x:0,y:0},b={x:100,y:0}
+  assert(covers([a,{x:8,y:-8},{x:92,y:8},b]))
+  for(const [from,to] of [[a,b],[b,a]]){
+    const proof=witnessReturn({...span,x1:from.x,x2:to.x},sheet,[],24)
+    assert(proof,'缺少可行的交错绕行证明')
+    const {path,offsetMil,extraMil}=proof
+    assert.deepEqual(path[0],from);assert.deepEqual(path.at(-1),to)
+    assert(path.some(p=>p.y<0)&&path.some(p=>p.y>0)&&covers(path))
+    assert.equal(offsetMil,Math.max(...path.map(p=>Math.abs(p.y))))
+    assert.equal(extraMil,path.slice(1).reduce((s,p,i)=>s+Math.hypot(p.x-path[i].x,p.y-path[i].y),0)-100)
+    assert(extraMil>0&&extraMil<=24&&offsetMil<=24)
+  }
+  for(const max of [0,3])assert(!witnessReturn(span,sheet,[],max))
+  assert(!witnessReturn({...span,layerId:1},sheet,[],24))
+  assert(!witnessReturn(span,sheet,[{...a,hole:4}],24))
+  const cut=new Map([[2,[...solid(rect(-15,-30,45,30)),...solid(rect(55,-30,115,30))]]])
+  assert(!witnessReturn(span,cut,[],24))
+  const narrow=face(box,rect(42,23,58,3.5),rect(42,-3.5,58,-23))
+  assert(witnessReturn({...span,width:6},narrow,[],0))
+  assert(!witnessReturn(span,narrow,[],24))
+})
+
+test('交错绕行旋转或镜像后仍受实际最大偏移限制',()=>{
+  const fixtures=[
+    [span,face(box,rect(10,1,22,-22),rect(78,22,90,-1))],
+    [{...span,x2:0,y2:100},face(rect(-30,-15,30,115),rect(-22,22,1,10),rect(-1,90,22,78))],
+  ] as const
+  for(const [line,sheet] of fixtures){
+    const proof=witnessReturn(line,sheet,[],7)
+    assert(proof)
+    const {path,extraMil,offsetMil}=proof
+    assert.equal(offsetMil,7)
+    assert.equal(extraMil,path.slice(1).reduce((s,p,i)=>s+Math.hypot(p.x-path[i].x,p.y-path[i].y),0)-100)
+    assert(extraMil<offsetMil)
+    assert(!witnessReturn(line,sheet,[],7-1e-8))
+  }
+})
+
 test('回流宽于描边时，反焊盘切点的舍入仍需通过全宽覆盖，真实缺铜继续阻断',async()=>{
   const {board:b}=await pourFixture(),area=routeArea({placement:b.placed.placement,board:b.placed.request.board,rules:{...b.rules,signalMil:10}})
   const via={x:685,y:697.5,net:'S',hole:15,diameter:30}

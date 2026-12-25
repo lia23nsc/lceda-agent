@@ -7,7 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {drawDirectory} from '../src/agents/research/draw.ts'
 import {cliSession,type LibrarySession} from '../src/agents/research/library-session.ts'
 import {verifyStackDocuments,verifyStackEvidence,type StackReading} from '../src/agents/research/pcb-stack-evidence.ts'
-import {prepareStackSource} from '../src/agents/research/pcb-stack-source.ts'
+import {planStackChanges,prepareStackSource} from '../src/agents/research/pcb-stack-source.ts'
 import {planStack,type StackInput} from '../src/agents/research/pcb-stack.ts'
 import {projectWindow,receipts} from '../src/agents/research/project-window.ts'
 import {parseRecords,TicketClock} from '../src/lib/eprj3/record.ts'
@@ -17,6 +17,14 @@ import {freshBoardProbe} from '../src/tools/eda.ts'
 import {projectGuard,trialLayers} from './pcb-layer-probe.ts'
 
 const sha=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex')
+export function stackShape(input:StackInput){
+  const planned=planStack(input);assert(planned.ok)
+  const ids=planned.value.copper.map(c=>c.layerId),n=ids.length
+  const media=planned.value.dielectrics.map((_,i)=>361+i)
+  const middle=[361,...ids.slice(1,-1).flatMap((id,i)=>[id,media[i+1]])]
+  return {n,ids,active:[...ids].sort((a,b)=>a-b),media,middle,physical:[3,7,5,1,...middle,2,6,8,4]}
+}
+
 export function readFactory(request:string,directory:string){
   const repo=realpathSync(resolve(import.meta.dirname,'..'))
   const external=(path:string)=>{
@@ -25,7 +33,6 @@ export function readFactory(request:string,directory:string){
     return readFileSync(file)
   }
   const raw=external(request),input:StackInput=JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''))
-  assert(input?.profile==='JLC04161H-7628')
   const documents=new Map<string,Buffer>()
   for(const name of ['public-factory.yml','impedance.html','capabilities.html','via-covering.html']){
     const bytes=external(join(directory,name));documents.set(sha(bytes),bytes)
@@ -97,9 +104,10 @@ export function advanceStackTickets(source:string,changes:{layerId:number,before
   })
 }
 
-/** Acquisition only. The CLI requires reviewed documents before opening any window and verifies both raw readings afterwards. */
-export async function captureStack(input:StackInput,io:StackSession,record:ReturnType<typeof receipts>,advanceTickets=false){
-  assert(input?.profile==='JLC04161H-7628'&&planStack(input).ok)
+type RecordReceipt=ReturnType<typeof receipts>
+async function capture(input:StackInput,io:StackSession,record:RecordReceipt,advanceTickets:boolean,twice?:RecordReceipt){
+  const {n,active:enabled,physical}=stackShape(input)
+  assert(twice?n===6||n===8:n===4)
   const seen=new Set<string>(),name='stack-probe-'+randomUUID().slice(0,12)
   let projectId='',board:Board|undefined,stage='',cleanupPending=false
   async function run(label:Label){
@@ -108,6 +116,7 @@ export async function captureStack(input:StackInput,io:StackSession,record:Retur
     return projectWindow(io,seen,pending=>{
       cleanupPending=pending
       if(!pending)record('closed-'+label,{projectId,sessionId:active})
+      if(!pending&&label==='reopened')twice?.('closed',{projectId,sessionId:active})
     },async({read,sessionId,bind,reopen,watch})=>{
       active=sessionId
       if(label==='layers'){
@@ -145,21 +154,22 @@ export async function captureStack(input:StackInput,io:StackSession,record:Retur
         for(const k of ['Line','Via','Arc','Polyline','Pour','Poured','Fill','Region','Component','Pad','String','Object','Image','Dimension','Attribute']){
           const items=await eda['pcb_Primitive'+k].getAll();if(!Array.isArray(items)||items.length)throw Error('OCCUPIED');
         }await check();await guard();`
-      const observe=async(key:string)=>{
+      const observe=async(key:string,pair?:'first'|'second')=>{
         const section=label===key?label:label+'/'+key
         stage=section+'/read'
         const {source,stack}=await read(empty+`const source=await eda.sys_FileManager.getDocumentSource();
-          const stack=${READ_LAYERS_JS};await guard();return {source,stack};`) as {source:string,stack:LayerReadback}
+          const stack=${READ_LAYERS_JS};await check();await guard();return {source,stack};`) as {source:string,stack:LayerReadback}
         const phys=source.split(/\r?\n/).filter(line=>line.includes('LAYER_PHYS'))
         const reading:StackReading & {sourceSha256:string}={...target,phys,stack,sourceSha256:sha(source)}
-        record(key,reading)
+        if(pair)twice!(pair,{...target,phys,stack,source})
+        if(pair!=='second')record(key,reading)
         checkStackDocument(source,pcbUuid,step=>{stage=section+'/'+step})
         return {reading,source}
       }
       if(label==='layers'){
-        stage='layers/set';record('intent-layers',{...target,count:4})
+        stage='layers/set';record('intent-layers',{...target,count:n})
         const changed=await read(empty+`const count=await eda.pcb_Layer.getTheNumberOfCopperLayers();
-          await guard();return count===4||count===2&&await eda.pcb_Layer.setTheNumberOfCopperLayers(4);`)
+          await guard();return count===${n}||count===2&&await eda.pcb_Layer.setTheNumberOfCopperLayers(${n});`)
         record('layers-set',{changed});assert(changed===true)
       }else if(label==='saved'){
         const {reading,source}=await observe('before')
@@ -193,24 +203,51 @@ export async function captureStack(input:StackInput,io:StackSession,record:Retur
         record('save-'+label,{saved});assert(saved===true)
         await io.settle()
       }
-      const {reading}=await observe(label)
+      const pair=label==='reopened'?twice:undefined
+      pair?.('intent',target)
+      const {reading,source}=await observe(label,pair?'first':undefined)
       if(label==='layers'){
         // The 4.1 editor may still expose the old two-layer physical table until the first reopen.
         const {count,layers}=reading.stack
         stage='layers/active'
-        assert(count===4);assert.deepEqual(analyzeLayers({count,layers}).activeCopper,[1,2,15,16])
+        assert(count===n);assert.deepEqual(analyzeLayers({count,layers}).activeCopper,enabled)
+      }else if(pair){
+        stage='reopened/order'
+        assert(reading.phys.length===physical.length&&planStackChanges(input,reading).ok)
+        const other=await observe('again','second')
+        stage='reopened/compare'
+        assert.deepEqual(other.reading.stack,reading.stack)
+        assert(applyStackChanges(other.source,source,[],pcbUuid)===other.source)
       }
       stage=label+'/close'
       return reading
     })
   }
   try{
-    const {pcbUuid}=await run('layers'),saved=await run('saved'),reopened=await run('reopened')
-    return {target:{projectId,pcbUuid},saved,reopened}
+    const layers=await run('layers'),saved=twice?undefined:await run('saved'),reopened=await run('reopened')
+    return {target:{projectId,pcbUuid:layers.pcbUuid},layers,saved,reopened}
   }catch{
     record('stopped',{stage,cleanupPending})
     throw Error(`stack probe stopped at ${stage}, cleanupPending=${cleanupPending}`)
   }
+}
+
+/** Legacy physical write experiment is restricted to the original four-layer profile. */
+export async function captureStack(input:StackInput,io:StackSession,record:RecordReceipt,advanceTickets=false){
+  const {target,saved,reopened}=await capture(input,io,record,advanceTickets)
+  assert(saved);return {target,saved,reopened}
+}
+
+/** Six/eight layer coupons: only set the layer count. Never attempt a live physical table replacement. */
+export async function captureBlank(input:StackInput,io:StackSession,record:RecordReceipt,twice:RecordReceipt){
+  assert(typeof twice==='function')
+  const {layers,reopened}=await capture(input,io,record,false,twice)
+  record('summary',{profile:input.profile,mode:'count-only',verified:false,deliverable:false})
+  return [layers.sessionId,reopened.sessionId]
+}
+
+export function stackSession():StackSession{
+  return {...cliSession(),create:(id,name)=>ensureProject(id,name,{cliPath:process.env.LCEDA_CLI}),settle:()=>delay(8000)}
 }
 
 async function main([output,request,directory,option,...rest]:string[]){
@@ -220,8 +257,7 @@ async function main([output,request,directory,option,...rest]:string[]){
   mkdirSync(dir.value,{mode:0o700})
   const record=receipts(dir.value)
   record('factory',factory)
-  const io={...cliSession(),create:(id:string,name:string)=>ensureProject(id,name,{cliPath:process.env.LCEDA_CLI}),settle:()=>delay(8000)}
-  const {target,saved,reopened}=await captureStack(input,io,record,option==='--advance-tickets')
+  const {target,saved,reopened}=await captureStack(input,stackSession(),record,option==='--advance-tickets')
   const result=verifyStackEvidence(input,documents,target,saved,reopened)
   record('verification',result)
   const summary={profile:input.profile,verified:result.ok,deliverable:false,referenceContinuity:'UNVERIFIED',

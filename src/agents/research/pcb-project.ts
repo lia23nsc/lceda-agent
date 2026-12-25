@@ -12,6 +12,7 @@ import type {GroundedBoard,PourPolicy} from './pcb-pour.ts'
 import {readRoutedPcb,routePcb,type RoutedBoard} from './pcb-route-run.ts'
 import type {RouteRules} from './pcb-route.ts'
 import {verifyStackReadings,type StackReading} from './pcb-stack-evidence.ts'
+import {stackPlaneTopology} from './pcb-stack-power.ts'
 import {checkStackReading,verifyStackSeed,type StackSeed} from './pcb-stack-seed.ts'
 import type {PhysicalReading} from './pcb-stack-source.ts'
 import {checkPcbStack,pcbScope,transferPcb,type PcbTarget} from './pcb-transfer.ts'
@@ -65,9 +66,9 @@ export function stackBoardRequest(raw:unknown,seed:StackSeed):Gate<BoardOptions>
     return reject('INPUT_INVALID','/pcb/input','user','叠层副本需第四版机械与回流条件，不接受另设布线参数')
   const checked=verifyStackSeed(seed)
   if(!checked.ok)return checked
-  const {rules:{via,finish,...rules},copper}=checked.value.plan
-  if(seed.input.ground!=='GND'||copper.length!==4||copper.slice(1,-1).some(c=>c.role!=='ground'))
-    return reject('STACK_REFERENCE','/pcb/stack','user','当前采集板需双内层 GND 参考')
+  const {rules:{via,finish,...rules}}=checked.value.plan
+  try{stackPlaneTopology(checked.value.plan)}
+  catch{return reject('STACK_REFERENCE','/pcb/stack','user','需核准层序、相邻参考地及单网整面供电')}
   return boardRequest({...raw,version:3,rules})
 }
 
@@ -81,7 +82,7 @@ export async function buildPcb(original:PcbTarget,options:BoardOptions,path:stri
     checked.value.sides??='prefer-top'
     const {rules,ground,...mechanical}=checked.value,target=structuredClone(original),{binding,pcbUuid,uniqueIds}=target,{projectId}=binding
     const seed=checkPcbStack(target),readings:StackReading[]=[]
-    if(seed&&rules)return reject('INPUT_INVALID','/pcb/stack','operator','四层副本的布局验收不接受双层布线规则')
+    if(seed&&rules)return reject('INPUT_INVALID','/pcb/stack','operator','多层副本的布局验收不接受双层布线规则')
     const power=ground?structuredClone(budget):undefined
     assert(projectId.trim()&&pcbUuid.trim()&&binding.pcbUuid===pcbUuid&&Object.keys(uniqueIds).length===target.input.design.library.size)
     assert(mechanical.ports.every(p=>target.input.design.library.has(p.ref)))

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {captureStack,readFactory,type StackSession} from '../scripts/pcb-stack-probe.ts'
+import * as probe from '../scripts/pcb-stack-probe.ts'
 import {verifyStackReadings} from '../src/agents/research/pcb-stack-evidence.ts'
 import type {StackInput} from '../src/agents/research/pcb-stack.ts'
 
@@ -17,8 +18,12 @@ function document(ids:number[]){
   return ['{"type":"DOCHEAD"}||{"docType":"PCB","client":"private","uuid":"board","updateTime":1,"version":"1"}|',...layers,''].join('\r\n')
 }
 
-function setup(fault='',modify?:(snapshot:string)=>string){
-  const events:string[]=[],files=new Map<string,unknown>(),ids=[1,361,15,362,16,363,2]
+function setup(fault='',modify?:(snapshot:string)=>string,n=4){
+  const events:string[]=[],files=new Map<string,unknown>()
+  const inner=Array.from({length:n-2},(_,i)=>15+i)
+  const ids=[1,361,...inner.flatMap((id,i)=>[id,362+i]),2]
+  const other:Record<number,string>={3:'TOP_SILK',7:'TOP_PASTE_MASK',5:'TOP_SOLDER_MASK',6:'BOT_SOLDER_MASK',8:'BOT_PASTE_MASK',4:'BOT_SILK'}
+  if(n>4){ids.unshift(3,7,5);ids.push(6,8,4)}
   const initial=(layers:number[])=>fault==='ticket'?document(layers).replace('"DOCHEAD"','"DOCHEAD","ticket":1'):document(layers)
   let round=0,name='',project='',active='',count=2,source=initial([1,361,2]),reads=0,call=0
   const sdkCalls:number[]=[],sourceCalls:number[]=[]
@@ -33,13 +38,13 @@ function setup(fault='',modify?:(snapshot:string)=>string){
     dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:active,parentProjectUuid:project})},
     pcb_Document:{save:()=>{events.push('save'+round);return !(fault==='save'&&round===2)}},
     pcb_Layer:{getTheNumberOfCopperLayers:()=>count,setTheNumberOfCopperLayers:(n:number)=>{events.push('layers');count=n;return true},
-      getAllLayers:()=>(count===2?[1,2]:[1,15,16,2]).map(id=>({id,type:'SIGNAL',layerStatus:1})),
+      getAllLayers:()=>(count===2?[1,2]:[1,...inner,2]).map(id=>({id,type:'SIGNAL',layerStatus:1})),
       getStackup:()=>{
         sdkCalls.push(call)
         const layers=source.split('\r\n').filter(l=>l.includes('LAYER_PHYS')).map(l=>{
           const [h,body]=l.slice(0,-1).split('||'),layerId=JSON.parse(JSON.parse(h).id)[1]
-          return {...JSON.parse(body),layerId,kind:layerId>360?'dielectric':'copper',
-            layerType:layerId===1?'TOP':layerId===2?'BOTTOM':layerId>360?'SUBSTRATE':'SIGNAL'}
+          return {...JSON.parse(body),layerId,kind:other[layerId]?'other':layerId>360?'dielectric':'copper',
+            layerType:other[layerId]??(layerId===1?'TOP':layerId===2?'BOTTOM':layerId>360?'SUBSTRATE':'SIGNAL')}
         })
         if(round===2&&fault==='conflict'||round===3&&fault==='drift')layers[1].permittivity=9
         return {unit:'mil',layers,totalThickness:layers.reduce((n,r)=>n+r.thickness,0)}
@@ -74,8 +79,41 @@ function setup(fault='',modify?:(snapshot:string)=>string){
     invoke:async(_,code)=>{call++;return Function('eda',`return (async()=>{${code}})()`)(eda)},
     close:async id=>{events.push('close'+round);return {status:fault==='close'?'failed':'closed',sessionId:id}}}
   const run=(config=input,advance=false)=>captureStack(config,io,(key,data)=>{assert(!files.has(key));files.set(key,structuredClone(data))},advance)
-  return {events,files,run,sdkCalls,sourceCalls,source:()=>source}
+  const twice=new Map<string,unknown>(),record=(m:Map<string,unknown>)=>(key:string,data:unknown)=>{assert(!m.has(key));m.set(key,structuredClone(data))}
+  const blank=(config:StackInput)=>probe.captureBlank(config,io,record(files),record(twice))
+  return {events,files,run,sdkCalls,sourceCalls,source:()=>source,blank,twice}
 }
+
+function config(n:6|8):StackInput{
+  return {...input,profile:n===6?'JLC06161H-3313':'JLC08161H-7628',roles:[input.roles[0],
+    ...Array.from({length:n-2},()=>({kind:'ground' as const})),{kind:'signal',reference:n-1}]}
+}
+
+test('六八层试片只设层数并保存一次，关闭后新会话双读，每次对应真实物理表及同刻 SDK，不写物理层',async()=>{
+  for(const n of [6,8] as const){
+    const f=setup('',s=>s,n)
+    await f.blank(config(n))
+    assert.deepEqual(f.events,['open1','layers','save1','close1','open2','close2'])
+    assert.deepEqual(f.files.get('intent-layers'),{projectId:'fresh',pcbUuid:'board',sessionId:'s1',count:n})
+    assert.deepEqual(f.sdkCalls,f.sourceCalls);assert.equal(f.sdkCalls.length,3)
+    assert.deepEqual([...f.twice.keys()],['intent','first','second','closed'])
+    const second=f.twice.get('second') as {sessionId:string,source:string,phys:string[]}
+    assert.equal(second.sessionId,'s2');assert.equal(second.source,f.source());assert.equal(second.phys.length,2*n+5)
+    assert(!f.files.has('intent-physical')&&!f.files.has('saved'))
+  }
+})
+
+test('层数与工艺冲突、旧物理写入、重开错误、读取漂移或关窗失败均不继续',async()=>{
+  const six=config(6),bad=setup('',undefined,6)
+  await assert.rejects(bad.blank({...six,roles:config(8).roles}));await assert.rejects(bad.run(six))
+  assert.deepEqual(bad.events,[])
+  for(const fault of ['close','board','Pad','conflict','identity','body','count']){
+    const f=setup(fault,fault==='body'?s=>s.replace('"grid":10','"grid":11'):undefined,fault==='count'?8:6)
+    await assert.rejects(f.blank(six),Error,fault)
+    assert(f.files.has('stopped')&&!f.events.includes('write')&&!f.events.includes('open3'))
+    if(fault==='close'||fault==='count')assert(!f.events.includes('open2'))
+  }
+})
 
 test('对照试片仅改已审核的物理层票号，接续整份文档最高票号，原始头、层号、数据与其余正文一致',async()=>{
   const control=setup('',s=>s),trial=setup('',s=>s)

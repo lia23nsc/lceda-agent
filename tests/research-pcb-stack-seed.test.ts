@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {checkStackReading,stackGuard,verifyStackSeed} from '../src/agents/research/pcb-stack-seed.ts'
-import {seedFixture} from './research-pcb-stack-seed-fixture.ts'
+import {seedFixture,stackPcbFixture} from './research-pcb-stack-seed-fixture.ts'
+
+test('六八层副本按厂值、层数及每一内层校验，拒绝其他有效叠层替代',async()=>{
+  for(const n of [6,8] as const){
+    const {seed,current,owner,extra}=await stackPcbFixture(n),{projectId,pcbUuid,schematicUuid,pageUuid}=seed.target
+    assert.equal(seed.saved.stack.count,n);assert(verifyStackSeed(seed).ok)
+    const eda={...extra,dmt_Project:{getCurrentProjectInfo:()=>owner,getProjectInfo:()=>owner},
+      dmt_SelectControl:{getCurrentDocumentInfo:()=>({uuid:pcbUuid,parentProjectUuid:projectId})},
+      dmt_Board:{getAllBoardsInfo:()=>[{pcb:{uuid:pcbUuid},schematic:{uuid:schematicUuid,page:[{uuid:pageUuid}]}}]}}
+    const run=()=>Function('eda',`return (async()=>${stackGuard(seed)})()`)(eda)
+    assert.deepEqual(await run(),current)
+    current.stack.stackup.layers.at(-2)!.permittivity+=0.1
+    await assert.rejects(run(),/stack/)
+    Object.assign(current,seedFixture(n===6?8:6).current);await assert.rejects(run(),/stack/)
+    assert(!verifyStackSeed({...seed,input:seedFixture(4).seed.input}).ok)
+  }
+})
 
 test('副本须有匹配的独立保存重开、已核准四层及唯一图页、PCB、工程和归属',()=>{
   const {seed}=seedFixture(),verified=verifyStackSeed(seed)

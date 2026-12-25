@@ -105,16 +105,19 @@ test('重开原始读回缺失、错板、检查项与内层实填被改，即�
   const f=await fixture(t),r=await f.run();assert(r.ok,JSON.stringify(r))
   const path=join(f.dir,'stack-route-reopened.json'),raw=readFileSync(path,'utf8')
   assert.equal(r.value.reopenedSha256,createHash('sha256').update(raw).digest('hex'))
-  for(const key of ['raw','reading','report','observed','drc','complete','ratlines','plane','pcb','switched','ids']){
+  for(const key of ['raw','reading','report','observed','drc','complete','ratlines','plane','pcb','switched','ids','signals']){
     const current=JSON.parse(raw)
     if(key==='plane')current.raw.observation.poured[0].fills=[]
     else if(key==='pcb')current.reading.pcbUuid='other'
     else if(key==='switched')current.reading.sessionId='other'
+    else if(key==='signals')current.signalEvidence=null
     else Reflect.deleteProperty(current,key)
     const bytes=JSON.stringify(current)
     writeFileSync(path,bytes)
     const expected={...r.value,reopenedSha256:createHash('sha256').update(bytes).digest('hex')}
-    assert(!(await verifyStackFabrication(f.target,f.board,f.dir,expected)).ok,key)
+    const result=await verifyStackFabrication(f.target,f.board,f.dir,expected)
+    assert(!result.ok,key)
+    if(key==='signals')assert.equal(result.issues[0].path,'/stack/fab/signals')
   }
   rmSync(path);assert(!(await verifyStackFabrication(f.target,f.board,f.dir,r.value)).ok)
 })

@@ -9,8 +9,10 @@ export const xy=(x:number,y:number)=>`G01X${Math.round(x*2540)}Y${Math.round(y*2
 export const format=(body:string)=>`G04 Example*\n%FSLAX45Y45*%\n%MOMM*%\n${body}\nM02*\n`
 const roundRect='%AMRoundRect*1,1,$1,$2,$3*1,1,$1,$4,$5*1,1,$1,0-$2,0-$3*1,1,$1,0-$4,0-$5*20,1,$1,$2,$3,$4,$5,0*20,1,$1,$4,$5,0-$2,0-$3,0*20,1,$1,0-$2,0-$3,0-$4,0-$5,0*20,1,$1,0-$4,0-$5,$2,$3,0*4,1,4,$2,$3,$4,$5,0-$2,0-$3,0-$4,0-$5,$2,$3,0*%'
 
-// Re-create only the export formats. All coordinates and net names come from the tested SDK fixture.
-export function packageData(board:GroundedBoard|StackRoutedBoard){
+// A geometry-only fixture supplies the same export inputs without claiming an EDA session.
+type StackArtwork={observed:StackRoutedBoard['observed'],placed:{placement:StackRoutedBoard['input']['placement'],
+  request:Pick<StackRoutedBoard['input'],'board'>}}
+export function packageData(board:GroundedBoard|StackArtwork){
   const {placed}=board,stack='observed' in board
   const {lines,vias:drilled}=stack?board.observed:board
   const {poured,stitches}=stack?board.observed:{...board.ground.observation,stitches:board.ground.stitches}
@@ -67,10 +69,11 @@ export function packageData(board:GroundedBoard|StackRoutedBoard){
       pins:{fields:['PIN_NAME','PIN_X','PIN_Y','LAYER','PIN_TYPE','NET_NAME','PAD_SHAPE','PAD_SIZEX','PAD_SIZEY','HOLE_SIZE','HOLE_LEN','PAD_ANGLE'],rows:pins}})
   }
   if(stack){
-    gerber['Gerber_InnerLayer1.G1']=artwork(15);gerber['Gerber_InnerLayer2.G2']=artwork(16)
-    for(const [key,value] of Object.entries(gerber))if(/\.(GTL|GBL|G1|G2)$/.test(key)){
+    const order=placed.placement.snapshot.layers.copperOrder!
+    order.slice(1,-1).forEach((layer,i)=>{gerber[`Gerber_InnerLayer${i+1}.G${i+1}`]=artwork(layer)})
+    for(const [key,value] of Object.entries(gerber))if(/\.(GTL|GBL|G\d+)$/.test(key)){
       const name=key.slice(7,key.indexOf('.'))
-      gerber[key]='G04 Layer: '+name+'*\nG04 Layer Configs: 1,15,16,2,3,4,5,6,7,8,9,10,11,13,14,56*\n'+value
+      gerber[key]=`G04 Layer: ${name}*\nG04 Layer Configs: ${order},3,4,5,6,7,8,9,10,11,13,14,56*\n`+value
     }
   }
   if(pads.some(p=>p.layer===2))gerber['Layer.GBP']=artwork(2,'paste')

@@ -1,4 +1,4 @@
-/** Isolated four-layer template import. Never alter the source project or submit a board for manufacture. */
+/** Isolated template import. Never alter the source project or submit a board for manufacture. */
 import assert from 'node:assert/strict'
 import {createHash,randomUUID} from 'node:crypto'
 import {mkdirSync} from 'node:fs'
@@ -15,11 +15,13 @@ import {planStackChanges} from '../src/agents/research/pcb-stack-source.ts'
 import {planStack,type StackInput} from '../src/agents/research/pcb-stack.ts'
 import {applyStackChanges,checkStackDocument} from './pcb-stack-probe.ts'
 import {emptyPcb,prepareTemplate,type Board} from './pcb-stack-template.ts'
+import {sourceSessions} from './pcb-stack-receipts.ts'
 
 const sha=(b:string|Buffer)=>createHash('sha256').update(b).digest('hex')
 const limit=4*1024*1024
 type Target=Omit<Board,'sessionId'>
-type Source={input:StackInput,bytes:Buffer,sha256:string,original:string,sourceName:string}
+type Source={input:StackInput,bytes:Buffer,sha256:string,original:string,sourceName:string,
+  board:Omit<Target,'projectId'>,prior:readonly string[]}
 type Owner={uuid:string,friendlyName:string,teamUuid:string}
 
 function identity(target:Target,name:string,team:string,doc:string){
@@ -43,10 +45,10 @@ const emptySheet=`for(const type of ['part','netflag','netport','nonElectrical_s
 export async function captureCopy(source:Source,io:LibrarySession,record:ReturnType<typeof receipts>,settle:()=>Promise<void>=()=>delay(1200)){
   assert(source&&Buffer.isBuffer(source.bytes)&&source.bytes.length>0&&source.bytes.length<=limit&&
     /^[a-f\d]{64}$/.test(source.sha256)&&sha(source.bytes)===source.sha256&&
-    /^[a-f\d]{32}$/.test(source.original)&&/^stack-probe-[a-f\d]{8}-[a-f\d]{3}$/.test(source.sourceName)&&
-    source.input?.profile==='JLC04161H-7628')
+    /^[a-f\d]{32}$/.test(source.original)&&/^stack-probe-[a-f\d]{8}-[a-f\d]{3}$/.test(source.sourceName))
   assert(planStack(source.input).ok)
-  const name='stack-copy-'+randomUUID().slice(0,8),seen=new Set<string>()
+  const name='stack-copy-'+randomUUID().slice(0,8),seen=new Set(source.prior)
+  assert(seen.size===source.prior.length&&source.prior.every(id=>typeof id==='string'&&id.trim()===id&&id))
   let projectId='',team='',stage='',cleanupPending=false,target:Target|undefined
   async function take(label:'saved'|'reopened'){
     let active='';stage=label+'/open'
@@ -72,7 +74,7 @@ export async function captureCopy(source:Source,io:LibrarySession,record:ReturnT
           return created?{uuid:created.uuid,friendlyName:created.friendlyName,teamUuid:created.teamUuid}:null;`) as Owner
         stage='import/receipt'
         assert(created&&created.friendlyName===name&&created.teamUuid===team&&typeof created.uuid==='string'&&
-          created.uuid!==source.original&&/^[a-f\d]{32}$/i.test(created.uuid))
+          created.uuid.toLowerCase()!==source.original&&/^[a-f\d]{32}$/i.test(created.uuid))
         projectId=created.uuid;record('imported',{...created,sessionId,sha256:source.sha256})
         await settle()
       }
@@ -85,6 +87,7 @@ export async function captureCopy(source:Source,io:LibrarySession,record:ReturnT
       const {pcbUuid,schematicUuid,pageUuid}=await read(freshBoardProbe) as Target
       const ids=[pcbUuid,schematicUuid,pageUuid]
       assert(ids.every(id=>typeof id==='string'&&/^[a-f\d]{16}$/i.test(id))&&new Set(ids).size===3)
+      assert.deepEqual({pcbUuid,schematicUuid,pageUuid},source.board)
       const board={projectId,pcbUuid,schematicUuid,pageUuid}
       target??=board;assert.deepEqual(target,board);record('open-'+label,{...board,sessionId})
       for(const doc of [pageUuid,pcbUuid]){
@@ -132,10 +135,11 @@ export async function captureCopy(source:Source,io:LibrarySession,record:ReturnT
 async function main([probe,archive,request,factoryDir,output,...rest]:string[]){
   assert(probe&&archive&&request&&factoryDir&&output&&!rest.length)
   const dir=drawDirectory(output);assert(dir.ok)
-  const {coupon,bytes,sha256,input,documents,factory,summary}=prepareTemplate(probe,archive,request,factoryDir)
+  const prepared=prepareTemplate(probe,archive,request,factoryDir),prior=sourceSessions(probe,archive,prepared)
+  const {coupon,bytes,sha256,input,documents,factory,summary}=prepared,{projectId:original,sessionId,...board}=coupon.board
   const io=cliSession({timeoutMs:120000});mkdirSync(dir.value,{mode:0o700})
   const record=receipts(dir.value);record('template',summary);record('factory',factory)
-  const source={input,bytes,sha256,original:coupon.board.projectId,sourceName:coupon.name}
+  const source={input,bytes,sha256,original,sourceName:coupon.name,board,prior}
   const seed=await captureCopy(source,io,record)
   const result=verifyStackEvidence(input,documents,seed.target,seed.saved,seed.reopened)
   record('verification',result)

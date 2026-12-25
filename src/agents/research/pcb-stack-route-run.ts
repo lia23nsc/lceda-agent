@@ -6,8 +6,8 @@ import {verifyPadConnections} from './pcb-pour.ts'
 import {comparePour,pourChecks,pourMeasure} from './pcb-pour-run.ts'
 import {routeCoordinate} from './pcb-route-check.ts'
 import {bindLines,ownedIds} from './pcb-route-run.ts'
-import {bindStackCopper,inspectStackPour,planeIntent,routeRequest,verifyStackRoutedBoard,
-  type PourIds,type RouteIds,type StackData,type StackRoutedBoard,type StackRouteOptions} from './pcb-stack-route-evidence.ts'
+import {bindStackCopper,inspectStackPour,planeIntent,planeNets,routeRequest,verifyStackRoutedBoard,
+  routeFailure,type PourIds,type RouteIds,type StackData,type StackRoutedBoard,type StackRouteOptions} from './pcb-stack-route-evidence.ts'
 import {planStackRoutes} from './pcb-stack-route-plan.ts'
 import {normalizeStackPour,verifyStackReturn} from './pcb-stack-return.ts'
 import {checkStackReading} from './pcb-stack-seed.ts'
@@ -19,38 +19,60 @@ type Reader={read:(code:string)=>Promise<unknown>,sessionId:string}
 type Writer=Reader & {record:(name:string,data:unknown)=>void}
 type Sample={data:StackData,physical:PhysicalReading}
 export type RoutedSample=Sample & {ids:RouteIds}
+type RetainedCopper={snapshot:Pick<StackRoutedBoard,'reading'> & {data:StackData},ids:RouteIds & PourIds,
+  report:StackRoutedBoard['report'],classification?:'RETAINED'|'POUR_ONLY'}
 type Checks=Pick<StackRoutedBoard,'drc'|'complete'|'ratlines'>
 const passed={drc:true,ratlines:0,complete:true} as const
 
-const scope=(target:PcbTarget)=>pcbScope(target,'stack')+pourMeasure(target.stack!.input.ground)
+const scope=(target:PcbTarget,plan:StackRoutedBoard['plan'])=>pcbScope(target,'stack')+pourMeasure(planeNets(plan))
 const unchanged=(data:StackData)=>`
   if(JSON.stringify(await snapshot())!==${JSON.stringify(JSON.stringify(data))})throw Error('changed');
   await check();`
 const identities=(owned:string[])=>`
   const seen=new Set(${JSON.stringify(owned)});
   const add=(ids,p)=>{const k=id(p);if(!k.trim()||seen.has(k))throw Error('identity');seen.add(k);ids.push(k);};`
-const failed=(path:string)=>reject('STACK_ROUTE_UNVERIFIED',path,'operator','核对原四层副本、线孔、铺铜、详细 DRC 和飞线，写入不明禁止重放')
+const failed=(path:string)=>reject('STACK_ROUTE_UNVERIFIED',path,'operator','核对原多层副本、线孔、铺铜、详细 DRC 和飞线，写入不明禁止重放')
 
 /** Only a fresh empty layout may create tracks. On recovery the owner supplies the
  * verified prior sample and the live board must still match it before any pour. */
 export async function routeStackPcb(original:PcbTarget,previous:PlacedBoard,policy:StackRouteOptions,
-  {read,sessionId,record}:Writer,recovery?:RoutedSample):Promise<Gate<StackRoutedBoard>>{
+  {read,sessionId,record}:Writer,recovery?:RoutedSample,prior?:RetainedCopper):Promise<Gate<StackRoutedBoard>>{
   let stage='/stack/route/before'
   try{
-    const {target,placed,options,resume}=structuredClone({target:original,placed:previous,options:policy,resume:recovery})
+    const {target,placed,options,resume,retained}=structuredClone({target:original,placed:previous,options:policy,resume:recovery,retained:prior})
     const signals=checkSingleEnded(target.input.design.compiled);if(!signals.ok)return signals
     const {plan,input}=routeRequest(target,placed,options),seed=target.stack!
     const source=await pcbSource(target,read);if(!source.ok)return source
-    const code=scope(target),invoke=(js:string)=>readSingleEnded(read,code+js)
+    const code=scope(target,plan),invoke=(js:string)=>readSingleEnded(read,code+js)
     const checkSource=async()=>assert.deepEqual(await pcbSource(target,read),source)
     const log=(name:string,data:unknown)=>record(name,structuredClone(data))
     const before=await invoke('return {data:await snapshot(),physical};') as Sample
     const reading=checkStackReading(seed,sessionId,before.physical),{board,observation}=before.data
     assert.deepEqual(verifyPlacedBoard(target,placed.request,source.value,board),placed)
+    const hasFill=!!(observation.pours.length||observation.regions.length||observation.poured.length)
+    if(retained?.classification&&retained.classification!==(hasFill?'RETAINED':'POUR_ONLY'))
+      return reject('REPLAY_MISMATCH','/stack/retention/pours','operator','现场铺铜状态与只读检查不一致，禁止切换恢复动作')
+    // An independent reopen with the complete, original fill needs no document write.
+    if(resume&&retained&&hasFill){
+      stage='/stack/route/retained'
+      const {ids,snapshot,report}=retained
+      assert.notEqual(sessionId,snapshot.reading.sessionId)
+      assert.deepEqual(reading,{...snapshot.reading,sessionId})
+      assert.deepEqual(snapshot.data.copper,resume.data.copper)
+      assert.deepEqual(before.data,snapshot.data)
+      const candidate=planStackRoutes(plan,input);if(!candidate.ok)return candidate
+      const observed=inspectStackPour(plan,input,placed,candidate.value,before.data,ids)
+      const checks=await invoke(pourChecks+unchanged(before.data)+'return {drc,complete,ratlines};') as Checks
+      assert.deepEqual(checks,passed)
+      const verified=await readStackRoutedPcb(target,{plan,input,placed,reading,raw:before.data,ids,observed,report,...checks,
+        ...(options.signalEvidence?{signalEvidence:options.signalEvidence}:{})},{read,sessionId})
+      if(verified.ok)await log('stack-route-verified',verified.value)
+      return verified
+    }
     if(resume)assert.deepEqual(before.data,resume.data)
     else assert.deepEqual(before.data.copper,{lines:[],vias:[]})
     assert.deepEqual(observation,{pours:[],regions:[],poured:[],heat:observation.heat})
-    verifyPadConnections({placed},seed.input.ground,observation.heat)
+    verifyPadConnections({placed},planeNets(plan),observation.heat)
     const result=planStackRoutes(plan,input);if(!result.ok)return result
     const expected=result.value,{route:{lines,vias},stitches}=expected,intent=planeIntent(plan,input)
     const same=(sample:Sample)=>{
@@ -108,10 +130,12 @@ export async function routeStackPcb(original:PcbTarget,previous:PlacedBoard,poli
     await log('stack-saved',saved)
     const {physical,...status}=saved;assert.deepEqual(status,{ok:true,...passed})
     assert.deepEqual(checkStackReading(seed,sessionId,physical),reading)
-    const checked=await readStackRoutedPcb(target,{plan,input,placed,reading,raw,ids,observed,report:report.value,...passed},{read,sessionId})
+    const {signalEvidence}=options
+    const checked=await readStackRoutedPcb(target,{plan,input,placed,reading,raw,ids,observed,report:report.value,...passed,
+      ...(signalEvidence?{signalEvidence}:{})},{read,sessionId})
     if(checked.ok)await log('stack-route-verified',checked.value)
     return checked
-  }catch(e){return pairFailure(e)??failed(stage)}
+  }catch(e){return pairFailure(e)??routeFailure(e)??failed(stage)}
 }
 
 /** Both the post-save and independent reopen use this read-only gate. The owner
@@ -122,7 +146,7 @@ export async function readStackRoutedPcb(original:PcbTarget,previous:StackRouted
     const {target,saved}=structuredClone({target:original,saved:previous})
     const prior=verifyStackRoutedBoard(target,saved);if(!prior.ok)return prior
     const source=await pcbSource(target,read);if(!source.ok)return source
-    const actual=await readSingleEnded(read,`${scope(target)}
+    const actual=await readSingleEnded(read,`${scope(target,saved.plan)}
       const data=await snapshot();${pourChecks}
       if(JSON.stringify(data)!==JSON.stringify(await snapshot()))return null;
       return {data,physical,drc,complete,ratlines};`) as Sample & Checks
@@ -135,7 +159,7 @@ export async function readStackRoutedPcb(original:PcbTarget,previous:StackRouted
     const checked=verifyStackReturn(saved.plan,saved.input,normalized);if(!checked.ok)return checked
     assert.deepEqual(checked.value,saved.report)
     return {ok:true,value:{...saved,reading,raw:data,observed:normalized,report:checked.value},warnings:checked.warnings}
-  }catch(e){return pairFailure(e)??failed('/stack/route/read')}
+  }catch(e){return pairFailure(e)??routeFailure(e)??failed('/stack/route/read')}
 }
 
 function normalizeReadback(saved:StackRoutedBoard,raw:StackData){
