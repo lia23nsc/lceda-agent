@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {reject,type Gate} from './fact.ts'
 import {checkSingleEnded} from './pcb-differential.ts'
 import {verifyPlacedBoard,type PlacedBoard} from './pcb-place-run.ts'
-import {sensorBody} from './pcb-placement.ts'
+import {sensorBody,verifyPlacement} from './pcb-placement.ts'
 import {boundaries,verifyPadConnections,type PourObservation,type PourPolicy} from './pcb-pour.ts'
 import {routeCoordinate} from './pcb-route-check.ts'
 import {bindLines,ownedIds,type Measurement} from './pcb-route-run.ts'
@@ -43,6 +43,9 @@ export function routeRequest(target:PcbTarget,placed:PlacedBoard,options:StackRo
     if(!signalEvidence)throw new StackRouteStop(missingSignalEvidence())
     const checked=verifyStackSignalEvidence(seed,target.input.design,signalEvidence,supplyNets)
     if(!checked.ok)throw new StackRouteStop(checked)
+    const {design,modules}=target.input
+    const layout=verifyPlacement({...placed.request,design,modules,stack:seed},placed.placement.snapshot)
+    if(!layout.ok)throw new StackRouteStop(missingSignalEvidence())
   }
   assert(Number.isFinite(maxDetourMil)&&maxDetourMil>=0&&maxDetourMil<=maxReturnMil)
   const input={placement:placed.placement,board:placed.request.board,differentialPairs:[],supplyNets,maxReturnMil,minNeckMil,maxDetourMil}

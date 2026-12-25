@@ -1,8 +1,8 @@
 import {planStack,type StackInput} from '../src/agents/research/pcb-stack.ts'
 import {pcbFixture} from './research-pcb-fixture.ts'
 
-export async function stackPcbFixture(n:4|6|8=4){
-  const copy=seedFixture(n),f=await pcbFixture(copy)
+export async function stackPcbFixture(n:4|6|8=4,source?:Parameters<typeof pcbFixture>[2]){
+  const copy=seedFixture(n),f=await pcbFixture(copy,false,source)
   const binding=Object.assign(f.target.binding,{pcbUuid:copy.seed.target.pcbUuid})
   return {...copy,...f,target:Object.assign(f.target,{stack:copy.seed,binding})}
 }

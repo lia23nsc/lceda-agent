@@ -1,6 +1,6 @@
 import {reject,type Gate} from './fact.ts'
 import {routeArea,splitBranches,verifyRoutes,type Area,type Copper,type RouteInput,type RoutePlan,type Site,type Trace} from './pcb-route-check.ts'
-import {connect,type Reservation} from './pcb-route-grid.ts'
+import {connect,type PlaneReference,type Reservation} from './pcb-route-grid.ts'
 import {bridgeReturns} from './pcb-route-bridge.ts'
 import type {PourPolicy} from './pcb-pour.ts'
 import {pourClearanceMil,signalProjections} from './pcb-return.ts'
@@ -12,8 +12,8 @@ export {verifyRoutes,type Trace,type Via,type Copper,type RouteInput,type RouteP
 type Thermal={pads:Set<string>,corner:number}
 
 // One optional second search. Thermal gaps are planning costs. Only the SDK pour proves coverage.
-export function planRoutes(input:RouteInput,ground?:PourPolicy,mode?:'thermal'):Gate<RoutePlan>{
-  const base=search(input,ground)
+export function planRoutes(input:RouteInput,ground?:PourPolicy,mode?:'thermal'|PlaneReference):Gate<RoutePlan>{
+  const base=search(input,ground,undefined,typeof mode==='object'?mode:undefined)
   if(!base.ok||!ground||mode!=='thermal')return base
   const links=planStitches(input,base.value,ground)
   if(!links.ok)return base
@@ -45,7 +45,7 @@ export function planRoutes(input:RouteInput,ground?:PourPolicy,mode?:'thermal'):
 }
 
 /** Prioritise local supply/return pairs, then connect each net with a shortest-edge tree. */
-function search(input:RouteInput,ground?:PourPolicy,thermal?:Thermal):Gate<RoutePlan>{
+function search(input:RouteInput,ground?:PourPolicy,thermal?:Thermal,plane?:PlaneReference):Gate<RoutePlan>{
   let path='/routes'
   try{
     const area=routeArea(input),{repair,placement}=input
@@ -67,7 +67,7 @@ function search(input:RouteInput,ground?:PourPolicy,thermal?:Thermal):Gate<Route
       const add=(a:Site,b:Site,critical:boolean)=>{
         path='/routes/'+a.netName+'/'+a.num+'/'+b.num
         const risk=ground&&!critical&&a.netName!==net?reserve(area,placement,copper,a.netName,!supplies.has(a.netName),ground,thermal):undefined
-        const result=connect(area,copper,a,b,critical,risk)
+        const result=connect(area,copper,a,b,critical,risk,plane)
         if(!result)return false
         const x=group.get(a)!,y=group.get(b)!
         for(const [p,n] of group)if(n===x)group.set(p,y)
@@ -92,6 +92,8 @@ function search(input:RouteInput,ground?:PourPolicy,thermal?:Thermal):Gate<Route
       }
       if(failed===order[0])break
       order.splice(order.indexOf(failed),1);order.unshift(failed)
+      // Keep the return network next to the supply on a plane-aware retry.
+      if(plane&&supplies.has(failed)&&order.includes(net))order.splice(1,0,...order.splice(order.indexOf(net),1))
     }
     return reject('ROUTE_BLOCKED',path,'proposal','指定板框和间距下未找到通路，请调整布局或重布受阻网络')
   }catch{return reject('ROUTE_INVALID',path,'proposal','需核准的双层布局、线宽、间距、孔径、板框和去耦约束')}

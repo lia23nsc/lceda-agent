@@ -3,10 +3,10 @@ import {routeKey} from '../src/lceda/schematic-sheet.ts'
 import {compileProposal,type Candidate} from '../src/agents/research/compile.ts'
 import {placePcb,readPlacedPcb,type PlacedBoard} from '../src/agents/research/pcb-place-run.ts'
 import {readPcb} from '../src/agents/research/pcb-transfer.ts'
-import {planSheets} from '../src/agents/research/sheets.ts'
+import {planSheets,type SheetInput} from '../src/agents/research/sheets.ts'
 import type {seedFixture} from './research-pcb-stack-seed-fixture.ts'
 
-export async function pcbFixture(copy?:ReturnType<typeof seedFixture>,separate=false){
+function powerDesign(separate:boolean){
   const refs=separate?['C1','J1','J2','U1']:['C1','J1','U1']
   const nets=['VCC','GND'],pins=nets.map((name,i)=>({number:String(i+1),name}))
   const candidates:Candidate[]=refs.map((ref,i)=>({id:'K'+(i+1),source:ref,query:ref,purpose:'供电',
@@ -17,14 +17,23 @@ export async function pcbFixture(copy?:ReturnType<typeof seedFixture>,separate=f
   assert(compiled.ok)
   const library=new Map(refs.map((ref,i)=>[ref,{...candidates[i].identity,lcsc:'C'+(i+1),libraryUuid:'lib',deviceUuid:'d'+ref,
     symbolUuid:'s'+ref,footprintUuid:'f'+ref,pads:pins.length,pins,...(ref==='U1'?{}:{rating:ref.startsWith('J')?{kind:'header'}:{kind:'bypass',nf:100}})}]))
-  const frame={minX:0,minY:0,maxX:1170,maxY:825},box={minX:80,minY:140,maxX:1000,maxY:700}
-  const input={design:{compiled:compiled.value,library},frame,...(separate?
+  return {design:{compiled:compiled.value,library},...(separate?
     {modules:refs.map(ref=>({id:ref,refs:[ref]})),separate}:{modules:[{id:'power',refs}]})}
+}
+
+export async function pcbFixture(copy?:ReturnType<typeof seedFixture>,separate=false,
+  source?:Pick<SheetInput,'design'|'modules'|'separate'>&{lands:Record<string,[number,number,number?,number?][]>}){
+  const frame={minX:0,minY:0,maxX:1170,maxY:825},box={minX:80,minY:140,maxX:1000,maxY:700}
+  const input={frame,...(source?{design:source.design,modules:source.modules,separate:source.separate}:powerDesign(separate))}
+  const {compiled,library}=input.design,refs=[...library.keys()]
+  const pinsOf=(ref:string)=>library.get(ref)!.pins.map(pin=>({...pin,net:compiled.parts.find(p=>p.ref===ref)!.pins[pin.number]}))
+  const pinY=(y:number,i:number)=>y+i*(source?10:20)
   const planned=planSheets(input);assert(planned.ok)
   const plan=planned.value
   const {projectId,schematicUuid,pageUuid,pcbUuid}=copy?.seed.target??{projectId:'p',schematicUuid:'sch',pageUuid:'a',pcbUuid:'pcb'}
   const sheets=plan.pages.map(({id,parts,area},index)=>{
-    const tracks=parts.flatMap(({x,y,ref})=>nets.map((net,i)=>({net,primitiveId:ref+net,line:[x-40,y+i*20,x-20,y+i*20]})))
+    const tracks=parts.flatMap(({x,y,ref})=>pinsOf(ref).map(({net,number},i)=>({net,primitiveId:ref+'.'+number,
+      line:[x-40,pinY(y,i),x-20,pinY(y,i)]})))
     const intent={area,partCount:parts.length,expectedLabels:tracks.map(t=>t.net),expectedRoutes:tracks.map(({net,line:[x,y,z,w]})=>
       routeKey(net,[{x,y},{x:z,y:w}]))}
     return {page:{id,pageUuid:index?pageUuid+index:pageUuid,intent},tracks,parts}
@@ -35,13 +44,15 @@ export async function pcbFixture(copy?:ReturnType<typeof seedFixture>,separate=f
   const state={active:pageUuid,project:projectId,pcb:pcbUuid,fault:'',count:copy?4:2}
   const link=(uuid:string)=>({libraryUuid:'lib',uuid}),events:string[]=[]
   const activeSheet=()=>sheets.find(s=>s.page.pageUuid===state.active)!
-  const schematic=sheets.flatMap(s=>s.parts).map(({ref,x,y,lcsc})=>({primitiveId:ref,designator:ref,x,y,uniqueId:'uid'+ref,
-    manufacturer:'Example',manufacturerId:ref,supplier:'LCSC',supplierId:lcsc,component:link('d'+ref),symbol:link('s'+ref),footprint:link('f'+ref)}))
+  const schematic=sheets.flatMap(s=>s.parts).map(({ref,x,y,lcsc,mpn,deviceUuid,symbolUuid,footprintUuid})=>({
+    primitiveId:ref,designator:ref,x,y,uniqueId:'uid'+ref,manufacturer:library.get(ref)!.manufacturer,manufacturerId:mpn,
+    supplier:'LCSC',supplierId:lcsc,component:link(deviceUuid),symbol:link(symbolUuid),footprint:link(footprintUuid)}))
   const components=structuredClone(schematic).map((c,i)=>({...c,x:-500,y:i*300,rotation:0,layer:1,primitiveLock:false}))
-  const pads=components.flatMap(c=>pins.map(({number,name},i)=>{
+  const pads=components.flatMap(c=>pinsOf(c.designator).map(({number,net},i,pins)=>{
     const header=c.designator.startsWith('J'),size=header?60:12
-    return {primitiveId:c.primitiveId+'p'+number,padNumber:number,net:name,x:c.x+(i?1:-1)*(header?50:20),y:c.y,
-      layer:header?12:1,rotation:0,pad:['RECT',size,size,0],metallization:header,hole:header?['ROUND',36]:null,
+    const [dx,dy,w=size,h=size]=source?.lands[c.designator]?.[i]??[(i-(pins.length-1)/2)*(header?100:40),0]
+    return {primitiveId:c.primitiveId+'p'+number,padNumber:number,net,x:c.x+dx,y:c.y+dy,
+      layer:header?12:1,rotation:0,pad:['RECT',w,h,0],metallization:header,hole:header?['ROUND',36]:null,
       holeOffsetX:0,holeOffsetY:0,parentComponentPrimitiveId:c.primitiveId,padType:0}
   }))
   const lines:{primitiveId:string,net:string,layer:number,lineWidth:number,polygon:{getSource:()=>(string|number)[]}}[]=[]
@@ -57,16 +68,17 @@ export async function pcbFixture(copy?:ReturnType<typeof seedFixture>,separate=f
     sch_PrimitiveComponent:{getAll:(kind:string)=>kind==='sheet'?[{primitiveId:'frame'}]:
       schematic.filter(c=>activeSheet().parts.some(p=>p.ref===c.designator)),
       getAllPinsByPrimitiveId:(id:string)=>{const c=schematic.find(c=>c.primitiveId===id)!
-        return pins.map(({number,name},i)=>({pinNumber:number,pinName:name,x:c.x-20,y:c.y+20*i,noConnected:false}))}},
+        return pinsOf(id).map(({number,name},i)=>({pinNumber:number,pinName:name,x:c.x-20,y:pinY(c.y,i),noConnected:false}))}},
     sch_Primitive:{getPrimitivesBBox:([id]:string[])=>id==='frame'?frame:box},
     sch_PrimitiveWire:{getAll:()=>activeSheet().tracks},sch_PrimitiveAttribute:{getAll:()=>activeSheet().tracks.map(t=>({value:t.net,
       parentPrimitiveId:t.primitiveId,primitiveId:'attr'+t.primitiveId,valueVisible:true}))},
     sch_Drc:{check:()=>{stats.erc++;return state.fault==='erc'?[{}]:[]}},sch_Net:{getCurrentProjectAllNets:()=>[{schematicUuid,
-      nets:nets.map(net=>({net,wires:sheets.flatMap(({page,parts})=>parts.map(({ref})=>({pageUuid:page.pageUuid,id:ref+net,globalNetName:net})))}))}]},
-    sch_ManufactureData:{getNetlistFile:(_:string,type:string)=>({text:()=>type==='Protel2'?'PROTEL NETLIST 2.0\n'+nets.map((n,i)=>
-      '(\n'+n+'\n'+refs.map(r=>r+'-'+(i+1)).join('\n')+'\n)').join('\n'):JSON.stringify({projectId,components:Object.fromEntries(
+      nets:compiled.wiring.nets.map(({name:net})=>({net,wires:sheets.flatMap(({page,tracks})=>tracks.filter(t=>t.net===net)
+        .map(t=>({pageUuid:page.pageUuid,id:t.primitiveId,globalNetName:net})))}))}]},
+    sch_ManufactureData:{getNetlistFile:(_:string,type:string)=>({text:()=>type==='Protel2'?'PROTEL NETLIST 2.0\n'+compiled.wiring.nets.map(({name,pins})=>
+      '(\n'+name+'\n'+pins.map(pin=>pin.replace('.','-')).join('\n')+'\n)').join('\n'):JSON.stringify({projectId,components:Object.fromEntries(
         schematic.map(({uniqueId,designator})=>[uniqueId,{props:{'Unique ID':uniqueId,Designator:designator},
-          pinInfoMap:Object.fromEntries(pins.map(p=>[p.number,{...p,net:p.name}]))}]))})})},
+          pinInfoMap:Object.fromEntries(pinsOf(designator).map(p=>[p.number,p]))}]))})})},
     pcb_Layer:{getTheNumberOfCopperLayers:()=>state.count,getAllLayers:()=>[1,2].map(id=>({id,type:'SIGNAL',layerStatus:1})),
       getStackup:()=>({layers:[1,2].map((layerId,zIndex)=>({kind:'copper',layerId,zIndex}))})},
     pcb_Primitive:{getPrimitivesBBox:([id]:string[])=>{

@@ -4,6 +4,7 @@ import type {EvidenceV1} from '../src/agents/research/device.ts'
 import type {PinAllocation} from '../src/agents/research/pin-resources.ts'
 import type {SupportMatch} from '../src/agents/research/support-library.ts'
 import type {SystemMatch} from '../src/agents/research/system-library.ts'
+import {shtDigest} from '../src/agents/research/review.ts'
 
 // The net names and package numbers are deliberately unrelated to the compiler's usual names.
 export function signalGroupFixture(change:Record<string,string>={},i2c:'I2C1'|'I2C2'='I2C2',rail='VIN',ground='RETURN'){
@@ -15,7 +16,7 @@ export function signalGroupFixture(change:Record<string,string>={},i2c:'I2C1'|'I
   }
   function add(ref:string,nets:string[],device:'controller'|'sensor'|SupportMatch['rating'],labels?:string[]){
     const id='K'+(library.size+1),deviceUuid='D'+ref,identity={manufacturer:'Test',mpn:'Test'+ref,package:'demo'}
-    const source=device==='controller'?'doc':device==='sensor'?'probe':deviceUuid
+    const source=device==='controller'?'doc':device==='sensor'?shtDigest:deviceUuid
     const pins=nets.map((_,i)=>({number:String(i+1),name:labels?.[i]??String(i+1)}))
     const d={...identity,deviceUuid,libraryUuid:'lib',symbolUuid:'S'+ref,footprintUuid:'F'+ref,lcsc:'C70'+id.slice(1),pads:pins.length,pins}
     library.set(ref,typeof device==='string'?{...d,kind:device,sha256:source}:{...d,rating:device})
@@ -35,6 +36,7 @@ export function signalGroupFixture(change:Record<string,string>={},i2c:'I2C1'|'I
   add('J9',[ground,rail],header(2));add('J6',['WIRE_B',ground,'WIRE_A',rail],header(4));add('J2',[ground,'RST'],header(2))
   add('R4',[rail,'BUS_A'],resistor(4700));add('R5',['BUS_B',rail],resistor(4700));add('R6',[ground,'MODE'],resistor(10000))
   add('C8',['RST',ground],cap);add('C7',[ground,rail],cap)
+  add('C6',[ground,rail],cap)
   const assignments:PinAllocation['assignments']=[]
   function assign(kind:'I2C'|'SWD',instance:string,pins:Record<string,string>){
     const evidenceIds=Object.entries(pins).flatMap(([role,pin])=>['doc/pins/'+pin,
@@ -48,6 +50,6 @@ export function signalGroupFixture(change:Record<string,string>={},i2c:'I2C1'|'I
   const supply={minMv:3200,maxMv:3400,limitMa:50}
   const rails=[{ref:'J9',rail:rail,...supply,loadMa:30,remainingMa:20,evidenceIds:[]}]
   const loads=['U6','U7'].map(ref=>({ref,rail:rail,loadMa:15,lowerHeadroomMv:50,upperHeadroomMv:50,evidenceIds:[]}))
-  return {design:{compiled:compiled.value,library},evidence,allocation,power:{budget:{rails,loads,regulators:[],caps:['C7'],branches:[]}},
+  return {design:{compiled:compiled.value,library},evidence,allocation,power:{budget:{rails,loads,regulators:[],caps:['C7','C6'],branches:[]}},
     request:{mode:{i2c,swd:true,boot:'flash'} as const,supply,ports,pullupOhm:4700,bootOhm:10000}}
 }

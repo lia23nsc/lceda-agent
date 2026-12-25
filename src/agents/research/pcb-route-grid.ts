@@ -5,6 +5,7 @@ import {freeTrace,freeVia,landExit,type Area,type Copper,type Site,type Trace,ty
 type Layer=Trace['layer']
 type Node={i:number,cost:number}
 export type Reservation={pads:Site[],lines:Trace[],signal:boolean}
+export type PlaneReference={ground:string,clearanceMil:number}
 const moves=[[1,0],[0,1],[-1,0],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]
 const faces:Layer[]=[1,2]
 
@@ -39,9 +40,25 @@ function axis(min:number,n:number,step:number,a:number,b:number){
   return [...new Set([...xs,a,b])].sort((a,b)=>a-b)
 }
 
+// Keep each constrained land's straight escape open for its own net. The
+// temporary lines participate in clearance checks only, never in the result.
+function protectExits(area:Area,c:Copper,net:string):Copper{
+  if(!area.bodies.length)return c
+  const lines=[...c.lines]
+  for(const body of area.bodies)for(const p of body.ports){
+    if(p.net===net)continue
+    const pad=area.pads.find(a=>a.x===p.x&&a.y===p.y&&a.netName===p.net&&a.layerId===1)
+    if(!pad)continue
+    const width=area.width(p.net),run=p.sign*((p.vertical?pad.h:pad.w)/2+width/2+area.r.stepMil)
+    lines.push({net:p.net,layer:1,width,x1:p.x,y1:p.y,x2:p.x+(p.vertical?0:run),y2:p.y+(p.vertical?run:0)})
+  }
+  return {lines,vias:c.vias}
+}
+
 /** Multi-source A* over physical faces. Only through holes are eligible for a transition. */
-export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean,reserve?:Reservation):Copper|undefined{
+export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean,reserve?:Reservation,plane?:PlaneReference):Copper|undefined{
   const {cols,rows,b,r,pads}=area,net=from.netName,width=area.width(net),step=r.stepMil
+  c=protectExits(area,c,net)
   const via=(x:number,y:number):Via=>({x,y,net,diameter:r.viaDiameterMil,hole:r.viaHoleMil})
   const segments=(pts:Pt[],layer:Layer)=>pathToSegs(pts,net).map(l=>({...l,width,layer}))
   const legal=(p:Site,layer:Layer)=>p.layerId===layer||p.layerId===12
@@ -76,9 +93,15 @@ export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean,reser
   }
   const space=r.clearanceMil+width/2+0.05,hole=r.clearanceMil+r.viaDiameterMil/2+0.05
   const margin=Math.max(hole,space)
+  // Reserve the reference copper both when placing a via and when routing past one.
+  // Allow for the 0.1 mil anti-pad expansion in addition to grid tolerance.
+  const reference=plane&&net!==plane.ground?plane:undefined
+  const viaMargin=reference?Math.max(hole,reference.clearanceMil+r.viaDiameterMil/2+0.15):hole
   for(const body of area.bodies)paint(body.x,body.y,body.w/2+margin,body.h/2+margin,(i,x,y)=>{
     const d=Math.max(Math.abs(x-body.x)-body.w/2,Math.abs(y-body.y)-body.h/2)
     if(d<=r.viaDiameterMil/2)noVia[i]=1
+    // The reference cutout extends 1 mil past the body after the pour stroke.
+    if(reference&&d<=width/2+1.05)blocked[i+n]=1
     if(d<=width/2){
       blocked[i+n]=1
       if(!landExit(body,net,width,x,y))blocked[i]=1
@@ -101,7 +124,8 @@ export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean,reser
     }
   })
   for(const [index,t] of avoid.lines.entries())if(t.net!==net){
-    const {x1,y1,x2,y2}=t,rx=Math.abs(x1-x2)/2,ry=Math.abs(y1-y2)/2,d=margin+t.width/2
+    const keepVia=t.net===plane?.ground?hole:viaMargin
+    const {x1,y1,x2,y2}=t,rx=Math.abs(x1-x2)/2,ry=Math.abs(y1-y2)/2,d=Math.max(margin,keepVia)+t.width/2
     paint((x1+x2)/2,(y1+y2)/2,rx+d,ry+d,(i,x,y)=>{
       const gap=pointSegmentDistance(x,y,x1,y1,x2,y2)-t.width/2
       if(index>=c.lines.length&&reserve&&risk){
@@ -110,14 +134,18 @@ export function connect(area:Area,c:Copper,from:Site,to:Site,local:boolean,reser
         if(gap<space)risk[k]=Math.max(risk[k],end?2:1)
         return
       }
-      if(gap<hole)noVia[i]=1
+      if(gap<keepVia)noVia[i]=1
       if(gap<space)blocked[i+(t.layer-1)*n]=1
     })
   }
-  for(const v of c.vias)paint(v.x,v.y,margin+v.diameter/2,margin+v.diameter/2,(i,x,y)=>{
+  // A through-via cuts the inner reference on both faces. The plane's own
+  // ground vias don't have anti-pads. Actual coverage is verified after pour.
+  const planeSpace=plane&&net!==plane.ground?Math.max(space,plane.clearanceMil+width/2+0.05):space
+  const radius=Math.max(margin,planeSpace)
+  for(const v of c.vias)paint(v.x,v.y,radius+v.diameter/2,radius+v.diameter/2,(i,x,y)=>{
     const gap=Math.hypot(x-v.x,y-v.y)-v.diameter/2
     if(gap<hole)noVia[i]=1
-    if(gap<space&&v.net!==net)blocked[i]=blocked[i+n]=1
+    if(v.net!==net&&gap<(v.net===plane?.ground?space:planeSpace))blocked[i]=blocked[i+n]=1
   })
   const start=ys.indexOf(from.y)*w+xs.indexOf(from.x),goal=ys.indexOf(to.y)*w+xs.indexOf(to.x)
   const layer=(i:number)=>faces[Math.floor(i/n)],point=(i:number)=>({x:xs[i%w],y:ys[Math.floor((i%n)/w)]})

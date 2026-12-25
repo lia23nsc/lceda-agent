@@ -4,6 +4,7 @@ import {requiresPairRouting} from './pcb-differential.ts'
 import {planRoutes,verifyRoutes,type RouteInput,type RoutePlan,type Via} from './pcb-route.ts'
 import {freeVia,routeArea,routeCoordinate} from './pcb-route-check.ts'
 import {planStitches} from './pcb-stitch.ts'
+import {pourClearanceMil} from './pcb-return.ts'
 import {planeAnchors,stackPlanes} from './pcb-stack-power.ts'
 import {stackRouting,verifyStackRouting,type GeometryReport} from './pcb-stack-routing.ts'
 import type {StackPlan} from './pcb-stack.ts'
@@ -66,7 +67,8 @@ export function planStackRoutes(plan:StackPlan,input:StackRouteInput):Gate<Stack
     let failure:Gate<never>|undefined
     for(const [x,y] of [[0,0],[0,half],[half,0],[half,half]]){
       // Shift the grid origin inward, then verify against the original board.
-      const result=planRoutes({...surface,board:{...board,minX:board.minX+x,minY:board.minY+y}})
+      const result=planRoutes({...surface,board:{...board,minX:board.minX+x,minY:board.minY+y}},
+        undefined,{ground,clearanceMil:pourClearanceMil+0.15})
       if(!result.ok){failure??=result;continue}
       const checked=verifyRoutes(surface,result.value)
       if(!checked.ok){failure=checked;continue}

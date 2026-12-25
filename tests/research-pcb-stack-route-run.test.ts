@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {routeRequest} from '../src/agents/research/pcb-stack-route-evidence.ts'
+import {routeFailure,routeRequest} from '../src/agents/research/pcb-stack-route-evidence.ts'
 import {readStackRoutedPcb,verifyStackRoutedBoard} from '../src/agents/research/pcb-stack-route-run.ts'
 import {prepareStackSignals,verifyStackSignalEvidence} from '../src/agents/research/pcb-stack-signal-evidence.ts'
 import {stackRouteFixture} from './research-pcb-stack-route-fixture.ts'
@@ -31,7 +31,11 @@ test('六层和八层接受绑定到当前测试目标且按实际设计独立�
     assert.deepEqual(evidence.target,f.target.stack!.target)
     assert(verifyStackSignalEvidence(f.target.stack!,system.design,evidence,['VCC']).ok)
     const boundTarget={...f.target,input:{...f.target.input,design:system.design}}
-    assert.doesNotThrow(()=>routeRequest(boundTarget,f.placed,{...f.options,signalEvidence:evidence}))
+    assert.throws(()=>routeRequest(boundTarget,f.placed,{...f.options,signalEvidence:evidence}),
+      (error:unknown)=>{
+        const failure=routeFailure(error)
+        return failure?.ok===false&&failure.issues[0].path==='/pcb/stack/signals'
+      })
 
     f.options.signalEvidence={...evidence,target:{...evidence.target,projectId:'f'.repeat(32)}}
     assert(!verifyStackSignalEvidence(f.target.stack!,system.design,f.options.signalEvidence,['VCC']).ok)
