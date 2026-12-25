@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {planStack,verifyStack,verifyStackOrder,type StackInput} from '../src/agents/research/pcb-stack.ts'
+import {stackPlaneTopology} from '../src/agents/research/pcb-stack-power.ts'
 
 const rules:StackInput['rules']={signalMil:7,powerMil:10,groundMil:10,clearanceMil:6,edgeMil:12,
   viaHoleMil:10,viaDiameterMil:20,stepMil:5,via:'through',finish:'ENIG'}
@@ -193,6 +194,46 @@ test('介质与外部工艺层不能占用其他图层的编号，介质身份�
   const raw=sample(),rows=raw.stackup.layers
   ;[rows[1].layerId,rows[3].layerId]=[rows[3].layerId,rows[1].layerId]
   assert(!verifyStack(request(),raw).ok)
+})
+
+test('八层底面物理参考 7 映射到 SDK 20，错号、异网电源与缺地面均被拒绝',()=>{
+  const input=request(2)
+  input.roles[7]={kind:'signal',reference:20}
+  const bad=planStack(input)
+  assert(!bad.ok)
+  assert.deepEqual(bad.issues.map(i=>[i.code,i.path]),[['STACK_REFERENCE','/roles/7']])
+  input.roles[7]={kind:'signal',reference:7}
+  for(const i of [2,5])input.roles[i]={kind:'power',net:'VCC'}
+  for(const i of [3,5]){
+    const changed=structuredClone(input)
+    changed.roles[i]={kind:'power',net:'VDD'}
+    const result=planStack(changed)
+    assert(result.ok)
+    assert.throws(()=>stackPlaneTopology(result.value))
+  }
+  const verified=verifyStack(input,sample(2,'mm'))
+  assert(verified.ok)
+  assert.deepEqual(verified.value.copper.map(c=>[c.position,c.layerId,c.referenceId]),
+    [[1,1,15],[2,15,null],[3,16,null],[4,17,null],[5,18,null],[6,19,null],[7,20,null],[8,2,20]])
+  assert.deepEqual(stackPlaneTopology(verified.value).inner.map(p=>p.net),['0V','VCC','0V','0V','VCC','0V'])
+})
+
+test('八层重算总厚后仍拒绝漏介质、内层互换及误用四层芯板厚度',()=>{
+  const input=request(2)
+  for(const i of [2,5])input.roles[i]={kind:'power',net:'VCC'}
+  for(const fault of ['missing','swapped','thickness']){
+    const raw=sample(2,'mm'),rows=raw.stackup.layers
+    if(fault==='missing')rows.splice(7,1)
+    if(fault==='swapped')[rows[4].layerId,rows[6].layerId]=[rows[6].layerId,rows[4].layerId]
+    if(fault==='thickness')rows[3].thickness=profiles[0].mm[1]
+    raw.stackup.totalThickness=rows.reduce((sum,row)=>sum+row.thickness,0)
+    const checked=verifyStack(input,raw)
+    assert(!checked.ok,fault)
+    const expected=fault==='missing'?['STACK_SEQUENCE','/stackup/layers/7']:
+      fault==='swapped'?['STACK_COPPER','/stackup/layers']:['STACK_THICKNESS','/stackup/layers/3/thickness']
+    assert(checked.issues.some(i=>i.code===expected[0]&&i.path===expected[1]),JSON.stringify(checked))
+    assert(!checked.issues.some(i=>i.code==='STACK_TOTAL'))
+  }
 })
 
 test('模拟读回按物理序逐层核验 mm 和 mil，不把阻焊计入铜和介质',()=>{
