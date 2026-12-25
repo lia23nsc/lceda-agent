@@ -5,15 +5,15 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test,{type TestContext} from 'node:test'
 import {exportStackFabrication,verifyStackFabrication} from '../src/agents/research/pcb-stack-fab-run.ts'
-import {stackRouteFixture} from './research-pcb-stack-route-fixture.ts'
-import {mockManufacture,packageData,zip} from './research-pcb-fab-fixture.ts'
+import {stackRouteFixture,stackSystemFixture} from './research-pcb-stack-route-fixture.ts'
+import {mockManufacture,packageData,xy,zip} from './research-pcb-fab-fixture.ts'
 
 const inner='Gerber_InnerLayer2.G2'
-async function fixture(t:TestContext){
+async function fixture(t:TestContext,system=false){
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'agent-stack-fab-')))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
-  const f=await stackRouteFixture(),r=await f.run();assert(r.ok,JSON.stringify(r));f.events.length=0
-  const board=r.value,data=packageData(board),calls:string[]=[],state={fault:''}
+  const f=await (system?stackSystemFixture():stackRouteFixture()),r=await f.run();assert(r.ok,JSON.stringify(r));f.events.length=0
+  const board=r.value,data=packageData(board,f.target.input.design.library),calls:string[]=[],state={fault:''}
   mockManufacture(f,data,(name,b)=>{
     calls.push(name)
     if(state.fault==='switch')f.state.project='other'
@@ -25,6 +25,66 @@ async function fixture(t:TestContext){
   const io={...f.io,sessionId:'fab'},run=()=>exportStackFabrication(f.target,board,dir,io)
   return {...f,board,data,calls,dir,io,run,stateFab:state,output:join(dir,'build','fab')}
 }
+
+test('八层制造归档区分首末内层铜形，标题正确但交换实铜仍须拒绝',async t=>{
+  const f=await fixture(t,true),g=f.data.gerber
+  const first='Gerber_InnerLayer1.G1',last='Gerber_InnerLayer6.G6'
+  const other=g[last].replace('InnerLayer6','InnerLayer1')
+  assert(other!==g[first],'反例需要不同的首末内层实铜')
+  for(const layer of [first,last]){
+    assert(!g[layer].includes('NaN'),layer+' 含无效坐标')
+    assert(/^G0[23]X-?\d+Y-?\d+I-?\d+J-?\d+D01\*$/m.test(g[layer]),layer+' 缺少圆弧描边')
+  }
+  const result=await f.run()
+  assert(result.ok,JSON.stringify(result.ok?null:result.issues))
+  const proof=result.value,verify=(p=proof)=>verifyStackFabrication(f.target,f.board,f.dir,p)
+  assert.deepEqual(proof.layers,[1,15,16,17,18,19,20,2])
+  assert.deepEqual(proof.report.planes.map(p=>p.layer),[15,17,18,20])
+  assert.deepEqual(proof.report.powerPlanes?.map(p=>[p.layer,p.net]),[[16,'VCC'],[19,'VCC']])
+  assert.deepEqual(f.calls,['gerber','bom','pickplace']);assert.deepEqual(f.writes(),[])
+  f.events.length=0
+  assert.deepEqual(await verify(),result)
+  async function replaced(kind:'gerber'|'bom'|'pickplace',bytes:Buffer,path:string){
+    const changed=structuredClone(proof),file=changed.files.find(x=>x.kind===kind)!
+    const original=readFileSync(file.path)
+    assert(!original.equals(bytes),kind)
+    try{
+      writeFileSync(file.path,bytes);file.bytes=bytes.length;file.sha256=createHash('sha256').update(bytes).digest('hex')
+      const checked=await verify(changed)
+      assert(!checked.ok,kind);assert.equal(checked.issues[0].path,path)
+    }finally{writeFileSync(file.path,original)}
+  }
+  await replaced('gerber',zip({...g,[first]:other,[last]:g[first].replace('InnerLayer1','InnerLayer6')}),'/stack/gerber')
+  const pads=f.board.input.placement.snapshot.parts.flatMap(p=>p.pads)
+  for(const plane of proof.report.powerPlanes!){
+    const anchor=[...pads,...f.board.observed.vias].find(p=>plane.supplyIds.includes(p.id))!
+    assert(anchor&&anchor.net===plane.net)
+    const n=proof.layers.indexOf(plane.layer),key='Gerber_InnerLayer'+n+'.G'+n
+    const cut=g[key].replace(xy(anchor.x,anchor.y)+'D03*','')
+    assert.notEqual(cut,g[key]);await replaced('gerber',zip({...g,[key]:cut}),'/stack/gerber')
+  }
+  const strings='xl/sharedStrings.xml',bom=f.data.bom,mpn=f.target.input.design.library.get('U7')!.mpn
+  await replaced('bom',zip({...bom,[strings]:bom[strings].replace('>'+mpn+'<','>changed<')}),'/pcb/fab/bom')
+  const pick=f.data.pick.replace(/"-?\d+\.\d+mm"/,'"999.000mm"')
+  await replaced('pickplace',Buffer.from('\ufeff'+pick,'utf16le'),'/pcb/fab/pickplace')
+  assert.deepEqual(await verify(),result);assert.deepEqual(f.events,[])
+})
+
+for(const fault of ['pad','stack','global','drc'])test('八层重开焊盘、层数、全局网络或 DRC 详情异常须在导出前停止 '+fault,async t=>{
+  const f=await fixture(t,true)
+  if(fault==='pad')f.pads[0].pad[1]=Number(f.pads[0].pad[1])+1
+  if(fault==='stack')f.current.phys.splice(2,2)
+  if(fault==='global'){
+    const get=f.eda.sch_Net.getCurrentProjectAllNets
+    f.eda.sch_Net.getCurrentProjectAllNets=()=>{
+      const tree=get();tree[0].nets[0].wires[0].globalNetName+='-changed';return tree
+    }
+  }
+  if(fault==='drc')Reflect.deleteProperty(Reflect.get(f.eda,'pcb_Drc'),'checkDetailed')
+  const result=await f.run()
+  assert(!result.ok);assert.equal(result.issues[0].path,fault==='global'?'/global':'/stack/route/read')
+  assert.deepEqual(f.calls,[]);assert.deepEqual(f.writes(),[]);assert(!existsSync(f.output))
+})
 
 test('四层制造不接受同会话、种子会话或失真的保存证据，阻断时不读 SDK、不落盘',async t=>{
   const f=await fixture(t)

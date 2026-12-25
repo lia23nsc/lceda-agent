@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {buildZip} from '../src/lib/eprj3/epro2.ts'
 import type {GroundedBoard} from '../src/agents/research/pcb-pour.ts'
 import type {StackRoutedBoard} from '../src/agents/research/pcb-stack-route-run.ts'
+import type {PcbPart} from '../src/agents/research/pcb-transfer.ts'
 
 export const zip=(entries:Record<string,string>)=>buildZip(Object.entries(entries).map(([name,value])=>({name,data:Buffer.from(value)})))
 export const mm=(n:number)=>(n*0.0254).toFixed(5)
@@ -9,10 +10,37 @@ export const xy=(x:number,y:number)=>`G01X${Math.round(x*2540)}Y${Math.round(y*2
 export const format=(body:string)=>`G04 Example*\n%FSLAX45Y45*%\n%MOMM*%\n${body}\nM02*\n`
 const roundRect='%AMRoundRect*1,1,$1,$2,$3*1,1,$1,$4,$5*1,1,$1,0-$2,0-$3*1,1,$1,0-$4,0-$5*20,1,$1,$2,$3,$4,$5,0*20,1,$1,$4,$5,0-$2,0-$3,0*20,1,$1,0-$2,0-$3,0-$4,0-$5,0*20,1,$1,0-$4,0-$5,$2,$3,0*4,1,4,$2,$3,$4,$5,0-$2,0-$3,0-$4,0-$5,$2,$3,0*%'
 
+// The G36 area uses straight chords. Its aperture stroke retains the circular arc.
+function plotRing(path:(number|string)[]){
+  let x=Number(path[0]),y=Number(path[1])
+  const region=[xy(x,y)+'D02*'],stroke=[...region]
+  for(let k=2;k<path.length;){
+    const op=path[k]
+    if(op==='L'||op==='ARC')k++
+    const angle=op==='ARC'?Number(path[k++])*Math.PI/180:0
+    const u=Number(path[k++]),v=Number(path[k++])
+    assert([x,y,u,v,angle].every(Number.isFinite))
+    const end=xy(u,v)+'D01*'
+    if(angle){
+      const dx=u-x,dy=v-y,h=0.5/Math.tan(angle/2)
+      const i=dx/2-dy*h,j=dy/2+dx*h,r=Math.hypot(i,j)
+      const steps=Math.ceil(Math.abs(angle)/(2*Math.acos(1-0.2/r)))
+      assert(steps>0&&steps<=32768)
+      for(let n=1;n<steps;n++){
+        const t=n*angle/steps,c=Math.cos(t),s=Math.sin(t)
+        region.push(xy(x+i-i*c+j*s,y+j-i*s-j*c)+'D01*')
+      }
+      stroke.push((angle>0?'G03':'G02')+xy(u,v).slice(3)+'I'+Math.round(i*2540)+'J'+Math.round(j*2540)+'D01*')
+    }else stroke.push(end)
+    region.push(end);x=u;y=v
+  }
+  return {region:region.join('\n'),stroke:stroke.join('\n')}
+}
+
 // A geometry-only fixture supplies the same export inputs without claiming an EDA session.
 type StackArtwork={observed:StackRoutedBoard['observed'],placed:{placement:StackRoutedBoard['input']['placement'],
   request:Pick<StackRoutedBoard['input'],'board'>}}
-export function packageData(board:GroundedBoard|StackArtwork){
+export function packageData(board:GroundedBoard|StackArtwork,library?:ReadonlyMap<string,{mpn:string,manufacturer:string,lcsc:string}>){
   const {placed}=board,stack='observed' in board
   const {lines,vias:drilled}=stack?board.observed:board
   const {poured,stitches}=stack?board.observed:{...board.ground.observation,stitches:board.ground.stitches}
@@ -34,13 +62,9 @@ export function packageData(board:GroundedBoard|StackArtwork){
     }
     if(kind==='copper'){
       for(const f of poured.find(p=>p.layer===layer)?.fills??[]){
-        const paths=f.path.map(p=>{
-          const coords=p.filter(v=>typeof v==='number'),points:string[]=[]
-          while(coords.length)points.push(xy(coords.shift()!,coords.shift()!)+(points.length?'D01*':'D02*'))
-          return points.join('\n')
-        })
-        if(f.fill)cmd.push('G36*',...paths,'G37*')
-        if(!f.fill||stack&&f.lineWidth)put('C,'+mm(f.lineWidth),paths.join('\n'))
+        const paths=f.path.map(plotRing)
+        if(f.fill)cmd.push('G36*',...paths.map(p=>p.region),'G37*')
+        if(!f.fill||stack&&f.lineWidth)put('C,'+mm(f.lineWidth),paths.map(p=>p.stroke).join('\n'))
       }
       for(const v of vias)put('C,'+mm(v.diameter),xy(v.x,v.y)+'D03*')
       for(const l of lines.filter(l=>l.layer===layer))put('C,'+mm(l.width),xy(l.x2,l.y2)+'D02*\n'+xy(l.x1,l.y1)+'D01*')
@@ -78,7 +102,10 @@ export function packageData(board:GroundedBoard|StackArtwork){
   }
   if(pads.some(p=>p.layer===2))gerber['Layer.GBP']=artwork(2,'paste')
   const values:string[]=[],rows=[['Quantity','Designator','Footprint','Manufacturer Part','Manufacturer','Supplier Part','Supplier'],
-    ...parts.map(({ref},i)=>[1,ref,'PKG',ref,'Example','C'+(i+1),'LCSC'])]
+    ...parts.map(({ref},i)=>{
+      const part=library?library.get(ref)!:{mpn:ref,manufacturer:'Example',lcsc:'C'+(i+1)}
+      return [1,ref,'PKG',part.mpn,part.manufacturer,part.lcsc,'LCSC']
+    })]
   const cells=rows.map((row,i)=>`<row r="${i+1}">`+row.map((v,j)=>{
     const key=String.fromCharCode(65+j)+(i+1),s=typeof v==='string'
     return `<c r="${key}"${s?' t="s"':''}><v>${s?values.push(v)-1:v}</v></c>`
@@ -93,20 +120,22 @@ export function packageData(board:GroundedBoard|StackArtwork){
   const pick=['Designator\tDevice\tFootprint\tMid X\tMid Y\tRef X\tRef Y\tPad X\tPad Y\tPins\tLayer\tRotation\tSMD\tSupplier',
     ...parts.map(({ref,x,y,pads,rotation,layer})=>{
       const first=pads.find(a=>a.number==='1')!
-      return [ref,ref,'PKG',...[x,y,x,y,first.x,first.y].map(n=>(n*0.0254).toFixed(3)+'mm'),
+      return [ref,library?library.get(ref)!.mpn:ref,'PKG',...[x,y,x,y,first.x,first.y].map(n=>(n*0.0254).toFixed(3)+'mm'),
         pads.length,layer===1?'T':'B',rotation,first.hole?'No':'Yes','LCSC'].map(v=>`"${v}"`).join('\t')
     })].join('\r\n')
   return {gerber,bom,pick}
 }
 
-export function mockManufacture(f:{pads:object[],eda:object},data:ReturnType<typeof packageData>,
+export function mockManufacture(f:{pads:object[],eda:object,request:{snapshot:{parts:PcbPart[]}}},data:ReturnType<typeof packageData>,
   file:(name:string,b:Buffer)=>Blob,changedMask=()=>false){
   for(const p of f.pads)Object.assign(p,{solderMaskAndPasteMaskExpansion:{topSolderMask:2,bottomSolderMask:2,topPasteMask:0,bottomPasteMask:0}})
   const lib_Footprint={getDocumentSource:(uuid:string)=>{
-    const header=uuid==='fJ1',size=header?60:12
+    // Use the pre-placement footprint, independently of pads on the reopened board.
+    const part=f.request.snapshot.parts.find(p=>p.footprintUuid===uuid)!
+    assert(part.rotation===0&&part.layer===1)
     const meta='{"type":"META","id":"META"}||{"title":"PKG"}|\n'
-    return meta+['1','2'].map(num=>JSON.stringify({type:'PAD',id:'p'+num})+'||'+JSON.stringify({num,layerId:header?12:1,
-      centerX:(num==='1'?-1:1)*(header?50:20),centerY:0,padAngle:0,defaultPad:{padType:'RECT',width:size,height:size},
+    return meta+part.pads.map(p=>JSON.stringify({type:'PAD',id:'p'+p.number})+'||'+JSON.stringify({num:p.number,layerId:p.layer,
+      centerX:p.x-part.x,centerY:p.y-part.y,padAngle:0,defaultPad:{padType:p.shape,width:p.w,height:p.h},
       topSolderExpansion:changedMask()?1.95:2,bottomSolderExpansion:2,topPasteExpansion:0,bottomPasteExpansion:0})+'|').join('\n')
   }}
   Object.assign(f.eda,{lib_Footprint,pcb_ManufactureData:{

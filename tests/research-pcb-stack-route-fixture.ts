@@ -51,8 +51,13 @@ async function routeFixture(base:Awaited<ReturnType<typeof stackPcbFixture>>,sys
     pourName:string,pourPriority:number,lineWidth:number}[]=[]
   const fill=(p:typeof pours[number])=>({primitiveId:p.primitiveId,pourPrimitiveId:p.primitiveId,layer:p.layer,
     pourFills:[{id:'f'+p.layer,fill:true,lineWidth:0,path:{getSourceStrictComplex:()=>{
-      if(system&&state.fault!=='stale-fill-size')return systemFill(board,p.net,base.pads,f.vias,
-        regions.filter(q=>q.layer===p.layer).map(q=>q.complexPolygon.getSource()),state.fault==='missing-cut-'+p.layer)
+      if(system&&state.fault!=='stale-fill-size'){
+        const rings=systemFill(board,p.net,base.pads,f.vias,
+          regions.filter(q=>q.layer===p.layer).map(q=>q.complexPolygon.getSource()),state.fault==='missing-cut-'+p.layer)
+        // A small void away from routing distinguishes G6 from the other ground planes.
+        if(p.layer===20)rings.push(box(6,-6,10,-10))
+        return rings
+      }
       const cuts=p.net==='VCC'?[box(8,-28,17,-37),box(7.4,-21.4,12.6,-26.6)]:
         [box(18,-28,27,-37),box(10.4,-21.4,15.6,-26.6)]
       if(state.fault==='missing-cut')cuts.pop()
