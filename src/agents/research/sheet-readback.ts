@@ -169,9 +169,29 @@ export async function readVerifiedSheets(input:SheetInput,plan:SheetPlan,binding
       stage='/sheets/'+id+'/activate'
       assert(await read(activateSheet(binding,pageUuid))===true)
       stage='/sheets/'+id+'/snapshot'
-      const snapshot=await read(sheetProbe(projectId,pageUuid,true)) as SheetReadback['snapshot']
+      // Keep snapshot, local ERC, and identity comparison in one SDK call to avoid a stale read gap.
+      const observation=await read(`${sheetScope(binding)}${guard}
+        let phase='/snapshot';try{
+        const identity=items=>items.map(c=>JSON.stringify([
+          c.getState_PrimitiveId?.()??c.primitiveId??'',c.getState_UniqueId?.()??c.uniqueId??'',
+          c.getState_Designator?.()??c.designator??''])).sort();
+        const before=identity(await eda.sch_PrimitiveComponent.getAll('part'));
+        await authorized();await guard();
+        const snapshot=await (async()=>{${sheetProbe(projectId,pageUuid,true)}})();
+        await authorized();await guard();
+        phase='/erc';
+        const data=await (async()=>{${local}})();
+        await authorized();await guard();
+        phase='/identity';
+        const after=identity(await eda.sch_PrimitiveComponent.getAll('part'));
+        await authorized();await guard();
+        if(JSON.stringify(before)!==JSON.stringify(after))throw Error('source changed');
+        return {snapshot,data};
+        }catch{return {failed:phase};}
+      `) as {snapshot:SheetReadback['snapshot'],data:{parts:LocalPart[],wires:Wire[],clean:boolean}}|{failed:string}
+      if('failed' in observation){stage='/sheets/'+id+observation.failed;throw Error('sheet readback failed')}
+      const {snapshot,data}=observation
       stage='/sheets/'+id+'/erc'
-      const data=await read(sheetScope(binding)+guard+local) as {parts:LocalPart[],wires:Wire[],clean:boolean}
       assert(data.clean===true)
       stage='/sheets/'+id+'/parts'
       assert(Array.isArray(data.wires)&&new Set(data.wires.map(w=>w.id)).size===data.wires.length)

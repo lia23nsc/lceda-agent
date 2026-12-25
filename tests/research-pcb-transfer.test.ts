@@ -6,11 +6,11 @@ import {planSheets} from '../src/agents/research/sheets.ts'
 import type {SheetBinding} from '../src/agents/research/sheet-readback.ts'
 import {inspectPcb,pcbObservation,pcbScope,pcbSource,readPcb,transferPcb,type PcbObservation} from '../src/agents/research/pcb-transfer.ts'
 
-function fixture(fault=''){
+function fixture(fault='',refs=['J7','J12']){
   const identity={mpn:'DEMO',manufacturer:'Demo',package:'P'},pins=[{number:'1',name:'A'},{number:'2',name:'B'}]
   const candidate:Candidate={id:'K1',identity,source:'system',query:'DEMO',purpose:'接口',pins:pins.map(p=>({
     number:p.number,label:p.name,role:'passive',policy:p.number==='1'?'connect':'must-open',evidenceIds:['e']}))}
-  const parts=['J7','J12'].map(ref=>({ref,spec:candidate.id,pins:{1:'BUS',2:'NC'}}))
+  const parts=refs.map(ref=>({ref,spec:candidate.id,pins:{1:'BUS',2:'NC'}}))
   const compiled=compileProposal({parts},{candidates:[candidate],check:()=>({ok:true,value:true,warnings:[]})})
   assert(compiled.ok)
   const library=new Map(parts.map(({ref})=>[ref,{...identity,lcsc:'C1',libraryUuid:'lib',deviceUuid:'d',symbolUuid:'s',
@@ -22,7 +22,7 @@ function fixture(fault=''){
   const plan=planned.value,pages=plan.pages.map(({id,area})=>({id,pageUuid:'uuid-'+id,intent:{area,partCount:1,
     expectedLabels:['BUS'],expectedRoutes:[routeKey('BUS',[{x:80,y:180},{x:100,y:180}])]}}))
   const binding:SheetBinding={projectId:'project',schematicUuid:'sch',pages}
-  const target={input,plan,binding,pcbUuid:'pcb',uniqueIds:{J7:'uidJ7',J12:'uidJ12'}}
+  const target={input,plan,binding,pcbUuid:'pcb',uniqueIds:Object.fromEntries(refs.map(ref=>[ref,'uid'+ref]))}
   const state={project:'project',active:pages[0].pageUuid,imported:false,dirty:false,changed:fault==='wrongPin',native:0,count:2,reassigned:false}
   const schUid=(ref:string)=>state.reassigned&&ref==='J7'?'reassigned':'uid'+ref
   const events:string[]=[],records=new Map<string,unknown>()
@@ -65,7 +65,7 @@ function fixture(fault=''){
     sch_Net:{getCurrentProjectAllNets:()=>[{schematicUuid:'sch',nets:[{net:'BUS',wires:pages.map(p=>({
       id:'wire',pageUuid:p.pageUuid,globalNetName:'BUS'}))}]}]},
     sch_ManufactureData:{getNetlistFile:(_:string,type:string)=>({text:()=>type==='Protel2'?
-      `PROTEL NETLIST 2.0\n(\nBUS\nJ7-1\n${fault==='missingPage'?'':'J12-1\n'})`:
+      ['PROTEL NETLIST 2.0','(','BUS',...refs.filter(ref=>fault!=='missingPage'||ref!=='J12').map(ref=>ref+'-1'),')'].join('\n'):
       JSON.stringify({export:++state.native,projectId:'project',components:Object.fromEntries(parts.map(({ref})=>[schUid(ref),{
         props:{'Unique ID':schUid(ref),Designator:ref},pinInfoMap:{1:{number:'1',name:'A',net:'BUS'},2:{number:'2',name:'B',net:state.changed?'BUS':''}}}]))})})},
     pcb_Layer:{getTheNumberOfCopperLayers:()=>state.count,getAllLayers:()=>[1,2].map(id=>({id,type:'SIGNAL',layerStatus:1})),
@@ -103,7 +103,11 @@ function fixture(fault=''){
       if(fault==='uid')components[0].uniqueId='other'
       return fault!=='failed'}}
   }
-  const read=async(code:string)=>structuredClone(await new Function('eda','return (async()=>{'+code+'})()')(eda))
+  let calls=0
+  const read=async(code:string)=>{
+    calls++
+    return structuredClone(await new Function('eda','return (async()=>{'+code+'})()')(eda))
+  }
   const record=(name:string,data:unknown)=>{
     events.push(name);records.set(name,structuredClone(data))
     if(name==='intent-pcb-import'&&fault==='staleSource')state.changed=true
@@ -115,9 +119,24 @@ function fixture(fault=''){
       if(fault==='before')state.project='other'
     }
   }
-  return {target,read,pads,records,events,state,run:()=>transferPcb(target,{read,record}),
+  return {target,read,pads,records,events,state,calls:()=>calls,run:()=>transferPcb(target,{read,record}),
     check:()=>readPcb(target,read),writes:()=>events.filter(e=>/^(import|modify):/.test(e))}
 }
+
+test('四页导入按阶段检查调用次数与实际写入，保留三次来源核验',async()=>{
+  for(const [fault,path,passes,extra] of [['','',3,2],['staleSource','/pcb/import',2,0],
+    ['importUidChanged','/pcb/source-after-import',3,1]] as const){
+    const f=fixture(fault,['J7','J12','J13','J14']),result=await f.run()
+    const count=f.target.plan.pages.length
+    assert.equal(count,4)
+    assert.equal(result.ok?'':result.issues[0].path,path)
+    assert.equal(f.calls(),passes*(count*2+1)+extra)
+    assert.equal(f.events.filter(e=>e.startsWith('open:uuid-')).length,count*passes)
+    assert.equal(f.state.native,passes)
+    assert.deepEqual(f.writes(),fault==='staleSource'?[]:['import:sch'])
+    assert.equal(f.records.has('pcb-verified'),result.ok)
+  }
+})
 
 test('跨页漏脚、ERC、PCB 归属、层序或空板证据异常时不导入也不清理',async()=>{
   for(const fault of ['missingPage','erc','wrongPin','foreignUid','foreign','tab','unready','layers','occupied','oldPad','trace','via','oldObject','staleSource']){

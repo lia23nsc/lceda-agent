@@ -3,6 +3,29 @@ import test from 'node:test'
 import {pcbFixture as fixture} from './research-pcb-fixture.ts'
 import {moveComponents,placedAttributes,placePcb,type Observed} from '../src/agents/research/pcb-place-run.ts'
 
+test('四页布局在保存前后、重开后均重新读图，重开只读且拒绝末页换件',async()=>{
+  const f=await fixture(undefined,true),n=f.target.plan.pages.length
+  assert.equal(n,4)
+  const reads=n*2+1
+  const saved=await f.run()
+  assert(saved.ok,JSON.stringify(saved))
+  assert.deepEqual(f.writes(),['frame','move:C1','move:J1','move:J2','move:U1','save'])
+  // Each source check is paired with one PCB operation: probe, outline, move, save, read back.
+  const placeCalls=5*(reads+1)
+  assert.equal(f.stats.calls,placeCalls)
+  assert.equal(f.stats.erc,5*n)
+  assert.equal(f.stats.exports,10)
+  f.events.length=0
+  f.state.active='a'
+  assert.deepEqual(await f.check(saved.value),saved)
+  assert.equal(f.stats.calls-placeCalls,reads+1)
+  assert.equal(f.stats.erc,6*n)
+  assert.equal(f.stats.exports,12)
+  f.schematic.at(-1)!.uniqueId='replacement'
+  assert(!(await f.check(saved.value)).ok)
+  assert.deepEqual(f.writes(),[])
+})
+
 test('仅翻面也要发出移动，逐件识别写前换面和静默失败，不改第二件',async()=>{
   for(const fault of ['stale','silent','wrong','ok']){
     const f=await fixture(),{components,eda}=f
