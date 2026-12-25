@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test,{type TestContext} from 'node:test'
 import {buildPcb} from '../src/agents/research/pcb-project.ts'
+import {boardReadCost} from '../src/agents/research/command.ts'
 import {finishStackPcb,recoverStackPours} from '../src/agents/research/pcb-stack-project.ts'
 import {routeStackPcb} from '../src/agents/research/pcb-stack-route-run.ts'
 import {prepareStackSignals} from '../src/agents/research/pcb-stack-signal-evidence.ts'
@@ -47,11 +48,12 @@ async function fixture(t:TestContext,count:4|6|8=4){
     if(round===4&&control.fault==='report')writeFileSync(file('stack-route-reopened'),'{}')
     active='';return {status:'closed',sessionId:id}
   },invoke:async(id:string,code:string)=>{assert.equal(id,active);return f.read(code)}}
-  const layout=await buildPcb(target,{board,ports,sides:'top'},dir,io)
+  const meter=boardReadCost(dir,target,'simulation')
+  const layout=await meter.capture(()=>buildPcb(target,{board,ports,sides:'top'},dir,io))
   assert(layout.ok&&'placement' in layout.value,JSON.stringify(layout.ok?'unexpected':layout.issues))
   const placed=layout.value
   history.length=events.length=0
-  return {...f,dir,file,get,control,history,calls,placed,run:()=>finishStackPcb(target,placed,f.options,dir,io),
+  return {...f,dir,file,get,control,history,calls,placed,meter,run:()=>finishStackPcb(target,placed,f.options,dir,io),
     recover:(inspection?:{classification:'RETAINED'|'POUR_ONLY',sessionId:string})=>
       recoverStackPours(target,placed,f.options,dir,io,inspection)}
 }
@@ -248,7 +250,7 @@ test('六层和八层整板拒绝绑定到另一叠层的有效夹具证据，�
 })
 
 test('四层布局只执行一次布线保存、串行重开制造、关窗后独立核验',async t=>{
-  const f=await fixture(t),[r,duplicate]=await Promise.all([f.run(),f.run()])
+  const f=await fixture(t),[r,duplicate]=await Promise.all([f.meter.capture(f.run),f.run()])
   assert(r.ok,JSON.stringify(r.ok?'':r.issues));assert(!duplicate.ok)
   assert.deepEqual(f.history,['open:s3','close:s3','open:s4','close:s4']);assert.deepEqual(f.calls,['gerber','bom','pickplace'])
   assert.equal(f.writes().filter(w=>w==='save').length,1)
@@ -258,5 +260,10 @@ test('四层布局只执行一次布线保存、串行重开制造、关窗后�
   const reopened=f.get('stack-route-reopened')
   assert.deepEqual(reopened.reading,r.value.fabrication.reopened);assert.deepEqual(reopened.raw,f.get('stack-route-verified').raw)
   assert.deepEqual(f.get('stack-finish-pass').fabrication,r.value.fabrication)
+  const stats=f.meter.report()
+  assert(stats)
+  assert.deepEqual(stats.rows.map(row=>row.stage),['import','place','save','reopen','route','pour','export'])
+  assert(stats.rows.every(row=>row.sourceReads>0&&row.invalidations===0))
+  assert(!Object.hasOwn(f.get('stack-finish-pass'),'readStats'))
   assert(!(await f.run()).ok);assert(!existsSync(f.file('stack-finish-stopped')));assert.equal(f.history.length,4)
 })

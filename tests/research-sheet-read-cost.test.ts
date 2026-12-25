@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {compileProposal,type Candidate} from '../src/agents/research/compile.ts'
-import {readVerifiedSheets} from '../src/agents/research/sheet-readback.ts'
+import {readVerifiedSheets,withSheetReads} from '../src/agents/research/sheet-readback.ts'
 import {planSheets} from '../src/agents/research/sheets.ts'
 import {routeKey} from '../src/lceda/schematic-sheet.ts'
 
@@ -60,7 +60,7 @@ function fixture(fault=''){
     }}
   }
   const read=async(code:string)=>{codes.push(code);return new Function('eda','return (async()=>{'+code+'})()')(eda)}
-  return {pages,codes,events,run:()=>readVerifiedSheets(input,planned.value,binding,read)}
+  return {pages,codes,events,run:(observe?:(row:unknown)=>void)=>readVerifiedSheets(input,planned.value,binding,read,observe)}
 }
 
 test('four-page baseline counts reads, activations, ERC, and exports separately',async()=>{
@@ -82,4 +82,47 @@ test('a device primitive ID or source UID change during page read blocks the des
     assert.equal(f.events.filter(e=>e.startsWith('erc:')).length,1,fault)
     assert.equal(f.events.some(e=>e.startsWith('export:')),false,fault)
   }
+})
+
+test('四页读取计数与实际调用一致，身份失效后不计未执行的导出',async()=>{
+  for(const fault of ['', 'primitiveId']){
+    const f=fixture(fault),readStats:unknown[]=[]
+    const result=await f.run(row=>readStats.push(row))
+    assert.equal(result.ok,!fault)
+    assert.equal(readStats.length,1,'每次读取单列宿主统计')
+    assert.deepEqual(result,await fixture(fault).run())
+    assert.partialDeepStrictEqual(readStats[0],{sourceReads:1,pageActivations:f.events.filter(e=>e.startsWith('activate:')).length,
+      sdkInvokes:f.codes.length,netlistExports:f.events.filter(e=>e.startsWith('export:')).length,invalidations:fault?1:0})
+  }
+})
+
+test('并发任务分别记录读图，第一页失效不会污染另一任务的导入计数',async()=>{
+  const run=async(fault:string)=>{
+    const f=fixture(fault),rows:unknown[]=[]
+    const read=()=>f.run()
+    const gate=await withSheetReads(row=>rows.push(row),read)
+    assert.equal(gate.ok,!fault)
+    assert.equal(rows.length,1,'任务入口应捕获内部读图，不向签名回执添加统计')
+    assert.partialDeepStrictEqual(rows[0],{sourceReads:1,sdkInvokes:f.codes.length,pageActivations:fault?1:4,
+      invalidations:fault?1:0,netlistExports:fault?0:2})
+  }
+  await Promise.all([run(''),run('uniqueId')])
+})
+
+test('读图对照只接受同条件同阶段的完整样本，调用减少和耗时增长分列',async()=>{
+  const {compareReadCost}=await import('../src/agents/research/command.ts')
+  const row={version:1,stage:'import',sourceReads:3,pageActivations:12,netlistExports:6,sdkInvokes:39,
+    invalidations:0,elapsedMs:100}
+  const before={mode:'simulation',pages:4,scenario:'four-page-import',outcome:'ok',row}
+  const after={...before,row:{...row,sdkInvokes:27,elapsedMs:125}}
+  const compare=compareReadCost
+  const delta=compare(before,after)
+  assert.deepEqual(delta?.sdkInvokes,{change:-12,reductionPct:12/39*100})
+  assert.deepEqual(delta?.elapsedMs,{change:25,reductionPct:-25})
+  for(const change of [{mode:'live'},{pages:3},{scenario:'other'},{outcome:'uid-replaced'},
+    ...[{stage:'place'},{sdkInvokes:undefined},{elapsedMs:NaN},{netlistExports:-1},{pageActivations:2.5},
+      {invalidations:1},{sourceReads:2},{version:2}].map(fields=>({row:{...after.row,...fields}}))]){
+    assert.equal(compare(before,{...after,...change}),undefined)
+  }
+  assert.deepEqual(compare({...before,row:{...row,elapsedMs:0}},after)?.elapsedMs,{change:125})
 })

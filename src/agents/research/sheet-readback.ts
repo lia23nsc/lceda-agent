@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {AsyncLocalStorage} from 'node:async_hooks'
 import {parseProtelNetlist,type PinNet} from '../../lceda/schematic-netlist.ts'
 import {routeKey,sheetProbe,type SheetIntent} from '../../lceda/schematic-sheet.ts'
 import {pageGuard,wirePoints} from '../../lceda/workflow.ts'
@@ -146,9 +147,25 @@ function geometry(input:SheetInput,devices:LocalPart[],wires:Wire[]){
   return {parts,unused,nets:[...groups].map(([name,pins])=>({name,pins}))}
 }
 
+export type ReadSample={sourceReads:number,pageActivations:number,sdkInvokes:number,netlistExports:number,
+  invalidations:number,elapsedMs:number}
+
+type ReadObserver=(sample:ReadSample)=>void
+const sheetObserver=new AsyncLocalStorage<ReadObserver>()
+export function withSheetReads<T>(observe:ReadObserver,run:()=>T):T{
+  return sheetObserver.run(observe,run)
+}
+
 /** The caller owns the session. This only activates authorized pages and reads, with no save or project operations. */
 export async function readVerifiedSheets(input:SheetInput,plan:SheetPlan,binding:SheetBinding,
-  read:(code:string)=>Promise<unknown>):Promise<Gate<Receipt>>{
+  invoke:(code:string)=>Promise<unknown>,observe=sheetObserver.getStore()):Promise<Gate<Receipt>>{
+  const start=performance.now()
+  let sdkInvokes=0,pageActivations=0,netlistExports=0,invalidations=1
+  const read=(code:string)=>{sdkInvokes++;return invoke(code)}
+  const activate=async(pageUuid:string)=>{
+    assert(await read(activateSheet(binding,pageUuid))===true)
+    pageActivations++
+  }
   let stage='/binding'
   try{
     ;({input,plan,binding}=structuredClone({input,plan,binding}))
@@ -167,7 +184,7 @@ export async function readVerifiedSheets(input:SheetInput,plan:SheetPlan,binding
       const {id,pageUuid,intent}=bound
       const target={projectId,schematicUuid,pageUuid},guard=pageGuard(target)+'await guard();'
       stage='/sheets/'+id+'/activate'
-      assert(await read(activateSheet(binding,pageUuid))===true)
+      await activate(pageUuid)
       stage='/sheets/'+id+'/snapshot'
       // Keep snapshot, local ERC, and identity comparison in one SDK call to avoid a stale read gap.
       const observation=await read(`${sheetScope(binding)}${guard}
@@ -199,6 +216,7 @@ export async function readVerifiedSheets(input:SheetInput,plan:SheetPlan,binding
       stage='/sheets/'+id+'/uid'
       if(!firstExport&&data.parts.some(p=>!p.uniqueId)){
         firstExport=await exportSheetIds(binding,pageUuid,read)
+        netlistExports++
         const fresh=await read(sheetScope(binding)+guard+pageParts+'return parts;') as LocalPart[]
         const withoutIds=(parts:LocalPart[])=>parts.map(({uniqueId,...p})=>p)
         assert.deepEqual(withoutIds(fresh),withoutIds(data.parts))
@@ -232,16 +250,18 @@ export async function readVerifiedSheets(input:SheetInput,plan:SheetPlan,binding
         await authorized();await guard();return {nets,raw,ids};}
       await authorized();await guard();return {nets,raw};`) as {nets:{net:string,wires:GlobalWire[]}[]|null,raw:string,ids:string[]}
     assert(/^\s*PROTEL NETLIST 2\.0\b/i.test(result.raw))
+    netlistExports+=result.nets===null?1:2
     const global=parseProtelNetlist(result.raw),wires:GlobalWire[]=[]
     if(result.nets===null){
       // Some SDK versions report [] even on a populated page. Require two full exports per page.
       for(const {id,pageUuid} of pages){
         stage='/sheets/'+id+'/exports'
-        assert(await read(activateSheet(binding,pageUuid))===true)
+        await activate(pageUuid)
         const exported=await read(`${sheetScope(binding)}${pageGuard({projectId,pageUuid})}await guard();
           const raw=await (await eda.sch_ManufactureData.getNetlistFile('verify','Protel2')).text();
           ${exportIds(projectId)}
           await authorized();await guard();return {raw,ids};`) as {raw:string,ids:string[]}
+        netlistExports+=2
         assert.deepEqual(exported.ids.sort(),identities.sort())
         assert(/^\s*PROTEL NETLIST 2\.0\b/i.test(exported.raw))
         const canonical=(nets:PinNet[])=>nets.map(n=>JSON.stringify([n.name,[...n.pins].sort()])).sort()
@@ -262,6 +282,11 @@ export async function readVerifiedSheets(input:SheetInput,plan:SheetPlan,binding
     for(const row of actual)row.endpoints=row.nets.flatMap(({name,pins})=>cross.has(name)?pins.map(pin=>({name,pin})):[])
     const checked=verifySheets(input,plan,actual,global)
     if(!checked.ok)return checked
+    invalidations=0
     return {ok:true,value:{pages:actual,global,uniqueIds,wires,evidence:result.nets?'tree':'exports',erc:{errors:0,warnings:0}},warnings:[]}
   }catch{return reject('SHEET_UNVERIFIED',stage,'operator','无法确认原工程图页、导线归属、全局网表或官方检查结果')}
+  finally{
+    try{observe?.({sourceReads:1,pageActivations,sdkInvokes,netlistExports,invalidations,elapsedMs:performance.now()-start})}
+    catch{/* Optional diagnostics cannot change the gate. */}
+  }
 }

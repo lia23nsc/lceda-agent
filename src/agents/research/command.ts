@@ -12,7 +12,7 @@ import {compileLogic,headerRequest} from './netlist.ts'
 import {researchParts,sourceSummary,type ResearchPlan} from './plan.ts'
 import {readEvidence} from './readings.ts'
 import {logicRequest,selectPart,staticRequest,type Selection} from './selection.ts'
-import {reject,type Gate} from './fact.ts'
+import {exact,reject,type Gate} from './fact.ts'
 import type {SupportMatch,SupportSpec} from './support-library.ts'
 import {planSystem} from './system-plan.ts'
 import {prepareStackSignals,verifyStackSignalEvidence} from './pcb-stack-signal-evidence.ts'
@@ -20,6 +20,87 @@ import {boardRequest,buildPcb,stackBoardRequest} from './pcb-project.ts'
 import {finishStackPcb} from './pcb-stack-project.ts'
 import type {StackSeed} from './pcb-stack-seed.ts'
 import {join} from 'node:path'
+import {existsSync,readFileSync} from 'node:fs'
+import type {PcbTarget} from './pcb-transfer.ts'
+import {withSheetReads,type ReadSample} from './sheet-readback.ts'
+
+const readStages=['import','place','save','reopen','route','pour','export'] as const
+type ReadStage=typeof readStages[number]
+type ReadStatsV1=ReadSample&{version:1,stage:ReadStage}
+
+type ReadCase={mode:'live'|'simulation',pages:number,scenario:string,outcome:string,row:ReadStatsV1}
+function validReadCase(value:unknown):value is ReadCase{
+  if(!exact(value,'mode,pages,scenario,outcome,row')||!['simulation','live'].includes(value.mode as string)||
+    !Number.isSafeInteger(value.pages)||Number(value.pages)<1||
+    ![value.scenario,value.outcome].every(s=>typeof s==='string'&&s.length&&s.trim()===s))return false
+  const r=value.row
+  return exact(r,'version,stage,sourceReads,pageActivations,netlistExports,sdkInvokes,invalidations,elapsedMs')&&
+    r.version===1&&readStages.some(stage=>stage===r.stage)&&
+    [r.sourceReads,r.pageActivations,r.netlistExports,r.sdkInvokes,r.invalidations].every(n=>Number.isSafeInteger(n)&&Number(n)>=0)&&
+    Number(r.sourceReads)>0&&Number(r.invalidations)<=Number(r.sourceReads)&&
+    (value.outcome!=='ok'||r.invalidations===0)&&Number.isFinite(r.elapsedMs)&&Number(r.elapsedMs)>=0
+}
+
+/** The caller identifies the controlled comparison and the exact failure point, if any. */
+export function compareReadCost(before:unknown,after:unknown){
+  if(!validReadCase(before)||!validReadCase(after)||before.mode!==after.mode||before.pages!==after.pages||
+    before.scenario!==after.scenario||before.outcome!==after.outcome)return
+  const a=before.row,b=after.row
+  if(a.stage!==b.stage||a.sourceReads!==b.sourceReads||a.invalidations!==b.invalidations)return
+  function delta(key:keyof ReadSample){
+    const change=b[key]-a[key]
+    return a[key]>0?{change,reductionPct:-change/a[key]*100}:{change}
+  }
+  return {sdkInvokes:delta('sdkInvokes'),elapsedMs:delta('elapsedMs'),
+    pageActivations:delta('pageActivations'),netlistExports:delta('netlistExports')}
+}
+
+// Only observe receipts already written by this run. Missing diagnostics never authorize a write.
+export function boardReadCost(dir:string,target:PcbTarget,mode:'simulation'|'live'){
+  const {binding:{projectId,pages},pcbUuid}=target
+  const rows=new Map<ReadStage,ReadStatsV1>(),sessions=new Map<string,string>()
+  const has=(name:string)=>existsSync(join(dir,name+'.json'))
+  const get=(name:string)=>JSON.parse(readFileSync(join(dir,name+'.json'),'utf8'))
+  const labels=['stack-export','stack-route','reopened','saved']
+  let incomplete=false
+  function stage(label:string):ReadStage{
+    if(label==='stack-export')return 'export'
+    if(label==='stack-route'){
+      if(has('intent-stack-save'))return 'save'
+      if(has('intent-stack-pour'))return 'pour'
+      return has('stack-placement-reopened')?'route':'reopen'
+    }
+    if(label==='reopened')return 'reopen'
+    if(has('intent-pcb-save'))return 'save'
+    return has('pcb-verified')?'place':'import'
+  }
+  function collect(sample:ReadSample){
+    try{
+      const label=labels.find(l=>has('open-'+l)&&!has('closed-'+l))
+      if(!label)throw Error()
+      const opened=get('open-'+label),id=opened.sessionId
+      if(opened.projectId!==projectId||opened.pcbUuid!==pcbUuid||typeof id!=='string'||!id.trim()||
+        (sessions.has(label)&&sessions.get(label)!==id))throw Error()
+      sessions.set(label,id)
+      const key=stage(label),row=rows.get(key)
+      if(!row)rows.set(key,{version:1,stage:key,...sample})
+      else for(const field of Object.keys(sample) as (keyof ReadSample)[])row[field]+=sample[field]
+    }catch{incomplete=true}
+  }
+  function report(){
+    try{
+      if(incomplete||!rows.size||new Set(sessions.values()).size!==sessions.size)return
+      for(const label of labels){
+        if(!has('open-'+label)&&!sessions.has(label))continue
+        const id=sessions.get(label),opened=get('open-'+label),closed=get('closed-'+label)
+        if(!id||opened.sessionId!==id||closed.sessionId!==id||opened.projectId!==projectId||
+          opened.pcbUuid!==pcbUuid||closed.projectId!==projectId)return
+      }
+      return {mode,pages:pages.length,rows:structuredClone([...rows.values()])}
+    }catch{return}
+  }
+  return {capture:<T>(run:()=>T)=>withSheetReads(collect,run),report}
+}
 
 type Verified={choice:Selection,design?:Extract<ReturnType<typeof compileLogic>,{ok:true}>['value']}
 async function verifyParts(plan:ResearchPlan,read:Parameters<typeof selectPart>[1],netlist:boolean):Promise<Gate<Verified>>{
@@ -140,22 +221,26 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
     }
     const target={input:sheets,plan:pages,binding,pcbUuid:binding.pcbUuid!,uniqueIds:receipt.uniqueIds,...(stack?{stack}:{})}
     const {rules,ground,...layout}=mechanical.value,pcbDir=join(output,'pcb')
-    const pcb=await buildPcb(target,stack?layout:mechanical.value,pcbDir,undefined,power.budget)
-    if(!pcb.ok)return report('BLOCKED',{...verified,issues:pcb.issues})
+    const meter=stack?boardReadCost(pcbDir,target,'live'):undefined
+    const build=()=>buildPcb(target,stack?layout:mechanical.value,pcbDir,undefined,power.budget)
+    const pcb=await (meter?meter.capture(build):build())
+    if(!pcb.ok)return report('BLOCKED',{...verified,issues:pcb.issues,readStats:meter?.report()})
     const {snapshot,ports,thermal,capacitors}='placement' in pcb.value?pcb.value.placement:pcb.value.placed.placement
     const bottomRefs=snapshot.parts.filter(p=>p.layer===2).map(p=>p.ref)
     const summary={parts:snapshot.parts.length,pads:snapshot.parts.flatMap(p=>p.pads).length,
       top:snapshot.parts.length-bottomRefs.length,bottom:bottomRefs.length,bottomRefs,
       ports,thermal,capacitors:capacitors.length,layers:snapshot.layers.layerCount,windowsClosed:true}
-    if(stack){
-      if(!ground||!signalEvidence||!('placement' in pcb.value))return report('BLOCKED',{...verified,
+    if(stack&&meter){
+      if(!ground||!signalEvidence||!('placement' in pcb.value))return report('BLOCKED',{...verified,readStats:meter.report(),
         ...reject('STACK_PLACEMENT','/pcb/placement','operator','缺少独立布局回执或回流条件')})
       const {supplyNets}=signalEvidence.report
-      const result=await finishStackPcb(target,pcb.value,{...ground,supplyNets,signalEvidence},pcbDir)
-      if(!result.ok)return report('BLOCKED',{...verified,issues:result.issues})
+      const placed=pcb.value
+      const result=await meter.capture(()=>finishStackPcb(target,placed,{...ground,supplyNets,signalEvidence},pcbDir))
+      const readStats=meter.report()
+      if(!result.ok)return report('BLOCKED',{...verified,issues:result.issues,readStats})
       const {routed:{drc,ratlines},fabrication}=result.value
       const {lines,vias,stitches,drills,layers,report:{planes,powerPlanes,returns,detours}}=fabrication
-      return report('PCB_FABRICATION_FILES_VERIFIED',{...verified,signalGroups:signalEvidence.report,pcb:{...summary,lines,vias,stitches,drills,drc,ratlines,
+      return report('PCB_FABRICATION_FILES_VERIFIED',{...verified,readStats,signalGroups:signalEvidence.report,pcb:{...summary,lines,vias,stitches,drills,drc,ratlines,
         ...(powerPlanes?{powerPlanes:powerPlanes.map(({layer,net,solids,supplyIds})=>({layer,net,solids,anchors:supplyIds.length}))}:{}),
         copperOrder:layers,planes:planes.map(({layer,solids,strokes,signals,excluded})=>({layer,solids,strokes,signals,excluded})),
         transitions:returns.length,farthestReturnMil:Math.max(0,...returns.map(r=>r.distanceMil)),detours:detours.length,

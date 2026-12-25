@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import {existsSync,mkdtempSync,readFileSync,realpathSync,rmSync} from 'node:fs'
+import {existsSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
 import {pcbFixture} from './research-pcb-fixture.ts'
 import {routeBoard} from './research-pcb-route-fixture.ts'
 import {boardRequest,buildPcb} from '../src/agents/research/pcb-project.ts'
+import {boardReadCost} from '../src/agents/research/command.ts'
 
 test('板框和端口配置只接收明确的机械条件，拒绝项目、模型或写入控制字段',async()=>{
   const {request:{board,ports}}=await pcbFixture(),raw={version:1,board,ports}
@@ -96,7 +97,31 @@ test('独立 PCB 会话只导入一次，保存后关闭并在另一会话只读
       invoke:async(id:string,code:string)=>{assert.equal(id,active);return read(code)}}
     const bound={...target,binding:{...target.binding,pcbUuid:fault==='mismatch'?'other':'pcb'}}
     const ground=fault==='no-pour'?{ground:{minNeckMil:6,maxReturnMil:80}}:{}
-    const result=await buildPcb(bound,{board,ports,...(routing?{rules}:{}),...ground,...(fault==='route'?{sides:'top'}:{})},dir,io)
+    const meter=boardReadCost(dir,bound,'simulation')
+    const run=()=>buildPcb(bound,{board,ports,...(routing?{rules}:{}),...ground,...(fault==='route'?{sides:'top' as const}:{})},dir,io)
+    const result=await meter.capture(run)
+    if(fault==='cleanup'||fault==='ok'){
+      const stats=meter.report()
+      if(fault==='cleanup')assert.equal(stats,undefined,'关窗未证实，不计作完整样本')
+      else{
+        assert(stats,'已确认关闭的两次工程会话应有读图统计')
+        assert.equal(stats.mode,'simulation')
+        assert.deepEqual(stats.rows.map(row=>[row.stage,row.sourceReads]),[['import',3],['place',3],['save',2],['reopen',1]])
+        assert(stats.rows.every(row=>row.version===1&&row.elapsedMs>=0&&row.invalidations===0))
+        assert.deepEqual(Object.keys(stats).sort(),['mode','pages','rows'])
+        assert.equal(stats.pages,bound.binding.pages.length)
+        for(const {stage,...values} of stats.rows){
+          assert.deepEqual(Object.keys(values).sort(),['elapsedMs','invalidations','netlistExports','pageActivations','sdkInvokes','sourceReads','version'])
+          assert(Object.values(values).every(Number.isFinite),stage)
+        }
+        const path=join(dir,'closed-reopened.json'),closed=readFileSync(path,'utf8')
+        for(const change of [{sessionId:'pcb1'},{projectId:'another'}]){
+          writeFileSync(path,JSON.stringify({...JSON.parse(closed),...change}))
+          assert.equal(meter.report(),undefined,'不采信错绑会话或工程')
+        }
+        writeFileSync(path,closed)
+      }
+    }
     if(result.ok)assert.equal(('placed' in result.value?result.value.placed:result.value).request.sides,fault==='route'?'top':'prefer-top')
     if(fault==='no-pour'){
       assert(!result.ok&&result.issues[0].code==='PCB_POUR_UNVERIFIED')
