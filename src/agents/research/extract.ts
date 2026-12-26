@@ -30,9 +30,10 @@ export function extractFacts(identity:Identity,document:DocumentV1,pages:{page:n
           if(!['absolute','operating','typical'].includes(kind)||!key.toLowerCase().includes(kind)||
             !/^-?[0-9]+(\.[0-9]+)?$/.test(value))return fail(field)
           const scale=key.endsWith('Mv')?(unit==='V'?1000:unit==='mV'?1:0):
+            key.endsWith('Ma')?(unit==='mA'?1:['µA','μA','uA'].includes(unit)?0.001:0):
             key.endsWith('Nf')?(unit==='uF'?1000:unit==='nF'?1:0):
             key.endsWith('Bps')?(unit==='kbps'?1000:unit==='bps'?1:0):0
-          if(!scale)return fail(field)
+          if(!scale||!Number.isFinite(Number(value)*scale))return fail(field)
           device.limits[key]={fact:{source:'rule',value:Number(value)*scale},evidenceIds}
         }
       }
