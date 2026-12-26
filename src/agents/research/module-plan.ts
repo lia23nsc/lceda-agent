@@ -11,7 +11,7 @@ import {digestPlan} from './run.ts'
 
 type Limits=Parameters<typeof compileModules>[2]
 export type ModuleReview=Parameters<typeof auditDecision>[2]&{needs:SelectionNeeds}
-type Bound={selected:SelectedModule[],reviews:ReadonlyMap<string,ModuleReview>,limits:Omit<Limits,'architecture'>}
+export type Bound={selected:SelectedModule[],reviews:ReadonlyMap<string,ModuleReview>,limits:Omit<Limits,'architecture'>}
 // An operator file can register data sources only. Executable adapters must come from the trusted host.
 export type ModuleHost=(task:TaskV1,graph:ArchitectureV1,sourceSha256:string)=>Promise<Gate<Bound>>
 export async function planModuleDesign(task:TaskV1,provider:LlmProvider,onIssue:(i:JsonIssue)=>void,

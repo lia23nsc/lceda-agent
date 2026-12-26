@@ -1,4 +1,5 @@
 import {planModuleDesign,type ModuleHost} from './module-plan.ts'
+import {configuredModuleHost} from './module-host.ts'
 import {parseTask} from './architecture.ts'
 import {planArchitecture} from './module-graph.ts'
 import type {LlmMessage,LlmProvider} from '../../agent/types.ts'
@@ -215,7 +216,7 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed,ho
         if(!dir.ok)return report('BLOCKED',{issues:dir.issues})
         output=dir.value
       }
-      const result=await planModuleDesign(task.value,provider,i=>issues.push(i),host)
+      const result=await planModuleDesign(task.value,provider,i=>issues.push(i),host??configuredModuleHost())
       if(!result.ok)return report('BLOCKED',{issues:result.issues})
       const {design,modules,architectureSha256,draftSha256,groups,budget}=result.value
       const detail={architectureSha256,draftSha256,groups,budget,modules,wiring:design.compiled.wiring}

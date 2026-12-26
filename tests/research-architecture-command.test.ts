@@ -137,3 +137,12 @@ test('注册表变动不能跨模型请求复用，缺少库适配时零请求',
   assert(!result.ok&&result.issues[0]?.code==='SOURCE_CONFLICT',JSON.stringify([result,session.report()]))
   assert.equal(session.report().calls,2)
 })
+
+test('未提供资料页索引时不创建嘉立创窗口',async()=>{
+  const old=process.env.WISH_RESEARCH_PAGES_FILE
+  delete process.env.WISH_RESEARCH_PAGES_FILE
+  const {configuredModuleHost}=await import('../src/agents/research/module-host.ts')
+  assert.equal(configuredModuleHost(),undefined)
+  if(old===undefined)delete process.env.WISH_RESEARCH_PAGES_FILE
+  else process.env.WISH_RESEARCH_PAGES_FILE=old
+})
