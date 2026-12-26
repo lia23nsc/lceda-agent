@@ -97,14 +97,16 @@ export function validQuery(q:unknown):q is SourceQuery{
 // 只接受订货行中实际出现的封装，允许 SOT-23 与 SOT23 的拼写差异。
 export function matchesPackage(requested:string,row:Pick<OfficialSource['order'],'pkg'|'code'|'count'>){
   const parse=(s:string)=>{
-    const m=/^([A-Z][A-Z0-9-]*)(?:\s*\(([A-Z0-9]+)\))?$/.exec(s.trim().replace('（','(').replace('）',')'))
+    const normalized=s.trim().replace('（','(').replace('）',')').replace(/_[A-Z0-9.-]+$/i,'')
+    const m=/^([A-Z][A-Z0-9-]*)(?:\s*\(([A-Z0-9]+)\))?$/.exec(normalized)
     if(!m)return
     const name=m[1].replace(/^SOT(?=\d)/,'SOT-')
     const pins=/^((?:SOT|SC)-\d+|(?!SOT-|SC-)[A-Z]+)-(\d+)$/.exec(name)
     return {base:pins?.[1]??name,count:pins?Number(pins[2]):null,code:m[2]}
   }
   const want=parse(requested),actual=parse(row.pkg)
-  return want&&actual&&want.base===actual.base&&row.count!==null&&Number.isSafeInteger(row.count)&&row.count>0&&
+  const sameBase=want&&actual&&(want.base===actual.base||want.count===null&&actual.base===want.base+'-'+row.count)
+  return want&&actual&&sameBase&&row.count!==null&&Number.isSafeInteger(row.count)&&row.count>0&&
     [want,actual].every(x=>(!x.code||x.code===row.code)&&(x.count===null||x.count===row.count))
 }
 

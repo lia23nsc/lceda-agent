@@ -68,9 +68,12 @@ function packageName(names:string[],order:OfficialSource['order'],pads:Footprint
   const detailed=[...new Set(names.filter(n=>n.includes('_')))]
   if(detailed.length>1)return
   if(detailed.length){
-    const match=/^([^_]+)_L(\d+(?:\.\d+)?)-W(\d+(?:\.\d+)?)-P(\d+(?:\.\d+)?)-LS(\d+(?:\.\d+)?)-[BT][LR]$/.exec(detailed[0])
-    if(!match||!match.slice(2).every(x=>Number.isFinite(+x)&&+x>0)||!twoRowPitch(pads,+match[4]))return
-    names=[match[1],...names.filter(n=>n!==detailed[0])]
+    const match=/^([^_]+)_L(\d+(?:\.\d+)?)-W(\d+(?:\.\d+)?)-P(\d+(?:\.\d+)?)(?:-LS(\d+(?:\.\d+)?))?(?:-[BT][LR])?(?:-EP|-[BT][LR])$/.exec(detailed[0])
+    if(!match||!match.slice(2).filter(Boolean).every(x=>Number.isFinite(+x)&&+x>0)||!twoRowPitch(pads,+match[4]))return
+    // The detailed system-footprint name is the geometry-bearing identity.
+    // Other aliases such as supplier package descriptions may name a family
+    // differently and must not veto an otherwise exact footprint match.
+    names=[match[1]]
   }
   if(names.every(n=>matchesPackage(n,order)))return names[0]
 }

@@ -14,7 +14,11 @@ export function orderLink(page:string,html:string){
     .filter(m=>m[1]===mpn)
   assert(rows.length&&rows.every(m=>m[2]===rows[0][2]&&m[3]===rows[0][3]),'missing or ambiguous order identity')
   const pkg=rows[0][2],code=pkg.match(/\(([A-Z0-9]+)\)$/)?.[1]
-  assert(code&&mpn.startsWith(family+code),'package mismatch')
+  // TI orderable suffixes may contain qualification or temperature codes
+  // between the family and package code (for example TMP117AI...DRV). The
+  // package code is already bound to the exact order row above, so requiring
+  // a contiguous family+code prefix would reject valid official orders.
+  assert(code&&pkg.endsWith('('+code+')')&&mpn.slice(family.length).includes(code),'package mismatch')
   const urls=new Set<string>()
   for(const m of html.matchAll(/href="([^"]*\/lit\/gpn\/[^"]+)"/gi)){
     const u=new URL(m[1],base)

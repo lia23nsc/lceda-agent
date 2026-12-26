@@ -8,6 +8,11 @@ test('reject family near match and package collision',()=>{
  assert.throws(()=>orderLink(url,html.replace('DBV)','ABC)')))
  assert.equal(orderLink(url,html).url,'https://www.ti.com/lit/gpn/X123')
 })
+test('accepts TI order suffixes whose package code is not contiguous with the family',()=>{
+ const url='https://www.ti.com/product/TMP117/part-details/TMP117AIDRVR'
+ const html='<meta content="TMP117AIDRVR - sensor in a WSON (DRV) package with 6 pins"><a href="/lit/gpn/TMP117">'
+ assert.equal(orderLink(url,html).code,'DRV')
+})
 const fields={pins:['B','A','GND','Y','VCC'],minV:1.8,maxV:5.5,nf:100,logic:'AND',drive:'push-pull'}
 test('disagreement is a stop, not majority voting',()=>{
  assert.throws(()=>compareReadings(fields,{...fields,minV:1.65}))

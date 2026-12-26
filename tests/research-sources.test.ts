@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {mkdtempSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {collectSources,type SourceOptions} from '../src/agents/research/sources.ts'
+import {collectSources,matchesPackage,type SourceOptions} from '../src/agents/research/sources.ts'
 
 const item={manufacturer:'TI',mpn:'X123DBVR',family:'X123',package:'SOT-23-5'}
 const page='https://www.ti.com/product/X123/part-details/X123DBVR'
@@ -89,6 +89,20 @@ test('other vendors require one exact order and do not inherit TI claims',async(
     assert.deepEqual(r.value.identity,{manufacturer:'Demo',mpn:'AB-R',package:'Q8'})
     assert.deepEqual([r.value.order.code,r.value.order.count,r.value.order.locator],[null,null,'row 1'])
   }
+})
+
+test('accepts TI package aliases used by the library for qualified WSON orders',async()=>{
+ assert(matchesPackage('WSON (DRV)',{pkg:'WSON-6_L2.0-W2.0-P0.65-TL-EP',code:'DRV',count:6}))
+ const q={manufacturer:'TI',mpn:'TMP117AIDRVR',family:'TMP117',package:'WSON (DRV)'}
+ const page='https://www.ti.com/product/TMP117/part-details/TMP117AIDRVR'
+ const source='https://www.ti.com/lit/gpn/TMP117'
+ const html='<meta content="TMP117AIDRVR - sensor in a WSON (DRV) package with 6 pins"><a href="/lit/gpn/TMP117">'
+ const pdf=Buffer.from('%PDF-1.7\nexample\n%%EOF')
+ const transport:SourceOptions['transport']=async url=>({address:'8.8.8.8',status:200,
+   type:url.href===page?'text/html':'application/pdf',body:[url.href===page?Buffer.from(html):pdf]})
+ const [r]=await collectSources([q],{online:true,transport})
+ assert(r.ok)
+ assert.equal(r.value.order.pkg,'WSON (DRV)')
 })
 
 test('offline by default and injected responses still pass through fetchOfficial',async()=>{
