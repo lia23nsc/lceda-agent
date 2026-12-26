@@ -1,3 +1,6 @@
+import {isDeepStrictEqual} from 'node:util'
+import {parseDevice,comparePins,type DeviceV1,type DocumentV1} from './device.ts'
+import type {LibraryMatch} from './library-match.ts'
 import {isAbsolute} from 'node:path'
 import {discover,official,type Profile} from './discover.ts'
 import {exact,reject,type Gate,type Issue} from './fact.ts'
@@ -89,4 +92,38 @@ export async function buildCandidateSet(nodeId:string,r:Requirements,index:Index
   if(queries.length<min)return missing('/queries')
   const requirementsSha256=digestPlan({r,profiles:s.profiles,documents:s.documentIds,policies:s.policyIds,expiresAtMs:s.expiresAtMs})
   return {ok:true,value:{version:1,architectureSha256:r.architectureSha256,nodeId,requirementsSha256,queries,origin,locked:!!r.lock},warnings}
+}
+
+export type ReviewedPart={device:DeviceV1,library:LibraryMatch,documents:DocumentV1[],
+  requirementsSha256:string,checkedAtMs:number,expiresAtMs:number}
+type ReviewPolicy={requirementsSha256:string,ruleVersion:string,expiresAtMs:number,documents:DocumentV1[],
+  library:LibraryMatch,padNumbers:string[],closed:boolean,blind:boolean}
+
+// Only memoize an already parsed source in this process. The fresh library receipt is checked every time.
+const parsedSources=new Map<string,ReviewedPart>()
+export function bindReviewedPart(device:DeviceV1,documents:DocumentV1[],match:LibraryMatch,
+  policy:ReviewPolicy,clock=Date.now):Gate<ReviewedPart>{
+  const now=clock(),{requirementsSha256,expiresAtMs}=policy
+  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(expiresAtMs)||expiresAtMs<=now||
+    !text(policy.ruleVersion)||!/^([a-f0-9]{64})$/.test(requirementsSha256)||policy.closed!==true||
+    !isDeepStrictEqual(documents,policy.documents)||!isDeepStrictEqual(match,policy.library)||
+    !isDeepStrictEqual(device.documentIds,documents.map(d=>d.id)))return missing('/review')
+  const {manufacturer,mpn,package:pkg,libraryUuid,deviceUuid,symbolUuid,footprintUuid}=match
+  if(![libraryUuid,deviceUuid,symbolUuid,footprintUuid].every(text)||!/^C\d+$/.test(match.lcsc)||
+    !isDeepStrictEqual(device.identity,{manufacturer,mpn,package:pkg})||match.pads!==match.pins.length||
+    !strings(policy.padNumbers)||!isDeepStrictEqual([...policy.padNumbers].sort(),match.pins.map(p=>p.number).sort()))
+    return missing('/library')
+  const pins=comparePins(device,{ref:'U',pins:match.pins})
+  if(!pins.ok)return pins
+  const key=digestPlan({device,documents,match,requirementsSha256,ruleVersion:policy.ruleVersion,expiresAtMs})
+  const hit=policy.blind===false?parsedSources.get(key):undefined
+  if(hit&&hit.checkedAtMs<=now&&now<hit.expiresAtMs)return {ok:true,value:structuredClone(hit),warnings:[]}
+  const parsed=parseDevice(device,documents)
+  if(!parsed.ok)return parsed
+  const value={device:parsed.value,documents,library:match,requirementsSha256,checkedAtMs:now,expiresAtMs}
+  if(policy.blind===false){
+    if(parsedSources.size>=64)parsedSources.delete(parsedSources.keys().next().value!)
+    parsedSources.set(key,structuredClone(value))
+  }
+  return {ok:true,value:structuredClone(value),warnings:[]}
 }
