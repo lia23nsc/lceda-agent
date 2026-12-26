@@ -149,3 +149,21 @@ export function summarizeCase(input:unknown):Gate<CaseResultV1>{
     usageReports,promptTokens:promptTokens as number|null,completionTokens:completionTokens as number|null,ms,firstPass,finalPass,
     corrections,manualInterventions,stage,reason,artifactsSha256},warnings:[]}
 }
+
+/** Revalidate the two independent runs before grouping their results. Failed runs stay in the comparison. */
+export function compareModelCases(a:unknown,b:unknown):Gate<{left:CaseResultV1,right:CaseResultV1}>{
+  const first=summarizeCase(a),second=summarizeCase(b)
+  if(!first.ok)return first
+  if(!second.ok)return second
+  const left=first.value,right=second.value
+  if(left.attemptId===right.attemptId)return reject('DUPLICATE_ATTEMPT','/attemptId','operator','每个模型需独立批次')
+  for(const key of ['kind','caseId','conditionsSha256','implementationSha256','source','mode','thinking'] as const){
+    if(left[key]!==right[key])return reject('REPLAY_MISMATCH','/comparison/'+key,'operator','对照条件不同，请分列成绩')
+  }
+  const leftAt=left.model.lastIndexOf('@'),rightAt=right.model.lastIndexOf('@')
+  if(left.model.slice(leftAt)!==right.model.slice(rightAt))return invalid('/comparison/endpoint')
+  const leftModel=left.model.slice(0,leftAt),rightModel=right.model.slice(0,rightAt)
+  if(left.kind==='holdout'||left.mode!=='native'||leftModel===rightModel||leftModel.split(':')[0]!==rightModel.split(':')[0])
+    return invalid('/comparison/model')
+  return {ok:true,value:{left,right},warnings:[]}
+}

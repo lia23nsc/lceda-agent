@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {benchmarkModel} from '../scripts/benchmark-model.ts'
-import {summarizeCase} from '../scripts/benchmark-research.ts'
+import {compareModelCases,summarizeCase} from '../scripts/benchmark-research.ts'
 import {modelSession} from '../src/agents/model-session.ts'
 import {digestPlan} from '../src/agents/research/run.ts'
 
@@ -184,4 +184,53 @@ test('阻塞分类与预期拦截单列，陌生题不得与整板混计，结�
   assert(!summarizeCase(freeze(blocked,'board')).ok)
   assert.equal(result(freeze({...base,status:'SCHEMATIC_VERIFIED',schematic})).reason,'INCOMPLETE')
   assert.equal(result(freeze(board,'board','UNSUPPORTED')).reason,'EXPECTED_BLOCK_MISSED')
+})
+
+test('同题的两份有效报告若端点不同，不能计作同端点跨模型对照',()=>{
+  const a=freeze({...board,model:'qwen:deepseek-v4.1-flash@'+digestPlan('A')})
+  const b=freeze({...board,model:'qwen:qwen-plus@'+digestPlan('B')})
+  b.attemptId=b.evidence.attemptId=b.evidence.artifacts!.attemptId='attempt-2'
+  const left=result(a),right=result(b)
+  assert(left.finalPass&&right.finalPass)
+  assert.equal(left.conditionsSha256,right.conditionsSha256)
+  assert.equal(left.implementationSha256,right.implementationSha256)
+  assert.notEqual(left.model.split('@')[1],right.model.split('@')[1])
+  assert(!compareModelCases(a,b).ok)
+})
+
+function comparisonCase(model:string,attemptId:string,patch:Record<string,unknown>={}){
+  const input=freeze({...board,model,...patch})
+  input.attemptId=input.evidence.attemptId=attemptId
+  if(input.evidence.artifacts)input.evidence.artifacts.attemptId=attemptId
+  return input
+}
+
+test('模型名中允许带 @ 版本号，只有末尾的摘要标识端点',()=>{
+  const a=comparisonCase('qwen:deepseek@v1@'+digestPlan('A'),'left')
+  const b=comparisonCase('qwen:qwen-plus@v1@'+digestPlan('B'),'right')
+  assert(result(a).finalPass&&result(b).finalPass)
+  const different=compareModelCases(a,b)
+  assert(!different.ok&&different.issues[0]?.path==='/comparison/endpoint')
+  assert(compareModelCases(a,comparisonCase('qwen:qwen-plus@v2@'+digestPlan('A'),'right')).ok)
+})
+
+test('同题保留受阻组实际请求数与原因，批次、输入、实现、预算及工具模式变化均拒绝',()=>{
+  const endpoint='@'+digestPlan('A'),model='qwen:qwen-plus'+endpoint
+  const a=comparisonCase('qwen:deepseek-v4.1-flash'+endpoint,'left')
+  const b=comparisonCase(model,'right',{calls:2,http:2,usageReports:1,promptTokens:null,completionTokens:null})
+  const pair=compareModelCases(a,b)
+  assert(pair.ok&&pair.value.left.firstPass)
+  const {reason,calls,http,finalPass}=pair.value.right
+  assert.deepEqual([reason,calls,http,finalPass],['USAGE_MISSING',2,2,false])
+  const changed=comparisonCase(model,'right'),dirty=comparisonCase(model,'right')
+  changed.conditions.goal+=' extra'
+  changed.evidence.conditionsSha256=digestPlan(changed.conditions)
+  dirty.implementation['src/agents/model-session.ts']=digestPlan('changed')
+  dirty.evidence.implementationSha256=digestPlan(dirty.implementation)
+  for(const other of [changed,dirty,comparisonCase(model,'left'),comparisonCase(a.report.model as string,'right'),
+    comparisonCase('qwen:qwen-plus:text-tools'+endpoint,'right',{mode:'text'}),comparisonCase(model,'right',{source:'live'})]){
+    assert(result(other).finalPass)
+    assert(!compareModelCases(a,other).ok)
+  }
+  assert(!compareModelCases(a,comparisonCase(model,'right',{limits:{...limits,calls:5}})).ok)
 })
