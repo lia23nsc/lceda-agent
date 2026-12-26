@@ -127,3 +127,57 @@ export function bindReviewedPart(device:DeviceV1,documents:DocumentV1[],match:Li
   }
   return {ok:true,value:structuredClone(value),warnings:[]}
 }
+
+export type SelectionNeeds={minMv:number,maxMv:number,limitMa:number,now:number,lock:string|null,preferred:string|null,
+  package:string|null,requiredPins:string[],limits:Record<string,{relation:'le'|'ge',limit:number,unit:string}>,features:Record<string,string>}
+export type Reason={field:string,relation:'le'|'ge'|'eq',limit:number|string,observed:number|string,unit:string,evidenceIds:string[]}
+export type DecisionV1={version:1,nodeId:string,candidateSetSha256:string,selectedId:string,
+  alternatives:{id:string,accepted:boolean,issueCodes:string[],evidenceIds:string[]}[],reasons:Reason[],ruleVersion:string}
+export function validNeeds(r:SelectionNeeds){
+  const reserved=['vccOperatingMinMv','vccOperatingMaxMv','currentOperatingMaxMa']
+  return [r.minMv,r.maxMv,r.limitMa,r.now].every(Number.isFinite)&&r.minMv>0&&r.maxMv>=r.minMv&&r.limitMa>0&&
+    Object.keys(r.features).every(k=>!reserved.includes(k)&&!Object.hasOwn(r.limits,k)&&text(r.features[k]))&&
+    Object.entries(r.limits).every(([k,v])=>!reserved.includes(k)&&Number.isFinite(v.limit)&&
+      ['le','ge'].includes(v.relation)&&text(v.unit)&&k.toLowerCase().endsWith(v.unit.toLowerCase()))
+}
+export function comparisons(r:SelectionNeeds){
+  return Object.entries({...r.limits,vccOperatingMinMv:{relation:'le' as const,limit:r.minMv,unit:'mV'},
+    vccOperatingMaxMv:{relation:'ge' as const,limit:r.maxMv,unit:'mV'},
+    currentOperatingMaxMa:{relation:'le' as const,limit:r.limitMa,unit:'mA'},
+    ...Object.fromEntries(Object.entries(r.features).map(([key,limit])=>[key,{relation:'eq' as const,limit,unit:'-'}]))})
+    .sort(([a],[b])=>a.localeCompare(b)) as [string,Pick<Reason,'relation'|'limit'|'unit'>][]
+}
+export function chooseModulePart(set:CandidateSetV1,parts:ReviewedPart[],r:SelectionNeeds):Gate<DecisionV1>{
+  if(parts.length!==set.queries.length||!strings(set.queries.map(q=>q.mpn))||set.locked!==!!r.lock||
+    (set.locked?parts.length!==1:parts.length<2||parts.length>4)||!validNeeds(r))return missing('/parts')
+  const alternatives:DecisionV1['alternatives']=[]
+  const valid:{id:string,margin:number,extras:number|null,reasons:Reason[]}[]=[]
+  for(const q of [...set.queries].sort((a,b)=>a.mpn.localeCompare(b.mpn))){
+    const p=parts.find(v=>v.device.identity.mpn===q.mpn)
+    if(!p||p.requirementsSha256!==set.requirementsSha256||!(p.checkedAtMs<=r.now&&r.now<p.expiresAtMs)||
+      p.library.mpn!==q.mpn||p.library.package!==q.package||p.library.manufacturer!==q.manufacturer||
+      p.device.identity.manufacturer!==q.manufacturer||p.device.identity.package!==q.package||
+      !parseDevice(p.device,p.documents).ok||!comparePins(p.device,{ref:'U',pins:p.library.pins}).ok)return missing('/parts')
+    const id=q.mpn,issueCodes:string[]=[],reasons:Reason[]=[]
+    if(r.lock&&id!==r.lock||r.package&&q.package!==r.package)issueCodes.push('PART_MISMATCH')
+    if(!r.requiredPins.every(pin=>p.device.pins.some(x=>x.label===pin&&x.policy==='connect')))issueCodes.push('PIN_MISMATCH')
+    for(const [field,rule] of comparisons(r)){
+      const datum=rule.relation==='eq'?p.device.requirements[field]:p.device.limits[field],observed=datum?.fact.value
+      if(!datum||datum.fact.source!=='rule'||observed==null||
+        !(rule.relation==='eq'?observed===rule.limit:rule.relation==='le'?observed<=rule.limit:observed>=rule.limit))
+        issueCodes.push('ELECTRICAL/'+field)
+      else reasons.push({...rule,field,observed,evidenceIds:datum.evidenceIds})
+    }
+    alternatives.push({id,accepted:!issueCodes.length,issueCodes,evidenceIds:p.device.evidence.map(e=>e.id)})
+    if(!issueCodes.length)valid.push({id,reasons,margin:Math.min(r.minMv-p.device.limits.vccOperatingMinMv!.fact.value!,
+      p.device.limits.vccOperatingMaxMv!.fact.value!-r.maxMv),extras:p.device.limits.peripheralCount?.fact.value??null})
+  }
+  const comparable=valid.every(v=>v.extras!==null)
+  valid.sort((a,b)=>Number(b.id===r.preferred)-Number(a.id===r.preferred)||b.margin-a.margin||
+    (comparable?a.extras!-b.extras!:0)||a.id.localeCompare(b.id))
+  const best=valid[0]
+  if(!best)return {ok:false,issues:alternatives.map(a=>({code:'ELECTRICAL',path:'/parts/'+a.id,
+    level:'block',remedy:'research',message:a.issueCodes.join(', '),evidenceIds:a.evidenceIds}))}
+  return {ok:true,value:{version:1,nodeId:set.nodeId,candidateSetSha256:digestPlan(set),selectedId:best.id,
+    alternatives,reasons:best.reasons,ruleVersion:'selection/v1'},warnings:[]}
+}
