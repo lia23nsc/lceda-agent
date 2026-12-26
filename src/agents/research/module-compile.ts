@@ -1,3 +1,6 @@
+import {compileProposal,type Candidate} from './compile.ts'
+import {lockDesign,type VerifiedDesign} from './placed.ts'
+import {checkPowerTree,type PowerTree,type PowerCharge} from './power-tree.ts'
 import {isDeepStrictEqual} from 'node:util'
 import {reject,type Gate,type EvidenceIndex} from './fact.ts'
 import type {PinV1} from './device.ts'
@@ -87,4 +90,72 @@ export function allocateModules(architecture:ArchitectureV1,selected:SelectedMod
   }
   return {ok:true,value:{version:1,architectureSha256:digestPlan(architecture),decisionDigests:bindings.map(b=>b.decisionSha256),
     bindings,connections,unused},warnings:[]}
+}
+
+type Bypass=Pick<PowerTree['caps'][number],'ref'|'nf'|'ratedMv'>&{
+  owner:string,candidateId:string,decisionSha256:string,evidenceIds:string[]}
+type Limits={bypass?:Bypass[],architecture:ArchitectureV1,index:Index,library:VerifiedDesign['library'],approved:ReadonlyMap<string,string>,tree:Omit<PowerTree,'pins'>,branches:PowerCharge[]}
+export function compileModules(draft:ModuleDraftV1,selected:SelectedModule[],limits:Limits){
+  const {architecture,index,library,tree,branches}=limits
+  const bypass=limits.bypass??[]
+  if(selected.length+bypass.length>32)return reject('UNSUPPORTED','/parts','user','当前最多 32 件')
+  const replay=allocateModules(architecture,selected,index)
+  if(!replay.ok)return replay
+  if(!isDeepStrictEqual(draft,replay.value))return bad('/draft')
+  if(architecture.links.filter(l=>l.kind==='power').length!==1||[...index.buses.values()].some(b=>b.pulls.length))
+    return reject('UNSUPPORTED','/power','research','当前需要单域与已核实外部上拉，板载支路不能省略')
+  const byPin=new Map<string,string>(),pins:Record<string,string>={}
+  const groups=architecture.links.map((l,i)=>({linkId:l.id,kind:l.kind,
+    signals:draft.connections.filter(c=>c.linkId===l.id).map(c=>{
+      const net=l.kind==='power'?c.role:'L'+(i+1)+'_'+c.role
+      for(const member of c.members){
+        byPin.set(member,net)
+        if(l.kind==='power')pins[member]=net
+      }
+      return {role:c.role,net,pins:[...c.members]}
+    }),evidenceIds:l.evidenceIds}))
+  const candidates:Candidate[]=[],parts=[],caps=[...tree.caps]
+  for(const cap of bypass){
+    const {ref,owner,candidateId,decisionSha256,evidenceIds,nf,ratedMv}=cap,item=library.get(ref)
+    const load=selected.find(p=>p.nodeId===owner)
+    if(!item||!load||!tree.loads.some(d=>d.ref===load.ref&&d.bypassNf.fact.value===nf.fact.value)||
+      !/^C[1-9]\d*$/.test(ref)||item.pins.length!==2||!evidenceIds.length||
+      evidenceIds.some(id=>index.evidence.get(id)!=='manufacturer')||
+      limits.approved.get(decisionSha256)!==digestPlan({item,cap}))return bad('/bypass/'+ref)
+    const {manufacturer,mpn,package:pkg}=item
+    const terminal=(number:string)=>({fact:{source:'rule' as const,value:[number]},evidenceIds})
+    const [a,b]=item.pins.map(p=>p.number)
+    if(!a||!b||a===b)return bad(ref)
+    caps.push({ref,rail:'VCC',pin:terminal(a),groundPin:terminal(b),nf,ratedMv})
+    candidates.push({id:candidateId,identity:{manufacturer,mpn,package:pkg},query:mpn,purpose:'旁路',source:decisionSha256,
+      pins:item.pins.map(p=>({number:p.number,label:p.name,role:'passive',policy:'connect',evidenceIds}))})
+    parts.push({ref,spec:candidateId,pins:{[a]:'VCC',[b]:'GND'}})
+    for(const signal of groups.find(g=>g.kind==='power')!.signals){
+      const key=ref+'.'+(signal.role==='VCC'?a:b)
+      signal.pins.push(key);pins[key]=signal.net
+    }
+  }
+  const budget=checkPowerTree({...tree,pins,caps},index.evidence,branches)
+  if(!budget.ok)return budget
+  for(const p of selected){
+    const item=library.get(p.ref)
+    if(!item||limits.approved.get(p.decisionSha256)!==digestPlan({item,selected:p})||!isDeepStrictEqual(item.pins,p.actual))return bad('/library/'+p.ref)
+    const {manufacturer,mpn,package:pkg}=item
+    const mapping=Object.fromEntries(p.pins.map(pin=>[pin.number,byPin.get(p.ref+'.'+pin.number)??'NC']))
+    candidates.push({id:p.candidateId,identity:{manufacturer,mpn,package:pkg},query:mpn,purpose:p.nodeId,
+      source:p.decisionSha256,pins:p.pins.map(pin=>({...pin,role:mapping[pin.number]==='NC'?pin.role:mapping[pin.number]!}))})
+    parts.push({ref:p.ref,spec:p.candidateId,pins:mapping})
+  }
+  const result=compileProposal({parts},{candidates,check:()=>budget})
+  if(!result.ok)return result
+  const {nets,unused}=result.value.wiring
+  const expected=groups.flatMap(g=>g.signals)
+  if(nets.length!==expected.length||!isDeepStrictEqual([...unused].sort(),[...draft.unused].sort())||
+    expected.some(s=>!isDeepStrictEqual(nets.find(n=>n.name===s.net)?.pins.slice().sort(),[...s.pins].sort())))return bad('/nets')
+  try{
+    const design=lockDesign({compiled:result.value,library})
+    const modules=architecture.modules.map(m=>({id:m.id,refs:[...selected.filter(p=>m.nodeIds.includes(p.nodeId)).map(p=>p.ref),...bypass.filter(c=>m.nodeIds.includes(c.owner)).map(c=>c.ref)]}))
+    return {ok:true as const,value:{version:1 as const,architectureSha256:draft.architectureSha256,draftSha256:digestPlan(draft),
+      design,modules,budget:budget.value,groups},warnings:budget.warnings}
+  }catch{return bad('/design')}
 }
