@@ -41,6 +41,19 @@ function validReadCase(value:unknown):value is ReadCase{
     (value.outcome!=='ok'||r.invalidations===0)&&Number.isFinite(r.elapsedMs)&&Number(r.elapsedMs)>=0
 }
 
+/** A stopped run can retain partial measurements. A completed run must account for every stage. */
+export function validBoardReadStats(value:unknown,pages:unknown,mode:'live'|'simulation',complete:boolean){
+  if(!exact(value,'mode,pages,rows')||value.mode!==mode||value.pages!==pages||
+    !Array.isArray(value.rows)||!value.rows.length||complete&&value.rows.length!==readStages.length)return false
+  const stages=new Set<ReadStage>()
+  for(const row of value.rows){
+    const sample={mode,pages,scenario:'board',outcome:complete?'ok':'blocked',row}
+    if(!validReadCase(sample)||stages.has(sample.row.stage))return false
+    stages.add(sample.row.stage)
+  }
+  return true
+}
+
 /** The caller identifies the controlled comparison and the exact failure point, if any. */
 export function compareReadCost(before:unknown,after:unknown){
   if(!validReadCase(before)||!validReadCase(after)||before.mode!==after.mode||before.pages!==after.pages||
