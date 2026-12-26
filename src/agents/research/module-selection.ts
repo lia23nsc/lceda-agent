@@ -1,0 +1,92 @@
+import {isAbsolute} from 'node:path'
+import {discover,official,type Profile} from './discover.ts'
+import {exact,reject,type Gate,type Issue} from './fact.ts'
+import {readExternalJson} from './import-sources.ts'
+import {digestPlan} from './run.ts'
+import {validQuery,type SourceQuery} from './sources.ts'
+
+type SourceSet={id:string,profiles:Profile[],catalog:SourceQuery[],documentIds:string[],policyIds:string[],expiresAtMs:number}
+type Requirements={architectureSha256:string,sourceSetId:string,interface:string,minMv:number,maxMv:number,package:string|null,lock:string|null}
+type Index={sets:ReadonlyMap<string,unknown>,now:number,readIndex:(url:string)=>Promise<string>,
+  supports:(q:SourceQuery,r:Requirements,policies:readonly string[])=>boolean}
+export type CandidateSetV1={version:1,architectureSha256:string,nodeId:string,requirementsSha256:string,
+  queries:SourceQuery[],origin:'catalog'|'model'|'user',locked:boolean}
+const text=(s:unknown):s is string=>typeof s==='string'&&!!s&&s===s.trim()
+const strings=(v:unknown):v is string[]=>Array.isArray(v)&&v.length>0&&v.every(text)&&new Set(v).size===v.length
+const missing=(path:string)=>reject('SOURCE_UNVERIFIED',path,'research','核对授权资料集、有效期、封装与独立订货行')
+function validSet(s:unknown):s is SourceSet{
+  if(!exact(s,'id,profiles,catalog,documentIds,policyIds,expiresAtMs')||!text(s.id)||!strings(s.documentIds)||
+    !strings(s.policyIds)||!Number.isSafeInteger(s.expiresAtMs)||!Array.isArray(s.catalog)||!s.catalog.every(validQuery)||
+    !Array.isArray(s.profiles)||!s.profiles.length)return false
+  const owners=new Map<string,string>()
+  for(const p of s.profiles){
+    if(!exact(p,'manufacturer,hosts,url,format')||!text(p.manufacturer)||!strings(p.hosts)||!text(p.url)||
+      !text(p.format)||!['rows','json','ti'].includes(p.format))return false
+    try{if(!official(new URL(p.url),p.hosts))return false}catch{return false}
+    for(const host of p.hosts){
+      if(owners.has(host)&&owners.get(host)!==p.manufacturer)return false
+      owners.set(host,p.manufacturer)
+    }
+  }
+  return true
+}
+export function readSourceSets():Gate<ReadonlyMap<string,SourceSet>>{
+  const file=process.env.WISH_RESEARCH_SOURCES_FILE
+  if(!file||!isAbsolute(file))return missing('/sourceSetId')
+  try{
+    const raw=readExternalJson(file)
+    if(exact(raw,'version,sets')&&raw.version===1&&Array.isArray(raw.sets)&&raw.sets.every(validSet)){
+      const sets=new Map(raw.sets.map(s=>[s.id,s]))
+      if(sets.size&&sets.size===raw.sets.length)return {ok:true,value:sets,warnings:[]}
+    }
+  }catch{return missing('/sources')}
+  return missing('/sources')
+}
+
+export async function buildCandidateSet(nodeId:string,r:Requirements,index:Index,propose?:()=>Promise<unknown>):Promise<Gate<CandidateSetV1>>{
+  const s=index.sets.get(r.sourceSetId)
+  if(!validSet(s)||s.id!==r.sourceSetId||!Number.isSafeInteger(index.now)||s.expiresAtMs<=index.now)return missing('/sourceSetId')
+  if(!text(nodeId)||!text(r.interface)||!/^([a-f0-9]{64})$/.test(r.architectureSha256)||
+    !Number.isFinite(r.minMv)||!Number.isFinite(r.maxMv)||r.minMv<=0||r.maxMv<r.minMv||
+    r.package!==null&&!text(r.package)||r.lock!==null&&(!text(r.lock)||propose))return missing('/requirements')
+  const pool=new Map<string,SourceQuery>(),warnings:Issue[]=[]
+  const warn=(q:SourceQuery)=>warnings.push({level:'warn',path:'/queries/'+q.mpn,code:'SOURCE_UNVERIFIED',
+    evidenceIds:[...s.policyIds],message:'条件、封装或订货行未通过',remedy:'research'})
+  const add=(rows:unknown)=>{
+    if(!Array.isArray(rows)||!rows.every(validQuery))return false
+    for(const q of rows){
+      if(r.lock&&q.mpn!==r.lock)continue
+      if(q.mpn.trim()===q.family.trim()||!s.profiles.some(p=>p.manufacturer===q.manufacturer)||
+        r.package&&q.package.toUpperCase().replaceAll('-','')!==r.package.toUpperCase().replaceAll('-','')||
+        !index.supports(q,r,s.policyIds)){warn(q);continue}
+      const key=q.manufacturer.trim().toUpperCase()+'/'+q.mpn.trim().toUpperCase()
+      const previous=pool.get(key)
+      if(previous&&digestPlan(previous)!==digestPlan(q))return false
+      pool.set(key,q)
+    }
+    return true
+  }
+  if(!add(s.catalog))return missing('/catalog')
+  const min=r.lock?1:2
+  let origin:CandidateSetV1['origin']=r.lock?'user':'catalog'
+  if(pool.size<min&&propose){
+    const rows=await propose()
+    if(!Array.isArray(rows)||rows.length>4||!add(rows))return missing('/proposals')
+    origin='model'
+  }
+  if(pool.size<min||r.lock&&pool.size!==1)return missing('/queries')
+  const queries:SourceQuery[]=[],pages=new Map<string,Promise<string>>()
+  for(const [,q] of [...pool].sort(([a],[b])=>a<b?-1:a>b?1:0)){
+    const {manufacturer,mpn,package:pkg}=q
+    const hit=await discover({manufacturer,mpn,package:pkg},s.profiles,url=>{
+      if(!pages.has(url))pages.set(url,index.readIndex(url))
+      return pages.get(url)!
+    })
+    if(hit.ok)queries.push({...q})
+    else warn(q)
+    if(queries.length===4)break
+  }
+  if(queries.length<min)return missing('/queries')
+  const requirementsSha256=digestPlan({r,profiles:s.profiles,documents:s.documentIds,policies:s.policyIds,expiresAtMs:s.expiresAtMs})
+  return {ok:true,value:{version:1,architectureSha256:r.architectureSha256,nodeId,requirementsSha256,queries,origin,locked:!!r.lock},warnings}
+}
