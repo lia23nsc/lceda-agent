@@ -22,7 +22,7 @@ export type PairReview={document:Buffer,nowMs:number,record:{kind:'JLCPCB_DIFFER
 export type PairContext={plan:StackPlan,referenceId:number,maxLengthMil:number,
   designEvidence:null|{reviewSha256:string,documentSha256:string,expiresMs:number}}
 
-function designEvidence({index,reading}:StackPairInput,r:StackPairRule,plan:StackPlan,review?:PairReview){
+export function designEvidence({index,reading}:Pick<StackPairInput,'index'|'reading'>,r:StackPairRule,plan:StackPlan,review?:PairReview){
   const z=r.impedance
   if(z===null){assert(review===undefined);return null}
   assert(exact(z,'targetOhm,toleranceOhm,reviewSha256')&&review)
