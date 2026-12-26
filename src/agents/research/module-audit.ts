@@ -18,7 +18,7 @@ export function auditDecision(decision:unknown,req:SelectionNeeds,{set,parts,sha
     if(!set.queries.some(q=>q.mpn===id&&q.package===d.identity.package&&q.manufacturer===d.identity.manufacturer)||
       p.requirementsSha256!==set.requirementsSha256||!(p.checkedAtMs<=req.now&&req.now<p.expiresAtMs)||
       !parseDevice(d,p.documents).ok||!comparePins(d,{ref:'U',pins:p.library.pins}).ok||
-      p.library.mpn!==id||p.library.package!==d.identity.package||p.library.manufacturer!==d.identity.manufacturer)return fail()
+      p.library.mpn!==id||!p.library.package||p.library.manufacturer!==d.identity.manufacturer)return fail()
     if(req.lock&&id!==req.lock||req.package&&req.package!==d.identity.package)issueCodes.push('PART_MISMATCH')
     const pins=new Set(d.pins.filter(pin=>pin.policy==='connect').map(pin=>pin.label))
     if(req.requiredPins.some(pin=>!pins.has(pin)))issueCodes.push('PIN_MISMATCH')

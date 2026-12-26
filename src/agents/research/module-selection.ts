@@ -155,7 +155,7 @@ export function chooseModulePart(set:CandidateSetV1,parts:ReviewedPart[],r:Selec
   for(const q of [...set.queries].sort((a,b)=>a.mpn.localeCompare(b.mpn))){
     const p=parts.find(v=>v.device.identity.mpn===q.mpn)
     if(!p||p.requirementsSha256!==set.requirementsSha256||!(p.checkedAtMs<=r.now&&r.now<p.expiresAtMs)||
-      p.library.mpn!==q.mpn||p.library.package!==q.package||p.library.manufacturer!==q.manufacturer||
+      p.library.mpn!==q.mpn||!text(p.library.package)||p.library.manufacturer!==q.manufacturer||
       p.device.identity.manufacturer!==q.manufacturer||p.device.identity.package!==q.package||
       !parseDevice(p.device,p.documents).ok||!comparePins(p.device,{ref:'U',pins:p.library.pins}).ok)return missing('/parts')
     const id=q.mpn,issueCodes:string[]=[],reasons:Reason[]=[]

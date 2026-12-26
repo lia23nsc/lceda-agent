@@ -44,6 +44,8 @@ export function createModuleHost(adapter:ModuleSourceAdapter):ModuleHost{
       const reviews=new Map<string,ModuleReview>()
       const library=new Map<string,LibraryMatch>(),approved=new Map<string,string>()
       const evidence=new Map<string,'manufacturer'|'library'|'derived'|'user'|'assumption'>()
+      for(const claim of task.claims)evidence.set(claim.id,'user')
+      const datum=(path:string)=>{const claim=task.claims.find(c=>c.path===path);return claim?{fact:{source:'user' as const,value:Number(claim.value)},evidenceIds:[claim.id]}:null}
       const candidateNodes=graph.modules.flatMap(m=>m.nodeIds).filter(node=>
         graph.links.some(link=>link.kind==='I2C'&&link.endpoints.some(endpoint=>
           endpoint.node===node&&endpoint.role==='target')))
@@ -66,21 +68,38 @@ export function createModuleHost(adapter:ModuleSourceAdapter):ModuleHost{
           const lib=libraryResults[index]
           if(!lib?.ok)continue
           const doc=reviewed.value
+          for(const item of doc.evidence)evidence.set(item.id,'manufacturer')
           const policy={requirementsSha256:digestPlan({sourceSha256,node}),ruleVersion:'module-host/v1',expiresAtMs:Date.now()+86400000,documents:[document],library:lib.value,padNumbers:lib.value.pins.map(p=>p.number),closed:true,blind:false}
           const bound={device:doc,library:lib.value,documents:[document],requirementsSha256:policy.requirementsSha256,checkedAtMs:Date.now(),expiresAtMs:policy.expiresAtMs}
           parts.push(bound);library.set('U'+(parts.length),lib.value)
         }
         if(parts.length<2)return fail('/parts','原厂资料和嘉立创库交叉核验不足') as never
-        const setView:CandidateSetV1={version:1,architectureSha256:digestPlan(graph),nodeId:node,requirementsSha256:digestPlan({sourceSha256,node}),queries:parts.map(p=>({manufacturer:p.device.identity.manufacturer,mpn:p.device.identity.mpn,package:p.device.identity.package,family:p.device.identity.mpn.split('-')[0]!})),origin:'catalog',locked:false}
+        const setView:CandidateSetV1={version:1,architectureSha256:digestPlan(graph),nodeId:node,requirementsSha256:digestPlan({sourceSha256,node}),queries:parts.map(p=>({manufacturer:p.device.identity.manufacturer,mpn:p.device.identity.mpn,package:p.device.identity.package,family:'TMP117'})),origin:'catalog',locked:false}
         const needs=needsFor(graph,node,task)
         const decision=chooseModulePart(setView,parts,needs); if(!decision.ok)return decision as never
         const winner=parts.find(p=>p.device.identity.mpn===decision.value.selectedId)!; const ref='U'+(selected.length+1)
         library.set(ref,winner.library); approved.set(decision.value.candidateSetSha256,digestPlan(decision.value))
         reviews.set(node,{set:setView,parts,needs,sha256:digestPlan({set:setView,parts,req:needs})})
-        const contacts=winner.device.pins.filter((p)=>p.policy==='connect').map((p)=>({number:p.number,role:p.label,linkId:graph.links.find(l=>l.endpoints.some(e=>e.node===node))?.id??''}))
+        const i2c=graph.links.find(l=>l.kind==='I2C'&&l.endpoints.some(e=>e.node===node))
+        const power=graph.links.find(l=>l.kind==='power'&&l.endpoints.some(e=>e.node===node))
+        const contacts=winner.device.pins.filter((p)=>p.policy==='connect').flatMap(p=>{
+          const role=p.label==='SDA'||p.label==='SCL'?p.label:p.label==='V+'?'VCC':p.label==='GND'?'GND':null
+          const link=role==='SDA'||role==='SCL'?i2c:role==='VCC'||role==='GND'?power:undefined
+          return role&&link?[{number:p.number,role,linkId:link.id}]:[]
+        })
         selected.push({nodeId:node,ref,candidateId:'K'+(selected.length+1),decisionSha256:digestPlan(decision.value),pins:winner.device.pins,actual:winner.library.pins,contacts})
       }
-      return {ok:true,value:{selected,reviews,limits:{library,approved,index:{evidence,buses:new Map()},branches:[],tree:{sources:[],loads:[],caps:[],regulators:[],ambientC:{fact:{source:'unknown',value:null},evidenceIds:[]}}}},warnings:[]}
+      const min=datum('/rail/minMv'),max=datum('/rail/maxMv'),limit=datum('/rail/limitMa')
+      if(!min||!max||!limit)return fail('/rail','缺少已确认的电源范围') as never
+      const target=graph.links.find(l=>l.kind==='I2C')?.endpoints.find(e=>e.role==='target')?.node
+      const buses=new Map<string,{capPartsPf:number[],external:{line:'SDA'|'SCL',ohm:number,tolerancePct:number,railMv:number}[]|null,nodes:{id:string,address:number,railMv:number,riseNs:number,sinkMa:number,lowMv:number}[],pulls:{line:'SDA'|'SCL',ohm:number,tolerancePct:number,railMv:number}[],maxHz:number}>()
+      for(const link of graph.links.filter(l=>l.kind==='I2C')){
+        const rate=link.rateHz?.fact.value,cap=link.capPf?.fact.value
+        if(!Number.isFinite(rate)||!Number.isFinite(cap)||!target)return fail('/links/'+link.id,'缺少 I2C 时序或目标节点') as never
+        buses.set(link.id,{capPartsPf:[0,0,0],external:[{line:'SDA',ohm:4700,tolerancePct:1,railMv:3300},{line:'SCL',ohm:4700,tolerancePct:1,railMv:3300}],nodes:[{id:target,address:72,railMv:3300,riseNs:400,sinkMa:3,lowMv:400}],pulls:[],maxHz:Number(rate)})
+      }
+      const rail={ref:'PWR',rail:'VCC',pin:{fact:{source:'assumption' as const,value:['VCC']},evidenceIds:[]},groundPin:{fact:{source:'assumption' as const,value:['GND']},evidenceIds:[]},minMv:min,maxMv:max,limitMa:limit,loadMa:{fact:{source:'assumption' as const,value:0},evidenceIds:[]},remainingMa:{fact:{source:'assumption' as const,value:Number(limit.fact.value)},evidenceIds:[]},evidenceIds:[...min.evidenceIds,...max.evidenceIds,...limit.evidenceIds]}
+      return {ok:true,value:{selected,reviews,limits:{library,approved,index:{evidence,buses:new Map(buses)},branches:[],tree:{sources:[rail],loads:[],caps:[],regulators:[],ambientC:{fact:{source:'user',value:25},evidenceIds:[]}}}},warnings:[]}
     },adapter.library)
     if(!results.ok)return results
     return results

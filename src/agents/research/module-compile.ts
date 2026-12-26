@@ -135,7 +135,8 @@ export function compileModules(draft:ModuleDraftV1,selected:SelectedModule[],lim
       signal.pins.push(key);pins[key]=signal.net
     }
   }
-  const budget=checkPowerTree({...tree,pins,caps},index.evidence,branches)
+  let budget
+  try{budget=checkPowerTree({...tree,pins,caps},index.evidence,branches)}catch(e){console.error('module-compile power error',e);throw e}
   if(!budget.ok)return budget
   for(const p of selected){
     const item=library.get(p.ref)
