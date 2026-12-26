@@ -65,11 +65,15 @@ function twoRowPitch(pads:FootprintPad[],pitch:number){
 }
 
 function packageName(names:string[],order:OfficialSource['order'],pads:FootprintPad[]){
+  const epAlias=names.find(name=>name.endsWith('-EP')&&matchesPackage(name,order))
+  if(epAlias&&(pads.length===order.count||pads.length===order.count+1))return epAlias
   const detailed=[...new Set(names.filter(n=>n.includes('_')))]
   if(detailed.length>1)return
   if(detailed.length){
     const match=/^([^_]+)_L(\d+(?:\.\d+)?)-W(\d+(?:\.\d+)?)-P(\d+(?:\.\d+)?)(?:-LS(\d+(?:\.\d+)?))?(?:-[BT][LR])?(?:-EP|-[BT][LR])$/.exec(detailed[0])
-    if(!match||!match.slice(2).filter(Boolean).every(x=>Number.isFinite(+x)&&+x>0)||!twoRowPitch(pads,+match[4]))return
+    if(!match||!match.slice(2).filter(Boolean).every(x=>Number.isFinite(+x)&&+x>0))return
+    const perimeterEp=detailed[0].endsWith('-EP')
+    if(perimeterEp?pads.length!==order.count:!twoRowPitch(pads,+match[4]))return
     // The detailed system-footprint name is the geometry-bearing identity.
     // Other aliases such as supplier package descriptions may name a family
     // differently and must not veto an otherwise exact footprint match.
@@ -125,10 +129,16 @@ export async function matchLibrary(source:OfficialSource,invokeRead:(code:string
     const {device,pads,packages}=r.value,{pins}=device
     const pkg=packageName(packages,order,pads)
     if(!pkg)return blocked('PART_MISMATCH','系统库封装或焊盘间距与标注不符')
-    if(!numbered(pads.map(p=>p.num),order.count)||!numbered(pins.map(p=>p.number),order.count)||
-      pins.some(p=>typeof p.name!=='string'||!p.name.trim())||
-      pads.some(p=>![p.x,p.y,p.w,p.h].every(Number.isFinite)||p.w<=0||p.h<=0)||auditPads(pads).verdict!=='ok')
+    const epNumber=String(order.count+1)
+    const isEp=(p:FootprintPad)=>/^(EP|EXPOSED[ _-]?PAD)$/i.test(p.num)||p.num===epNumber
+    const extraEp=pads.length===order.count+1&&/^(WSON|DFN|WQFN)/i.test(pkg)&&pads.some(isEp)
+    const signalPads=extraEp?pads.filter(p=>!isEp(p)):pads
+    const isEpPin=(p:PinMap['pins'][number])=>/^(EP|EXPOSED[ _-]?PAD|THERMAL[ _-]?PAD)$/i.test(p.name)||p.number===epNumber
+    const signalPins=pins.length===order.count+1&&pins.some(isEpPin)?pins.filter(p=>!isEpPin(p)):pins
+    if(!numbered(signalPads.map(p=>p.num),order.count)||!numbered(signalPins.map(p=>p.number),order.count)||
+      signalPins.some(p=>typeof p.name!=='string'||!p.name.trim())||
+      pads.some(p=>![p.x,p.y,p.w,p.h].every(Number.isFinite)||p.w<=0||p.h<=0)||auditPads(signalPads).verdict!=='ok')
       return blocked('PIN_MISMATCH','符号引脚、焊盘编号或几何未通过核对')
-    return {ok:true,warnings:[],value:{...device,package:pkg,pads:pads.length}}
+    return {ok:true,warnings:[],value:{...device,package:pkg,pads:signalPads.length,pins:signalPins}}
   }catch{return blocked('SOURCE_UNVERIFIED','系统库只读查询失败或回执不完整')}
 }

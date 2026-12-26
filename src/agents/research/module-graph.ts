@@ -118,6 +118,7 @@ export async function planArchitecture(task:TaskV1,provider:LlmProvider,onIssue?
       return result
     },onIssue)
   }catch(e){
-    return reject(e instanceof ModelFailure?e.message:'PLAN_INVALID','/architecture','proposal','架构提案未通过校验')
+    return reject(e instanceof ModelFailure?e.message:'PLAN_INVALID','/architecture','proposal',
+      '架构提案未通过校验'+(e instanceof Error&&e.message?`：${e.message.slice(0,180)}`:''))
   }
 }

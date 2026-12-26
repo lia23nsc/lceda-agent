@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto'
 import {isAbsolute} from 'node:path'
 import {collectSources,type OfficialSource} from './sources.ts'
 import {extractFacts} from './extract.ts'
-import {matchLibrary,type LibraryMatch} from './library-match.ts'
+import type {LibraryMatch} from './library-match.ts'
 import {withLibrary,type LibrarySession,cliSession} from './library-session.ts'
 import {readSourceSets,type ReviewedPart, type SelectionNeeds} from './module-selection.ts'
 import type {ModuleReview} from './module-plan.ts'
@@ -14,6 +14,7 @@ import type {ModuleHost,Bound} from './module-plan.ts'
 import type {TaskV1} from './architecture.ts'
 import type {ArchitectureV1} from './module-graph.ts'
 import type {SelectedModule} from './module-compile.ts'
+import {parsePdfFactPages} from './pdf-page-table.ts'
 
 type RegistrySet={id:string,cacheDir?:string,online?:boolean,profiles:unknown[],catalog:unknown[],documentIds:string[],policyIds:string[],expiresAtMs:number}
 type Page={page:number,text:string}
@@ -43,20 +44,27 @@ export function createModuleHost(adapter:ModuleSourceAdapter):ModuleHost{
       const reviews=new Map<string,ModuleReview>()
       const library=new Map<string,LibraryMatch>(),approved=new Map<string,string>()
       const evidence=new Map<string,'manufacturer'|'library'|'derived'|'user'|'assumption'>()
-      for(const node of graph.modules.flatMap(m=>m.nodeIds)){
+      const candidateNodes=graph.modules.flatMap(m=>m.nodeIds).filter(node=>
+        graph.links.some(link=>link.kind==='I2C'&&link.endpoints.some(endpoint=>
+          endpoint.node===node&&endpoint.role==='target')))
+      for(const node of candidateNodes){
         const queries=set.catalog.filter(q=>q&&typeof q==='object')
         if(queries.length<2)return fail('/catalog','每个陌生模块至少需要两个独立候选') as never
         const sourceResult=await collectSources(queries as never,{online:process.env.WISH_RESEARCH_ONLINE==='true',profiles:set.profiles as never,cacheDir:process.env.WISH_RESEARCH_CACHE_DIR})
         if(sourceResult.some(r=>!r.ok))return fail('/documents','原厂订货行或资料未通过核验') as never
         const parts:ReviewedPart[]=[]
-        for(const result of sourceResult){
+        const libraryResults=await batch(sourceResult.flatMap(result=>result.ok?[result.value]:[]))
+        for(const [index,result] of sourceResult.entries()){
           if(!result.ok)continue
-          const pages=toPages(await adapter.readPages(result.value))
+          const rawPages=toPages(await adapter.readPages(result.value))
+          const parsedPages=parsePdfFactPages(result.value.identity,rawPages)
+          if(!parsedPages.ok)continue
+          const pages=parsedPages.value
           const document={id:result.value.sha256,identity:result.value.identity,sourceUrl:result.value.sourceUrl,finalUrl:result.value.finalUrl,revision:result.value.fetchedAt,sha256:result.value.sha256,fetchedAt:result.value.fetchedAt,bytes:result.value.pdf.length,parserVersion:'table/v1'}
           const reviewed=extractFacts(result.value.identity,document,pages,'|')
           if(!reviewed.ok||!pages.length)continue
-          const lib=await matchLibrary(result.value,async code=>adapter.library?.invoke('',code))
-          if(!lib.ok)continue
+          const lib=libraryResults[index]
+          if(!lib?.ok)continue
           const doc=reviewed.value
           const policy={requirementsSha256:digestPlan({sourceSha256,node}),ruleVersion:'module-host/v1',expiresAtMs:Date.now()+86400000,documents:[document],library:lib.value,padNumbers:lib.value.pins.map(p=>p.number),closed:true,blind:false}
           const bound={device:doc,library:lib.value,documents:[document],requirementsSha256:policy.requirementsSha256,checkedAtMs:Date.now(),expiresAtMs:policy.expiresAtMs}
