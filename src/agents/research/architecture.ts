@@ -5,7 +5,7 @@ import {verifySpan,type RequestV1,type UserEvidence} from './request.ts'
 
 export type TaskV1=Pick<RequestV1,'version'|'taskId'|'revision'|'goal'|'locks'>&{claims:UserEvidence[],sourceSetId:string}
 const roles=['supply','controller','peripheral','debug','reset','transceiver','connector','bypass','bias'] as const
-const buses=['power','I2C','SWD','UART','RESET','CAN_BUS','DIFF'] as const
+const buses=['power','I2C','SWD','UART','RESET','ALERT','CAN_BUS','DIFF'] as const
 type Node={id:string,kind:typeof roles[number],functionText:string,evidenceIds:string[]}
 type Link={id:string,kind:typeof buses[number],endpoints:{node:string,role:string}[],rateHz:Datum<number>|null,capPf:Datum<number>|null,evidenceIds:string[]}
 type Port={id:string,node:string,pinRoles:Datum<string[]>}

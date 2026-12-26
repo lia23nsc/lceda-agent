@@ -29,7 +29,7 @@ function needsFor(graph:ArchitectureV1,node:string,task:TaskV1):SelectionNeeds{
   const rail=(path:string)=>Number(task.claims.find(c=>c.path===path)?.value)
   const links=graph.links.filter(l=>l.endpoints.some(e=>e.node===node))
   return {minMv:rail('/rail/minMv'),maxMv:rail('/rail/maxMv'),limitMa:rail('/rail/limitMa'),now:Date.now(),lock:null,preferred:null,package:null,
-    requiredPins:links.flatMap(l=>l.kind==='I2C'?['SDA','SCL']:l.kind==='SWD'?['SWDIO','SWCLK']:l.kind==='RESET'?['RESET']:[]),limits:{},features:{}}
+    requiredPins:links.flatMap(l=>l.kind==='I2C'?['SDA','SCL']:l.kind==='SWD'?['SWDIO','SWCLK']:l.kind==='RESET'?['RESET']:l.kind==='ALERT'?['ALERT']:[]),limits:{},features:{}}
 }
 function toPages(raw:Page[]):Page[]{return raw.filter(p=>Number.isSafeInteger(p.page)&&typeof p.text==='string'&&p.text.trim())}
 export function createModuleHost(adapter:ModuleSourceAdapter):ModuleHost{
@@ -83,8 +83,8 @@ export function createModuleHost(adapter:ModuleSourceAdapter):ModuleHost{
         const i2c=graph.links.find(l=>l.kind==='I2C'&&l.endpoints.some(e=>e.node===node))
         const power=graph.links.find(l=>l.kind==='power'&&l.endpoints.some(e=>e.node===node))
         const contacts=winner.device.pins.filter((p)=>p.policy==='connect').flatMap(p=>{
-          const role=p.label==='SDA'||p.label==='SCL'?p.label:p.label==='V+'?'VCC':p.label==='GND'?'GND':null
-          const link=role==='SDA'||role==='SCL'?i2c:role==='VCC'||role==='GND'?power:undefined
+          const role=p.label==='SDA'||p.label==='SCL'?p.label:p.label==='V+'?'VCC':p.label==='GND'||p.label==='ADD0'?'GND':p.label==='ALERT'?'ALERT':null
+          const link=role==='SDA'||role==='SCL'?i2c:role==='VCC'||role==='GND'?power:role==='ALERT'?graph.links.find(l=>l.kind==='ALERT'&&l.endpoints.some(e=>e.node===node)):undefined
           return role&&link?[{number:p.number,role,linkId:link.id}]:[]
         })
         selected.push({nodeId:node,ref,candidateId:'K'+(selected.length+1),decisionSha256:digestPlan(decision.value),pins:winner.device.pins,actual:winner.library.pins,contacts})

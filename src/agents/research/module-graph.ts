@@ -72,6 +72,9 @@ export function planModules(intent:IntentV1,task:TaskV1,proposed?:unknown):Gate<
       case 'RESET':
         if(ends.length!==2||is('out','reset')!==1||is('in','controller')!==1)return mismatch(path)
         break
+      case 'ALERT':
+        if(ends.length!==2||is('out','peripheral')!==1||is('in','controller')!==1)return mismatch(path)
+        break
       default:return reject('UNSUPPORTED',path,'research','缺少已核实的接口规则')
     }
     ids.forEach(k=>connected.add(k))
@@ -96,7 +99,7 @@ export function planModules(intent:IntentV1,task:TaskV1,proposed?:unknown):Gate<
 }
 
 const prompt='仅按事实路径还原模块意图。返回 {nodes:[{id,kind,functionText}],links:[{id,kind,endpoints:[{node,role}]}],ports:[{id,node}],claimRefs:[{path,ids:[事实ID]}],unresolved:[{path,quote,code}]}。每项事实引用一次。'+
-  '节点 supply/controller/peripheral/debug/reset/connector，接口 power/I2C/SWD/RESET。不得给料号、脚号或批准状态。未覆盖原文用 NEED_INPUT 或 UNSUPPORTED。'
+  '节点 supply/controller/peripheral/debug/reset/connector，接口 power/I2C/SWD/RESET/ALERT。不得给料号、脚号或批准状态。未覆盖原文用 NEED_INPUT 或 UNSUPPORTED。'
 
 export async function planArchitecture(task:TaskV1,provider:LlmProvider,onIssue?:(i:JsonIssue)=>void):Promise<Gate<ArchitectureV1>>{
   const claims=task.claims.map(({id,path,value})=>({id,path,value}))

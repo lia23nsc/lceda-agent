@@ -19,7 +19,7 @@ type Binding=Pick<SelectedModule,'nodeId'|'ref'|'candidateId'|'decisionSha256'>&
 export type ModuleDraftV1={version:1,architectureSha256:string,decisionDigests:string[],bindings:Binding[],
   connections:{linkId:string,role:string,members:string[]}[],unused:string[]}
 const bad=(path:string)=>reject('PIN_MISMATCH',path,'proposal','核对端口、原厂脚表和接口资源')
-const conductors={power:['VCC','GND'],I2C:['SDA','SCL'],SWD:['SWDIO','SWCLK'],RESET:['RESET']}
+const conductors={power:['VCC','GND'],I2C:['SDA','SCL'],SWD:['SWDIO','SWCLK'],RESET:['RESET'],ALERT:['ALERT']}
 function checkBus(link:ArchitectureV1['links'][number],bus:Bus|undefined){
   const capPf=link.capPf?.fact.value,rate=link.rateHz?.fact.value
   const targets=link.endpoints.filter(e=>e.role==='target').map(e=>e.node).sort()
