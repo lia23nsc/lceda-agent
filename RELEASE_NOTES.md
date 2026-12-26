@@ -1,5 +1,9 @@
 ## v0.5.0-beta.2 · 统一模型接入内核 / Named model profiles
 
+### 受控 Beta 反馈
+
+Windows 客户端新增本地反馈记录和“导出脱敏诊断包”。两者都由用户主动触发，不启用自动遥测或后台上传。诊断包保留错误阶段、计数和版本信息，过滤凭据、路径、工程内容、需求原文和模型响应。详见 [受控 Beta 反馈说明](docs/development/BETA_FEEDBACK.md)。
+
 [配置指南与 JSON 示例](https://github.com/lia23nsc/lceda-agent/blob/v0.5.0-beta.2/docs/development/MODEL_PROFILES.md) · [Windows 桌面端仍为 Beta 1](https://github.com/lia23nsc/lceda-agent/releases/tag/v0.5.0-beta.1)
 
 本版发布内核和研究 CLI。下载下方 Source code，使用 Node.js 24 运行。六个研究与验收入口共用模型选择逻辑，支持 DeepSeek、通义、OpenAI、Ollama 和自定义兼容端点。可为同一厂商配置多个账号，密钥通过环境变量引用。

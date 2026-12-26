@@ -51,7 +51,7 @@ function modelPage(){
  <div class="configItem"><h3>嘉立创 EDA 专业版 · ${health?.login?'检测到登录':health?.login===false?'请登录':'未确认登录'}</h3><p class="sub">${h(health?.cli||'未找到客户端')} ${h(health?.problem||'')}</p></div>
  <div class="hint">选择工作台模板后，规则引擎先检查需求。模型提取通过后，EDA 将在新窗口创建真实项目。请勿在执行中切换新窗口内的工程。</div></div>`
 }
-function settings(){return headline('偏好设置','LCEDA Agent Desktop · 桌面版 0.5.0 · 核心 c8b3da9')+`<div class="panel pad"><div class="configItem between"><div><h3>本地工程回执</h3><p>${h(root)}</p></div>${btn('folder','打开目录','btn')}</div><div class="configItem between"><h3>减少动态效果</h3><button role="switch" aria-label="减少动态效果" aria-checked="${prefs.reduce}" data-a="reduce" class="switch"></button></div><p class="hint">本机保留需求、任务记录和制造资料。在线 EDA 工程由你登录的嘉立创账号管理。不要分享原始运行目录和日志。</p></div>`}
+function settings(){return headline('偏好设置','LCEDA Agent Desktop · 桌面版 0.5.0 · 核心 c8b3da9')+`<div class="panel pad"><div class="configItem between"><div><h3>本地工程回执</h3><p>${h(root)}</p></div>${btn('folder','打开目录','btn')}</div><div class="configItem between"><h3>减少动态效果</h3><button role="switch" aria-label="减少动态效果" aria-checked="${prefs.reduce}" data-a="reduce" class="switch"></button></div><div class="configItem between"><div><h3>受控 Beta 反馈</h3><p class="sub">反馈只写入本机。诊断包会移除凭据、路径、需求原文和工程内容。</p></div><div class="row">${btn('diagnostics',ic('download')+'导出脱敏诊断包','btn')}${btn('feedback',ic('clipboard-list')+'提交本地反馈','btn')}</div></div><p class="hint">本机保留需求、任务记录和制造资料。在线 EDA 工程由你登录的嘉立创账号管理。分享前请先打开诊断包确认内容。</p></div>`}
 const phases=[['PREP','检查本地环境'],['MODEL','模型解析需求'],['PROJECT','创建 EDA 工程'],['SEARCH','搜索官方器件'],['FOOTPRINT','核对封装'],['PLACE','放置元件'],['WIRE','连接网络'],['SCH_REVIEW','检查原理图'],['SYNC','同步 PCB'],['OUTLINE','设置板框'],['LAYOUT','元件布局'],['ROUTE','自动布线'],['PCB_REVIEW','PCB 检查'],['FAB','导出制造文件'],['VERIFY','复核回执'],['DONE','验收通过']]
 function facts(v){
  if(v.wiring)return '<div class="hint"><b>STM32 单电源实验原理图 · DS5319 Rev 20</b><p>模型提交 '+v.corrections.length+' 次，待核对官方器件引脚。未验证 PCB 和上电。</p>'+v.corrections.filter(c=>c.issue).map(c=>'<p>已纠正 '+h(c.issue)+'</p>').join('')+v.design.parts.map(a=>h(a.ref+' · '+a.purpose+' · '+a.query)).join('<br>')+'<hr>'+v.wiring.nets.map(n=>h(n.name+'　'+n.pins.join(' '))).join('<br>')+'</div>'
@@ -163,6 +163,8 @@ async function action(a){
  }
  case 'env':go('model');await refresh();break
  case 'refresh':await refresh();toast('检测完成');break
+ case 'diagnostics':{const p=await api.exportDiagnostics();if(p)toast('已导出脱敏诊断包');break}
+ case 'feedback':dialog('提交本地反馈','<div class="stack"><label>类别<select id="feedbackCategory"><option value="bug">功能问题</option><option value="quality">设计质量</option><option value="model">模型兼容</option><option value="other">其他</option></select></label><label>内容<textarea id="feedbackMessage" class="textField" maxlength="2000" rows="6" placeholder="请描述现象、复现步骤和期望结果，不要填写 API Key、账号或工程文件内容"></textarea></label><p class="sub">提交后仅保存在本机，不会自动上传。</p></div>',footer('保存反馈'),async()=>{const message=$('feedbackMessage').value.trim();if(!message)return $('feedbackMessage').focus();await api.feedback({category:$('feedbackCategory').value,message});close();toast('反馈已保存在本机')}}break
  case 'reduce':prefs.reduce=!prefs.reduce;localStorage.setItem('reduce',prefs.reduce);draw();break
  case 'search':go('projects');$('projectSearch').focus();break
  case 'filter':filter=arg;$('filters').innerHTML=filterTabs();$('results').innerHTML=filtered();break

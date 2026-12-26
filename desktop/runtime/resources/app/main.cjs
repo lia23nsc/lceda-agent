@@ -1,6 +1,6 @@
 
 const {app,BrowserWindow,ipcMain,shell,dialog}=require('electron')
-const fs=require('node:fs'),path=require('node:path'),{fork}=require('node:child_process'),{randomUUID}=require('node:crypto')
+const fs=require('node:fs'),path=require('node:path'),{fork}=require('node:child_process'),{randomUUID,createHash}=require('node:crypto')
 const {pathToFileURL}=require('node:url')
 const index=path.join(__dirname,'index.html')
 const root=(fs.existsSync('E:/LCEDA-Projects/Desktop')||process.execPath.toLowerCase().startsWith('e:'))?'E:\\LCEDA-Projects\\Desktop':path.join(app.getPath('documents'),'LCEDA Agent','Projects')
@@ -47,6 +47,34 @@ function save(record){
  const dst=indexFile(record.id)
  fs.writeFileSync(dst+'.tmp',JSON.stringify(record,null,2),'utf8')
  fs.renameSync(dst+'.tmp',dst)
+}
+function redacted(value,key=''){
+  if(value===null||typeof value==='number'||typeof value==='boolean')return value
+  if(typeof value==='string'){
+    if(/api.?key|secret|password|cookie|authorization|credential|account|project.?id|^path$|^dir$|^prompt$|raw|response/i.test(key))return '[REDACTED]'
+    return value.replace(/(?:sk-|Bearer\s+|api[_-]?key\s*[=:]\s*)[^\s"']+|[A-Za-z]:\\[^\n"']+|https?:\/\/[^\s"']+/gi,'[REDACTED]')
+  }
+  if(Array.isArray(value))return value.slice(0,50).map(v=>redacted(v,key))
+  if(typeof value==='object')return Object.fromEntries(Object.entries(value).slice(0,80).map(([k,v])=>[k,redacted(v,k)]))
+  return undefined
+}
+function diagnosticsBundle(){
+  const records=list().slice(0,30).map(v=>({idHash:createHash('sha256').update(v.id).digest('hex').slice(0,12),status:v.status,stage:v.stage,modelLabel:v.modelLabel,created:v.created,finished:v.finished,error:v.error,stats:v.stats,checks:v.checks,components:v.components,nets:v.nets}))
+  return {schema:'lceda-agent/diagnostics/v1',created:new Date().toISOString(),client:'LCEDA Agent Desktop',version:'0.5.0-beta.2',privacy:'local-export-only',records:redacted(records)}
+}
+async function exportDiagnostics(){
+  const choice=await dialog.showSaveDialog(win,{title:'导出脱敏诊断包',defaultPath:'lceda-agent-diagnostics.json',filters:[{name:'脱敏诊断包',extensions:['json']} ]})
+  if(choice.canceled||!choice.filePath)return null
+  fs.writeFileSync(choice.filePath,JSON.stringify(diagnosticsBundle(),null,2),'utf8')
+  return choice.filePath
+}
+async function recordFeedback(input){
+  const message=typeof input?.message==='string'?input.message.trim().slice(0,2000):''
+  if(!message)throw Error('请填写反馈内容')
+  const dir=path.join(app.getPath('userData'),'feedback');fs.mkdirSync(dir,{recursive:true})
+  const file=path.join(dir,`${Date.now()}-${randomUUID()}.json`)
+  fs.writeFileSync(file,JSON.stringify({schema:'lceda-agent/feedback/v1',created:new Date().toISOString(),category:String(input.category||'other').slice(0,32),message:redacted(message,'message'),diagnostics:diagnosticsBundle()},null,2),'utf8')
+  return file
 }
 function worker(msg,event=()=>{}){
  return new Promise((res,rej)=>{
@@ -116,6 +144,8 @@ function setup(){
   const error=await shell.openPath(p)
   if(error)throw Error(error)
  })
+  handle('exportDiagnostics',exportDiagnostics)
+  handle('feedback',recordFeedback)
  handle('open',async id=>{
   if(busy)throw Error('请等待当前任务完成。')
   const projectId=list().find(v=>v.id===id)?.projectId

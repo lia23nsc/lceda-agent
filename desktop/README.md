@@ -15,6 +15,8 @@ From the desktop directory, provide paths to the two extracted Windows x64 runti
 - `lucide` contains the UI icons and their license. The project logo is separate.
 - `checks/route-models.mjs` tests provider selection with temporary configuration and no network calls.
 
+受控 Beta 客户端的反馈入口位于“偏好设置”。“提交本地反馈”只写入本机用户数据目录，“导出脱敏诊断包”由用户选择保存位置后生成 JSON。两项均不自动上传，分享前请人工检查包内容。
+
 生成 ZIP 后保留同名 SHA-256 文件。自行构建的压缩包受运行时来源和文件时间戳影响，摘要通常与预览包不同。不要提交 SDK、生成的压缩包、测试回执、工程或个人配置。
 
 Beta 2 updates the source build only. The downloadable beta 1 desktop uses its original core. Named profiles are available in the research CLI. The desktop build checks all files listed in core-c8b3da9.sha256, including the original package metadata in pinned-package.txt. Use the extracted source archive or preserve LF line endings.
