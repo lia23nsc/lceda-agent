@@ -1,3 +1,4 @@
+import {planModuleDesign,type ModuleHost} from './module-plan.ts'
 import {parseTask} from './architecture.ts'
 import {planArchitecture} from './module-graph.ts'
 import type {LlmMessage,LlmProvider} from '../../agent/types.ts'
@@ -152,7 +153,7 @@ export function blindRequest(messages:LlmMessage[]){
   return {sha256:digestPlan(messages),retry,contaminated}
 }
 
-export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
+export async function researchCommand([goal,...args]:string[],copy?:StackSeed,host?:ModuleHost){
   const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]，或 --online --system 仓外系统条件 (--netlist | --draw 仓外新目录 [--pcb 仓外机械条件])。需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口。仅 --draw 创建独立工程并重开核查，加 --pcb 才会导入 PCB 并验证布局。')
   const seen=new Set<string>()
   let architecturePath:string|undefined,systemPath:string|undefined,pcbPath:string|undefined
@@ -176,7 +177,7 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
   }
   const name=process.env.WISH_PROVIDER?.trim().toLowerCase()
   if(!goal?.trim()||goal.startsWith('--')||!seen.has('--online')||!name||name==='auto')throw usage()
-  if(architecturePath&&(copy||[...seen].some(k=>!['--architecture','--online','--blind'].includes(k))))throw usage()
+  if(architecturePath&&(copy||[...seen].some(k=>!['--architecture','--online','--blind','--netlist','--draw'].includes(k))))throw usage()
   if(index&&!cacheDir)throw usage()
   if(output&&(seen.has('--verify')||seen.has('--netlist')))throw usage()
   const netlist=!!output||seen.has('--netlist'),blind=seen.has('--blind')
@@ -208,6 +209,24 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
       task=parseTask(readExternalJson(architecturePath),goal,readConfirmations(process.env.WISH_CONFIRMED_CLAIMS))
     }catch{task=reject('INPUT_INVALID','/task','operator','核对独立任务和确认文件')}
     if(!task.ok)return report('BLOCKED',{issues:task.issues})
+    if(netlist){
+      if(output){
+        const dir=drawDirectory(output)
+        if(!dir.ok)return report('BLOCKED',{issues:dir.issues})
+        output=dir.value
+      }
+      const result=await planModuleDesign(task.value,provider,i=>issues.push(i),host)
+      if(!result.ok)return report('BLOCKED',{issues:result.issues})
+      const {design,modules,architectureSha256,draftSha256,groups,budget}=result.value
+      const detail={architectureSha256,draftSha256,groups,budget,modules,wiring:design.compiled.wiring}
+      if(!output)return report('NETLIST_COMPILED',detail)
+      const drawing=await drawModules({design,modules,separate:true},output)
+      const {projectWritten}=drawing
+      if(!drawing.ok)return report('BLOCKED',{...detail,projectWritten,issues:drawing.issues})
+      const {saved,reopened}=drawing.value
+      return report('SCHEMATIC_VERIFIED',{...detail,projectWritten,schematic:{...saved.summary,
+        links:saved.plan.links.length,reopenedErc:reopened.summary.erc,windowsClosed:true}})
+    }
     const graph=await planArchitecture(task.value,provider,i=>issues.push(i))
     if(!graph.ok)return report('BLOCKED',{issues:graph.issues})
     const {intentSha256,modules,links,ports,coverage}=graph.value
