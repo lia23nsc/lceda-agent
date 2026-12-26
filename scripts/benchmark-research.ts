@@ -98,6 +98,22 @@ export function summarizeCase(input:unknown):Gate<CaseResultV1>{
   if(!count(calls)||!count(http)||!count(ms)||!count(usageReports)||usageReports>http||http<calls||http>calls*(mode==='text'?2:1)||
     (usageReports===http?(!count(promptTokens)||!count(completionTokens)||http===0&&(promptTokens!==0||completionTokens!==0)):
       promptTokens!==null||completionTokens!==null))return invalid('/report/usageReports')
+  if(kind==='holdout'&&(report.experienceHits!==undefined&&report.experienceHits!==0||report.experienceStored===true||
+    report.candidateOrigin==='catalog'||report.sourceFetchedAt!==undefined))
+    return reject('HOLDOUT_CONTAMINATED','/report','operator','盲测不得使用历史经验或预选目录')
+  if(kind==='holdout'){
+    const audit=report.isolation
+    const contaminated=()=>reject('HOLDOUT_CONTAMINATED','/report/isolation','operator','核对题目、外部数据及纠错消息')
+    // Historical zero-call rejections have no messages and can never earn a pass.
+    if((calls||report.status!=='BLOCKED'||audit!==undefined)){
+      if(!exact(audit,'goalSha256,external,trace')||audit.goalSha256!==digestPlan(conditions.goal)||audit.external!==false||
+        !Array.isArray(audit.trace)||audit.trace.length!==calls||http!==calls||
+        audit.trace.some((t,i)=>!exact(t,'sha256,retry,contaminated')||!sha(t.sha256)||typeof t.retry!=='boolean'||
+          i===0&&t.retry||t.contaminated!==false))return contaminated()
+      if(!Array.isArray(report.corrections)||audit.trace.filter(t=>t.retry).length!==report.corrections.length)return contaminated()
+    }
+    if(report.status!=='BLOCKED'&&(!calls||report.candidateOrigin!=='model'||report.experienceHits!==0))return contaminated()
+  }
   const {manualInterventions,retries,artifacts}=evidence
   let stage:string,reason:string|null=null,corrections=0,artifactsSha256:string|null=null
   if(planning){
@@ -106,6 +122,7 @@ export function summarizeCase(input:unknown):Gate<CaseResultV1>{
     ;({stage,reason,corrections,artifactsSha256}=score)
   }else{
     const fields=researchFields.filter(field=>Object.hasOwn(report,field))
+    if(kind==='holdout'&&'isolation' in report)fields.push('isolation')
     const multilayer=record(report.pcb)&&(Number(report.pcb.layers)>2||'copperOrder' in report.pcb||'signalGroups' in report)
     if('readStats' in report||report.status===fabrication&&multilayer){
       if(kind!=='board'||report.status!==fabrication&&report.status!=='BLOCKED'||!record(report.schematic)||

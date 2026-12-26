@@ -1,3 +1,4 @@
+import {blindRequest} from '../src/agents/research/command.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {benchmarkModel} from '../scripts/benchmark-model.ts'
@@ -233,4 +234,37 @@ test('同题保留受阻组实际请求数与原因，批次、输入、实现�
     assert(!compareModelCases(a,other).ok)
   }
   assert(!compareModelCases(a,comparisonCase(model,'right',{limits:{...limits,calls:5}})).ok)
+})
+
+test('仅改名的既有板不能当作独立盲测',()=>{
+  const replay=freeze({...board,blind:true},'holdout')
+  const checked=summarizeCase(replay)
+  assert(!checked.ok,'缺少冻结题目和执行隔离证明的历史板得到盲测成绩')
+})
+
+test('历史命中不得算独立盲测',()=>{
+  const known=freeze({...board,blind:true,candidateOrigin:'model',experienceHits:1},'holdout')
+  assert(!summarizeCase(known).ok)
+})
+
+test('有纠错时须核对实际消息，不能只凭盲测标记放行',()=>{
+  const input=freeze({...board,blind:true,candidateOrigin:'model',experienceHits:0,
+    calls:2,http:2,usageReports:2,corrections:['INVALID_DRAFT']},'holdout')
+  assert(!summarizeCase(input).ok)
+})
+
+test('同格式纠错只允许模型自行提出候选，外部给出料号则作废',()=>{
+  const initial=[{role:'system' as const,content:'选择器件'},{role:'user' as const,content:'原始需求'}]
+  const attempt=(feedback:string)=>{
+    const trace=[blindRequest(initial),blindRequest([...initial,{role:'assistant',content:'TST62871'},{role:'user',content:feedback}])]
+    const {pcb,schematic,...base}=board
+    return summarizeCase(freeze({...base,status:'BLOCKED',projectWritten:false,blind:true,candidateOrigin:'model',
+      calls:2,http:2,usageReports:2,corrections:['INVALID_DRAFT'],issues:[{code:'PLAN_INVALID'}],
+      isolation:{goalSha256:digestPlan('原始需求'),external:false,trace}},'holdout'))
+  }
+  const clean=attempt('请检查封装')
+  assert(clean.ok&&!clean.value.finalPass)
+  assert.doesNotMatch(JSON.stringify(clean),/TST62871/)
+  const checked=attempt('请改用 TST62871')
+  assert.equal(!checked.ok&&checked.issues[0].code,'HOLDOUT_CONTAMINATED')
 })

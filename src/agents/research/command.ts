@@ -1,3 +1,5 @@
+import type {LlmMessage,LlmProvider} from '../../agent/types.ts'
+import {digestPlan} from './run.ts'
 import {modelSession} from '../model-session.ts'
 import {designBrief} from '../design-brief.ts'
 import type {JsonIssue} from '../open-design.ts'
@@ -139,6 +141,15 @@ async function verifyParts(plan:ResearchPlan,read:Parameters<typeof selectPart>[
   })
 }
 
+// Inspect the actual correction turn before transport. Do not retain prompts or candidate text.
+export function blindRequest(messages:LlmMessage[]){
+  const retry=messages.some(m=>m.role==='assistant')
+  const feedback=messages.at(-1)
+  const contaminated=retry&&(feedback?.role!=='user'||
+    /(?:[A-Z]{2,}[-_ ]?\d{2,}|C\d{4,})/i.test(feedback.content.normalize('NFKC')))
+  return {sha256:digestPlan(messages),retry,contaminated}
+}
+
 export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
   const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]，或 --online --system 仓外系统条件 (--netlist | --draw 仓外新目录 [--pcb 仓外机械条件])。需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口。仅 --draw 创建独立工程并重开核查，加 --pcb 才会导入 PCB 并验证布局。')
   const seen=new Set<string>()
@@ -175,8 +186,14 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
   let session:ReturnType<typeof modelSession>
   try{session=modelSession(process.env,limits)}
   catch{throw Error('无法使用指定的模型配置')}
+  const trace:ReturnType<typeof blindRequest>[]=[]
+  const provider:LlmProvider=blind?{id:session.provider.id,complete(messages,tools){
+    trace.push(blindRequest(messages))
+    return session.provider.complete(messages,tools)
+  }}:session.provider
   const report=(status:string,detail:object)=>{
     console.log(JSON.stringify({workflow:'research/v1',status,limits,projectWritten:false,blind,
+      ...blind?{isolation:{goalSha256:digestPlan(goal),external:!!(cacheDir||index||tablePath||copy),trace}}:{},
       candidateOrigin:systemPath?'reviewed-system':index?'catalog':'model',...session.report(),
       ms:Date.now()-start,corrections:issues,...detail},null,2))
     if(status==='BLOCKED')process.exitCode=1
@@ -188,7 +205,7 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
   }
   async function finish(design:VerifiedDesign,detail:object,remember?:(r:{saved:Readback,reopened:Readback})=>boolean){
     if(!output)return report('NETLIST_COMPILED',{...detail,pending:[],parts:Object.fromEntries(design.library),wiring:design.compiled.wiring})
-    const drawing=await drawVerified(goal,design,session.provider,output)
+    const drawing=await drawVerified(goal,design,provider,output)
     const {projectWritten}=drawing
     if(!drawing.ok)return report('BLOCKED',{...detail,projectWritten,issues:drawing.issues})
     const {saved,reopened}=drawing.value
@@ -208,7 +225,7 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
     }
     const input=readSystemInput(systemPath)
     if(!input.ok)return report('BLOCKED',{issues:input.issues})
-    const plan=await planSystem({goal,...input.value,...(mechanical?{requirePcb:true as const}:{})},session.provider,onIssue)
+    const plan=await planSystem({goal,...input.value,...(mechanical?{requirePcb:true as const}:{})},provider,onIssue)
     if(!plan.ok)return report('BLOCKED',{issues:plan.issues})
     const {design,decision,request,modules,power,evidence,allocation}=plan.value
     const detail={electrical:'EXTERNAL_RAIL_ACQUISITION',decision,request,modules,power:power.budget,
@@ -292,18 +309,18 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
   if(imported&&!imported.ok)return report('BLOCKED',{issues:imported.issues})
   if(table){
     if(!imported||!cacheDir)throw usage()
-    const plan=await planLogic(brief,table,{queries:imported.value.queries,cacheDir,description:brief.userGoal},session.provider,onIssue)
+    const plan=await planLogic(brief,table,{queries:imported.value.queries,cacheDir,description:brief.userGoal},provider,onIssue)
     if(!plan.ok)return report('BLOCKED',{issues:plan.issues})
     const {design,graph,choices,candidates}=plan.value
     return finish(design,{electrical:'STATIC_COMBINATIONAL',sourceFetchedAt:imported.value.fetchedAt,
       rowsVerified:table.rows.length,graph,candidates,choices:choices.map(({ref,reasons})=>({ref,reasons})),warnings:plan.warnings})
   }
-  const result=await researchParts(goal,session.provider,{ref,cacheDir,onIssue,catalog:imported?.value.queries})
+  const result=await researchParts(goal,provider,{ref,cacheDir,onIssue,catalog:imported?.value.queries})
   if(!result.ok)return report('BLOCKED',{issues:result.issues})
   const plan=rankExperience(result.value,{dir:cacheDir,blind})
   const summary={...sourceSummary(plan),experienceHits:plan.experienceHits,sourceFetchedAt:imported?.value.fetchedAt}
   if(!verify)return report(summary.candidates.some(c=>c.ok)?'SOURCE_FOUND':'BLOCKED',summary)
-  const selection=await verifyParts(plan,s=>readEvidence(s,session.provider,onIssue),netlist)
+  const selection=await verifyParts(plan,s=>readEvidence(s,provider,onIssue),netlist)
   if(!selection.ok)return report('BLOCKED',{...summary,issues:selection.issues})
   const {choice,design}=selection.value
   const detail={...summary,electrical:'STATIC_LOGIC',...choice,warnings:selection.warnings}
