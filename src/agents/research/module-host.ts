@@ -46,7 +46,7 @@ export function createModuleHost(adapter:ModuleSourceAdapter):ModuleHost{
       for(const node of graph.modules.flatMap(m=>m.nodeIds)){
         const queries=set.catalog.filter(q=>q&&typeof q==='object')
         if(queries.length<2)return fail('/catalog','每个陌生模块至少需要两个独立候选') as never
-        const sourceResult=await collectSources(queries as never,{online:set.online===true,profiles:set.profiles as never,cacheDir:set.cacheDir})
+        const sourceResult=await collectSources(queries as never,{online:process.env.WISH_RESEARCH_ONLINE==='true',profiles:set.profiles as never,cacheDir:process.env.WISH_RESEARCH_CACHE_DIR})
         if(sourceResult.some(r=>!r.ok))return fail('/documents','原厂订货行或资料未通过核验') as never
         const parts:ReviewedPart[]=[]
         for(const result of sourceResult){
