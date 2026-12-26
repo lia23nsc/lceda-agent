@@ -64,6 +64,7 @@ function usage(): void {
   wish lceda open <工程>       打开工程并返回 session
   wish lceda api <关键词>      查官方 API 签名
   wish agent "<目标>" [dir] [--max-steps 40] [--resume] [--require-fab]  让 agent 自主画图（A 路径）
+  wish agent research "需求" --online --architecture 仓外任务文件  仅规划，独立确认文件由 WISH_CONFIRMED_CLAIMS 指定
   wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]
       核查器件或编译网表，向模型发送手册摘录并按需开启嘉立创只读查库。--blind 跳过工程经验。
   wish agent research "需求" --online --system 仓外系统条件 (--netlist | --draw 仓外新目录 [--pcb 仓外机械条件])

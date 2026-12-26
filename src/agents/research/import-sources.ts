@@ -1,3 +1,4 @@
+import type {UserEvidence} from './request.ts'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
@@ -91,4 +92,18 @@ export async function importSources(indexPath:string,cacheDir:string,clock:()=>n
     }
     return {ok:true,value:{queries,fetchedAt:oldest},warnings:[]}
   }catch{return reject('INPUT_INVALID','/import','operator','请核对仓外目录、索引格式、资料文件、来源地址及 SHA-256')}
+}
+
+// Only the host chooses the confirmation file. Task data cannot redirect this read.
+export function readConfirmations(path:string|undefined):ReadonlyMap<string,UserEvidence>{
+  const index=new Map<string,UserEvidence>()
+  if(!path)return index
+  const list=readExternalJson(path)
+  assert(Array.isArray(list))
+  for(const c of list){
+    assert(exact(c,'id,taskId,revision,path,value,origin')&&typeof c.id==='string'&&!index.has(c.id)&&
+      exact(c.origin,'kind')&&c.origin.kind==='confirmation')
+    index.set(c.id,c as UserEvidence)
+  }
+  return index
 }

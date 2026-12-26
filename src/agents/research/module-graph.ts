@@ -1,3 +1,6 @@
+import type {LlmProvider} from '../../agent/types.ts'
+import {askJson,type JsonIssue} from '../open-design.ts'
+import {ModelFailure} from '../model-session.ts'
 import {isDeepStrictEqual} from 'node:util'
 import {bindIntent,type IntentV1,type TaskV1} from './architecture.ts'
 import {reject,type Gate} from './fact.ts'
@@ -90,4 +93,31 @@ export function planModules(intent:IntentV1,task:TaskV1,proposed?:unknown):Gate<
     modules,links,ports:intent.ports,coverage,order:sorted.value}
   if(proposed!==undefined&&!isDeepStrictEqual(value,proposed))return mismatch('/architecture')
   return {ok:true,value,warnings:[]}
+}
+
+const prompt='仅按事实路径还原模块意图。返回 {nodes:[{id,kind,functionText}],links:[{id,kind,endpoints:[{node,role}]}],ports:[{id,node}],claimRefs:[{path,ids:[事实ID]}],unresolved:[{path,quote,code}]}。每项事实引用一次。'+
+  '节点 supply/controller/peripheral/debug/reset/connector，接口 power/I2C/SWD/RESET。不得给料号、脚号或批准状态。未覆盖原文用 NEED_INPUT 或 UNSUPPORTED。'
+
+export async function planArchitecture(task:TaskV1,provider:LlmProvider,onIssue?:(i:JsonIssue)=>void):Promise<Gate<ArchitectureV1>>{
+  const claims=task.claims.map(({id,path,value})=>({id,path,value}))
+  for(const key of ['minMv','maxMv','limitMa']){
+    const path='/rail/'+key,c=claims.find(x=>x.path===path)
+    if(!c||typeof c.value!=='number'||c.value<=0)return reject(c?'INPUT_INVALID':'NEED_INPUT',path,'user','请确认供电范围和最大电流')
+  }
+  if(!claims.some(c=>c.path.startsWith('/nodes/'))||!claims.some(c=>c.path.startsWith('/links/')))
+    return reject('NEED_INPUT','/claims','user','请确认功能与接口')
+  try{
+    return await askJson(provider,prompt,{goal:task.goal,claims},draft=>{
+      const bound=bindIntent(task,draft)
+      const result=bound.ok?planModules(bound.value,task):bound
+      if(!result.ok){
+        const first=result.issues[0]!
+        if((first.code==='NEED_INPUT'||first.code==='UNSUPPORTED')&&!claims.some(c=>c.path.startsWith(first.path+'/')||c.path===first.path))return result
+        throw Error(first.code+' '+first.path)
+      }
+      return result
+    },onIssue)
+  }catch(e){
+    return reject(e instanceof ModelFailure?e.message:'PLAN_INVALID','/architecture','proposal','架构提案未通过校验')
+  }
 }

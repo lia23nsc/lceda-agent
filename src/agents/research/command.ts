@@ -1,3 +1,5 @@
+import {parseTask} from './architecture.ts'
+import {planArchitecture} from './module-graph.ts'
 import type {LlmMessage,LlmProvider} from '../../agent/types.ts'
 import {digestPlan} from './run.ts'
 import {modelSession} from '../model-session.ts'
@@ -6,7 +8,7 @@ import type {JsonIssue} from '../open-design.ts'
 import {drawDirectory,drawModules,drawStackModules,drawVerified,type Readback} from './draw.ts'
 import {rankExperience,rememberExperience} from './experience.ts'
 import type {VerifiedDesign} from './placed.ts'
-import {importSources,readExternalJson,readSystemInput} from './import-sources.ts'
+import {importSources,readConfirmations,readExternalJson,readSystemInput} from './import-sources.ts'
 import {withLibrary} from './library-session.ts'
 import {validateTable,type TruthTable} from './logic-graph.ts'
 import {planLogic} from './logic-plan.ts'
@@ -153,7 +155,7 @@ export function blindRequest(messages:LlmMessage[]){
 export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
   const usage=()=>Error('用法: wish agent research "需求" --online [--ref 位号 | --table 仓外真值表] [--cache 仓外目录 [--catalog 授权索引]] [--blind] [--verify | --netlist | --draw 仓外新目录]，或 --online --system 仓外系统条件 (--netlist | --draw 仓外新目录 [--pcb 仓外机械条件])。需显式指定 WISH_PROVIDER。核查时将手册摘录发给所选模型，按需开启嘉立创空白窗口。仅 --draw 创建独立工程并重开核查，加 --pcb 才会导入 PCB 并验证布局。')
   const seen=new Set<string>()
-  let systemPath:string|undefined,pcbPath:string|undefined
+  let architecturePath:string|undefined,systemPath:string|undefined,pcbPath:string|undefined
   let ref:string|undefined,cacheDir:string|undefined,index:string|undefined,output:string|undefined,tablePath:string|undefined
   while(args.length){
     const flag=args.shift()!
@@ -167,12 +169,14 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
     else if(flag==='--catalog')index=value
     else if(flag==='--draw')output=value
     else if(flag==='--table')tablePath=value
+    else if(flag==='--architecture')architecturePath=value
     else if(flag==='--system')systemPath=value
     else if(flag==='--pcb')pcbPath=value
     else throw usage()
   }
   const name=process.env.WISH_PROVIDER?.trim().toLowerCase()
   if(!goal?.trim()||goal.startsWith('--')||!seen.has('--online')||!name||name==='auto')throw usage()
+  if(architecturePath&&(copy||[...seen].some(k=>!['--architecture','--online','--blind'].includes(k))))throw usage()
   if(index&&!cacheDir)throw usage()
   if(output&&(seen.has('--verify')||seen.has('--netlist')))throw usage()
   const netlist=!!output||seen.has('--netlist'),blind=seen.has('--blind')
@@ -197,6 +201,18 @@ export async function researchCommand([goal,...args]:string[],copy?:StackSeed){
       candidateOrigin:systemPath?'reviewed-system':index?'catalog':'model',...session.report(),
       ms:Date.now()-start,corrections:issues,...detail},null,2))
     if(status==='BLOCKED')process.exitCode=1
+  }
+  if(architecturePath){
+    let task:ReturnType<typeof parseTask>
+    try{
+      task=parseTask(readExternalJson(architecturePath),goal,readConfirmations(process.env.WISH_CONFIRMED_CLAIMS))
+    }catch{task=reject('INPUT_INVALID','/task','operator','核对独立任务和确认文件')}
+    if(!task.ok)return report('BLOCKED',{issues:task.issues})
+    const graph=await planArchitecture(task.value,provider,i=>issues.push(i))
+    if(!graph.ok)return report('BLOCKED',{issues:graph.issues})
+    const {intentSha256,modules,links,ports,coverage}=graph.value
+    return report('ARCHITECTURE_PLANNED',{intentSha256,architectureSha256:digestPlan(graph.value),
+      counts:{modules:modules.length,links:links.length,ports:ports.length,claims:coverage.length}})
   }
   if(output){
     const dir=drawDirectory(output)

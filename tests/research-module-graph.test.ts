@@ -1,7 +1,8 @@
+import {modelSession} from '../src/agents/model-session.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {parseTask,bindIntent} from '../src/agents/research/architecture.ts'
-import {planModules,moduleOrder} from '../src/agents/research/module-graph.ts'
+import {planModules,moduleOrder,planArchitecture} from '../src/agents/research/module-graph.ts'
 import type {UserEvidence} from '../src/agents/research/request.ts'
 
 function fixture(){
@@ -32,7 +33,7 @@ function fixture(){
   assert(t.ok)
   const r=bindIntent(t.value,{nodes,links,ports:[],claimRefs:claims.map(c=>({path:c.path,ids:[c.id]})),unresolved:[]})
   assert(r.ok)
-  return {intent:r.value,task:t.value}
+  return {intent:r.value,task:t.value,draft:{nodes,links,ports:[],claimRefs:claims.map(c=>({path:c.path,ids:[c.id]})),unresolved:[]}}
 }
 test('共享总线可重放，覆盖每项需求，模块顺序稳定',()=>{
   const {intent,task}=fixture(),a=planModules(intent,task)
@@ -59,4 +60,23 @@ test('漏外设、重复、悬空、双输出和错误域均拒绝',()=>{
 test('依赖环返回闭合路径',()=>{
   const r=moduleOrder(['a','b'].map(id=>({id,nodeIds:[id],policyIds:[],requires:[id==='a'?'b':'a']})))
   assert(!r.ok&&r.issues[0]?.message==='a -> b -> a')
+})
+
+test('两种工具模式同图，拒答立即停，越权或遗漏至多纠正一次',async()=>{
+  const {task,draft,intent}=fixture()
+  for(const mode of ['native','text'])for(const scenario of ['clean','fix','omit','refuse']){
+    let count=0
+    const session=modelSession({WISH_PROVIDER:'compatible',WISH_MODEL:'offline',WISH_OPENAI_KEY:'test',
+      WISH_TOOL_MODE:mode,WISH_OPENAI_BASE_URL:'https://example.invalid/v1'},{calls:4,http:4,tokens:12000},async()=>{
+      count++
+      const reply=scenario==='omit'?{...draft,links:[]}:scenario==='fix'&&count===1?{...draft,approved:true,mpn:'X'}:draft
+      return Response.json({usage:{prompt_tokens:5,completion_tokens:6},choices:[{finish_reason:'stop',
+        message:scenario==='refuse'?{refusal:'no'}:{content:JSON.stringify(reply)}}]})
+    })
+    const result=await planArchitecture(task,session.provider)
+    if(scenario==='clean'||scenario==='fix')assert.deepEqual(result,planModules(intent,task))
+    else assert(!result.ok)
+    assert.equal(count,scenario==='fix'||scenario==='omit'?2:1)
+    assert.equal(session.report().http,count)
+  }
 })
